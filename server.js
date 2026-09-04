@@ -55,21 +55,19 @@ app.use('/api', likeRoutes);
 app.use('/api', playlistRoutes);
 
 
-// Serve Static Frontend in Production
-if (process.env.NODE_ENV === 'production') {
-  app.use(express.static(path.join(__dirname, 'frontend/dist')));
+// Serve Static Frontend
+app.use(express.static(path.join(__dirname, 'frontend/dist')));
 
-  // For any non-API routes, serve the React app
-  app.get(/^(?!\/api).*/, (req, res) => {
-    const indexPath = path.resolve(__dirname, 'frontend', 'dist', 'index.html');
-    const fs = require('fs');
-    if (fs.existsSync(indexPath)) {
-      res.sendFile(indexPath);
-    } else {
-      res.status(200).json({ message: "Aruvi API is running successfully. Frontend UI is not yet deployed." });
-    }
-  });
-}
+// For any non-API routes, serve the React app
+app.get(/^(?!\/api).*/, (req, res) => {
+  const indexPath = path.resolve(__dirname, 'frontend', 'dist', 'index.html');
+  const fs = require('fs');
+  if (fs.existsSync(indexPath)) {
+    res.sendFile(indexPath);
+  } else {
+    res.status(200).json({ message: "Aruvi API is running successfully. Frontend UI is not yet deployed." });
+  }
+});
 
 app.use(notFound);
 app.use(errorHandler);

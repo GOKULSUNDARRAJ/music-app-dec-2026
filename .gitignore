@@ -10,3 +10,18 @@ frontend/node_modules/
 *.rar
 *.zip
 *.7z
+
+# WinSCP and server credentials/logs
+winscp_*.txt
+pm2_env.txt
+mysql.php
+
+# Backup files
+*_1.*
+
+# Large flutter build caches and archives
+aruviflutter 3/
+**/build/
+**/.dart_tool/
+**/*.apk
+**/__MACOSX/

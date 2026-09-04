@@ -15,11 +15,27 @@ const categoryDto = (category) => ({
   categoryId: formatEntityId('cat', category.id),
   sectionIdFormatted: formatEntityId('sec', category.sectionId)
 });
-const songDto = (song) => ({
-  ...song.toJSON(),
-  songId: formatEntityId('song', song.id),
-  categoryIdFormatted: formatEntityId('cat', song.categoryId)
-});
+const songDto = (song) => {
+  const json = song.toJSON ? song.toJSON() : song;
+  const primaryCatName = json.category?.categoryName || null;
+  const junctionCatNames = Array.isArray(json.categories) ? json.categories.map(c => c.categoryName).filter(Boolean) : [];
+  const allCategoryNames = Array.from(new Set([
+    ...(primaryCatName ? [primaryCatName] : []),
+    ...junctionCatNames
+  ]));
+
+  const categoryName = allCategoryNames.length > 0 ? allCategoryNames.join(', ') : null;
+  const isAssigned = Boolean(json.categoryId || (json.categories && json.categories.length > 0));
+
+  return {
+    ...json,
+    songId: formatEntityId('song', song.id),
+    categoryIdFormatted: formatEntityId('cat', song.categoryId),
+    categoryName,
+    allCategoryNames,
+    isAssigned
+  };
+};
 
 
 
@@ -66,16 +82,51 @@ exports.login = async (req, res) => {
 exports.getDashboardCounts = async (req, res, next) => {
   try {
     const User = require('../models/User');
-    const [sections, categories, songs, users] = await Promise.all([
-      Section.count(),
-      Category.count(),
-      Song.count(),
-      User.count()
-    ]);
+    const { contentType } = req.query;
 
-    return res.status(200).json({ sections, categories, songs, users });
+    let sectionCount, categoryCount, songCount;
 
+    if (contentType && contentType !== 'all') {
+      sectionCount = await Section.count({ where: { contentType } });
+      
+      const sections = await Section.findAll({ where: { contentType }, attributes: ['id'] });
+      const sectionIds = sections.map(s => s.id);
+      
+      categoryCount = await Category.count({ where: { sectionId: sectionIds } });
+      
+      const { Op } = require('sequelize');
+      songCount = await Song.count({
+        where: {
+          [Op.or]: [
+            { categoryId: null },
+            { '$category.section.contentType$': contentType }
+          ]
+        },
+        include: [
+          {
+            model: Category,
+            as: 'category',
+            required: false,
+            attributes: [],
+            include: [
+              {
+                model: Section,
+                as: 'section',
+                required: false,
+                attributes: []
+              }
+            ]
+          }
+        ]
+      });
+    } else {
+      sectionCount = await Section.count();
+      categoryCount = await Category.count();
+      songCount = await Song.count();
+    }
 
+    const users = await User.count();
+    return res.status(200).json({ sections: sectionCount, categories: categoryCount, songs: songCount, users });
   } catch (error) {
     return next(error);
   }
@@ -100,7 +151,7 @@ exports.createSection = async (req, res, next) => {
 exports.getSections = async (req, res, next) => {
   try {
     const where = {};
-    if (req.query.contentType) {
+    if (req.query.contentType && req.query.contentType !== 'all') {
       where.contentType = req.query.contentType;
     }
     const sections = await Section.findAll({ where, order: [['id', 'DESC']] });
@@ -204,7 +255,7 @@ exports.getCategories = async (req, res, next) => {
         where.sectionId = req.query.sectionId;
       }
     }
-    if (req.query.contentType) {
+    if (req.query.contentType && req.query.contentType !== 'all') {
       include.push({
         model: Section,
         as: 'section',
@@ -285,15 +336,41 @@ exports.updateCategorySongs = async (req, res, next) => {
     }
 
     const { Op } = require('sequelize');
+    const { SongCategory } = require('../models');
+    const numericSongIds = selectedSongIds.map(id => Number(id)).filter(id => !isNaN(id));
 
     // Use Many-to-Many association to update SongCategories table
-    await category.setSongs(selectedSongIds, { transaction });
+    await category.setSongs(numericSongIds, { transaction });
 
-    // Fallback for legacy apps to maintain the primary categoryId on the Song
-    if (selectedSongIds.length > 0) {
+    // Set categoryId on newly selected songs
+    if (numericSongIds.length > 0) {
       await Song.update(
         { categoryId: categoryId },
-        { where: { id: selectedSongIds }, transaction }
+        { where: { id: numericSongIds }, transaction }
+      );
+      // Unset primary categoryId for songs that were in this category but are no longer selected
+      await Song.update(
+        { categoryId: null },
+        { where: { categoryId: categoryId, id: { [Op.notIn]: numericSongIds } }, transaction }
+      );
+    } else {
+      // If no songs selected, unset categoryId for all songs in this category
+      await Song.update(
+        { categoryId: null },
+        { where: { categoryId: categoryId }, transaction }
+      );
+    }
+
+    // For any unselected song whose categoryId was set to null, check if it belongs to another category in SongCategories
+    const otherCategoryLinks = await SongCategory.findAll({
+      where: { categoryId: { [Op.ne]: categoryId } },
+      transaction
+    });
+
+    for (const link of otherCategoryLinks) {
+      await Song.update(
+        { categoryId: link.categoryId },
+        { where: { id: link.songId, categoryId: null }, transaction }
       );
     }
 
@@ -348,8 +425,43 @@ exports.createSong = async (req, res, next) => {
 
 exports.getSongs = async (req, res, next) => {
   try {
+    const { Op } = require('sequelize');
     const where = {};
+
+    const categoryInclude = {
+      model: Category,
+      as: 'category',
+      required: false,
+      attributes: ['id', 'categoryName', 'sectionId']
+    };
+
+    if (req.query.contentType && req.query.contentType !== 'all') {
+      where[Op.or] = [
+        { categoryId: null },
+        { '$category.sectionId$': null },
+        { '$category.section.contentType$': req.query.contentType }
+      ];
+
+      categoryInclude.include = [
+        {
+          model: Section,
+          as: 'section',
+          required: false,
+          attributes: ['id', 'contentType']
+        }
+      ];
+    }
+
+    if (req.query.categoryId) {
+      if (req.query.categoryId === 'unassigned') {
+        where.categoryId = null;
+      } else {
+        where.categoryId = req.query.categoryId;
+      }
+    }
+
     const include = [
+      categoryInclude,
       {
         model: Category,
         as: 'categories',
@@ -357,28 +469,6 @@ exports.getSongs = async (req, res, next) => {
         attributes: ['id', 'categoryName']
       }
     ];
-
-    if (req.query.categoryId) {
-      where.categoryId = req.query.categoryId;
-    }
-
-    if (req.query.contentType) {
-      include.push({
-        model: Category,
-        as: 'category',
-        required: true,
-        attributes: [],
-        include: [
-          {
-            model: Section,
-            as: 'section',
-            required: true,
-            attributes: [],
-            where: { contentType: req.query.contentType }
-          }
-        ]
-      });
-    }
 
     const songs = await Song.findAll({
       where,

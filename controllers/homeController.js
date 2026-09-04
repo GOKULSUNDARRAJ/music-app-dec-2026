@@ -67,7 +67,14 @@ const getContentData = async (req, res, next, contentType) => {
             imageUrl: normalizeUrl(song.imageUrl),
             categoryId: formatEntityId('cat', song.categoryId),
             isLiked: userLikedSongs.has(song.id),
-            lyrics: song.lyrics || null
+            lyrics: song.lyrics || null,
+            actorName: song.actorName || null,
+            heroineName: song.heroineName || null,
+            singerName: song.singerName || null,
+            movieName: song.movieName || null,
+            musicDirector: song.musicDirector || null,
+            releaseYear: song.releaseYear || null,
+            genre: song.genre || null
           }))
         }))
       };
@@ -104,7 +111,15 @@ const getContentData = async (req, res, next, contentType) => {
               category: rp.category.categoryName,
               imageUrl: normalizeUrl(song.imageUrl),
               categoryId: formatEntityId('cat', song.categoryId),
-              isLiked: userLikedSongs.has(song.id)
+              isLiked: userLikedSongs.has(song.id),
+              lyrics: song.lyrics || null,
+              actorName: song.actorName || null,
+              heroineName: song.heroineName || null,
+              singerName: song.singerName || null,
+              movieName: song.movieName || null,
+              musicDirector: song.musicDirector || null,
+              releaseYear: song.releaseYear || null,
+              genre: song.genre || null
             }))
           }));
 
@@ -168,7 +183,15 @@ exports.getLikedSongsSection = async (req, res, next) => {
         category: l.song.category ? l.song.category.categoryName : 'Unknown',
         imageUrl: normalizeUrl(l.song.imageUrl),
         categoryId: l.song.categoryId ? formatEntityId('cat', l.song.categoryId) : null,
-        isLiked: true
+        isLiked: true,
+        lyrics: l.song.lyrics || null,
+        actorName: l.song.actorName || null,
+        heroineName: l.song.heroineName || null,
+        singerName: l.song.singerName || null,
+        movieName: l.song.movieName || null,
+        musicDirector: l.song.musicDirector || null,
+        releaseYear: l.song.releaseYear || null,
+        genre: l.song.genre || null
       }));
 
     const response = {

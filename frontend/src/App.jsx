@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import api, { setAuthToken } from './api';
 
 const TABS = ['Dashboard', 'Sections', 'Categories', 'All Songs', 'Advanced Bulk', 'Attributes', 'Lyrics', 'Menu', 'Users', 'Ads'];
@@ -848,6 +848,7 @@ function Categories({ onDataChange, contentType, initialSectionFilter, clearInit
   const [form, setForm] = useState({ categoryName: '', categoryImage: '', imageFile: null, adapterType: 1, sectionId: '' });
   const [editingId, setEditingId] = useState(null);
   const [selectedCategory, setSelectedCategory] = useState(null);
+  const [searchQuery, setSearchQuery] = useState('');
 
   const load = async () => {
     try {
@@ -923,18 +924,31 @@ function Categories({ onDataChange, contentType, initialSectionFilter, clearInit
     );
   }
 
+  const filteredItems = items.filter(item => item.categoryName.toLowerCase().includes(searchQuery.toLowerCase()));
+
   return (
     <div>
       <h2>Categories</h2>
-      <div className="toolbar" style={{ margin: '20px 0' }}>
-        <label>Filter by section:</label>
-        <select value={sectionFilter} onChange={(e) => setSectionFilter(e.target.value)}>
-          <option value="">All</option>
-          <option value="unassigned">Unassigned (None)</option>
-          {sections.map((s) => (
-            <option key={s.id} value={s.id}>{s.sectionTitle}</option>
-          ))}
-        </select>
+      <div className="toolbar" style={{ margin: '20px 0', display: 'flex', gap: '20px', flexWrap: 'wrap' }}>
+        <div>
+          <label>Filter by section:</label>
+          <select value={sectionFilter} onChange={(e) => setSectionFilter(e.target.value)} style={{ marginLeft: '10px', padding: '6px' }}>
+            <option value="">All</option>
+            <option value="unassigned">Unassigned (None)</option>
+            {sections.map((s) => (
+              <option key={s.id} value={s.id}>{s.sectionTitle}</option>
+            ))}
+          </select>
+        </div>
+        <div style={{ flex: 1, minWidth: '200px' }}>
+          <input 
+            type="text" 
+            placeholder="Search categories by name..." 
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            style={{ width: '100%', padding: '8px 12px', borderRadius: '8px', border: '1px solid #ccc' }}
+          />
+        </div>
       </div>
       {/* Form Section */}
       <div className="card form" style={{ marginBottom: '30px' }}>
@@ -971,11 +985,11 @@ function Categories({ onDataChange, contentType, initialSectionFilter, clearInit
       </div>
 
       {/* Grid Section */}
-      {items.length === 0 ? (
+      {filteredItems.length === 0 ? (
         <p className="muted" style={{ textAlign: 'center', marginTop: '40px' }}>No categories found.</p>
       ) : (
         <div className="media-grid">
-          {items.map((item) => {
+          {filteredItems.map((item) => {
             const section = sections.find(s => s.id === item.sectionId);
             return (
               <div className="media-card" key={item.id}>
@@ -994,6 +1008,10 @@ function Categories({ onDataChange, contentType, initialSectionFilter, clearInit
                       });
                       window.scrollTo({ top: 0, behavior: 'smooth' });
                     }}>Edit</button>
+                    <button style={{ background: '#ec4899', color: '#fff' }} onClick={(e) => {
+                      e.stopPropagation();
+                      setSelectedCategory(item);
+                    }}>+ Add Song</button>
                     <button className="danger-btn" onClick={async (e) => {
                       e.stopPropagation();
                       if (window.confirm('Delete category?')) {
@@ -1032,18 +1050,66 @@ function CategorySongsManager({ category, onBack, contentType, onDataChange }) {
   const [filterMusicDirector, setFilterMusicDirector] = useState('');
   const [filterReleaseYear, setFilterReleaseYear] = useState('');
   const [filterGenre, setFilterGenre] = useState('');
+  const [filterAssignment, setFilterAssignment] = useState('all');
 
   useEffect(() => {
     api.get('/admin/attributes').then(res => setAttributes(res.data)).catch(console.error);
   }, []);
 
+  const checkIsThisCategory = (s) => {
+    if (String(s.categoryId) === String(category.id)) return true;
+    if (Array.isArray(s.categories) && s.categories.some(c => String(c.id) === String(category.id))) return true;
+    return false;
+  };
+
+  const checkIsOtherCategory = (s) => {
+    if (checkIsThisCategory(s)) return false;
+    if (s.categoryId && String(s.categoryId) !== String(category.id)) return true;
+    if (Array.isArray(s.categories) && s.categories.some(c => String(c.id) !== String(category.id))) return true;
+    return false;
+  };
+
+  const checkIsUnassigned = (s) => {
+    return !checkIsThisCategory(s) && !checkIsOtherCategory(s);
+  };
+
+  const getOtherCategoryNames = (s) => {
+    const names = [];
+    if (s.category?.categoryName && String(s.categoryId) !== String(category.id)) {
+      names.push(s.category.categoryName);
+    }
+    if (Array.isArray(s.categories)) {
+      s.categories.forEach(c => {
+        if (String(c.id) !== String(category.id) && c.categoryName && !names.includes(c.categoryName)) {
+          names.push(c.categoryName);
+        }
+      });
+    }
+    if (names.length === 0 && s.categoryName && !checkIsThisCategory(s)) {
+      names.push(s.categoryName);
+    }
+    return names.join(', ');
+  };
+
   useEffect(() => {
     const loadSongs = async () => {
       try {
         const { data } = await api.get('/admin/songs');
-        setSongs(data);
-        // Pre-select songs that already belong to this category
-        const preSelected = data.filter(s => s.categoryId === category.id).map(s => s.id);
+        // Pre-select songs that already belong to this category (primary or junction)
+        const preSelected = data.filter(s => {
+          const inJunction = s.categories?.some(c => String(c.id) === String(category.id));
+          const inPrimary = String(s.categoryId) === String(category.id);
+          return inJunction || inPrimary;
+        }).map(s => s.id);
+        
+        // Sort to show preselected at top
+        const sortedData = [...data].sort((a, b) => {
+          const aSelected = preSelected.includes(a.id) ? 1 : 0;
+          const bSelected = preSelected.includes(b.id) ? 1 : 0;
+          return bSelected - aSelected;
+        });
+        
+        setSongs(sortedData);
         setSelectedSongIds(preSelected);
       } catch (err) {
         console.error('Failed to load songs:', err);
@@ -1074,6 +1140,24 @@ function CategorySongsManager({ category, onBack, contentType, onDataChange }) {
     }
   };
 
+  const counts = useMemo(() => {
+    let unassigned = 0;
+    let thisCat = 0;
+    let otherCat = 0;
+    songs.forEach(s => {
+      if (checkIsThisCategory(s)) thisCat++;
+      else if (checkIsOtherCategory(s)) otherCat++;
+      else unassigned++;
+    });
+    return {
+      all: songs.length,
+      unassigned,
+      thisCategory: thisCat,
+      otherCategory: otherCat,
+      assigned: thisCat + otherCat
+    };
+  }, [songs, category.id]);
+
   const filteredSongs = songs.filter(s => {
     if (searchQuery && !s.audioName.toLowerCase().includes(searchQuery.toLowerCase())) return false;
     if (filterActor && String(s.actorName || '') !== filterActor) return false;
@@ -1083,6 +1167,16 @@ function CategorySongsManager({ category, onBack, contentType, onDataChange }) {
     if (filterMusicDirector && String(s.musicDirector || '') !== filterMusicDirector) return false;
     if (filterReleaseYear && String(s.releaseYear || '') !== filterReleaseYear) return false;
     if (filterGenre && String(s.genre || '') !== filterGenre) return false;
+
+    if (filterAssignment === 'unassigned') {
+      if (!checkIsUnassigned(s)) return false;
+    } else if (filterAssignment === 'thisCategory') {
+      if (!checkIsThisCategory(s)) return false;
+    } else if (filterAssignment === 'otherCategory') {
+      if (!checkIsOtherCategory(s)) return false;
+    } else if (filterAssignment === 'assigned') {
+      if (checkIsUnassigned(s)) return false;
+    }
     return true;
   });
 
@@ -1116,7 +1210,7 @@ function CategorySongsManager({ category, onBack, contentType, onDataChange }) {
       </div>
 
       <div className="card" style={{ marginBottom: '20px', background: '#f8fafc', border: '1px solid #e2e8f0', boxShadow: 'none' }}>
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '15px' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '15px' }}>
           <div>
             <label style={{ fontSize: '12px', fontWeight: 'bold', color: '#64748b', textTransform: 'uppercase' }}>Actor Name</label>
             <select value={filterActor} onChange={e => setFilterActor(e.target.value)} style={{ width: '100%', padding: '10px', marginTop: '5px' }}>
@@ -1166,6 +1260,70 @@ function CategorySongsManager({ category, onBack, contentType, onDataChange }) {
               {attributes.filter(a => a.type === 'Genre').map(a => <option key={a.id} value={a.name}>{a.name}</option>)}
             </select>
           </div>
+          <div>
+            <label style={{ fontSize: '12px', fontWeight: 'bold', color: '#64748b', textTransform: 'uppercase' }}>Assignment Status</label>
+            <select value={filterAssignment} onChange={e => setFilterAssignment(e.target.value)} style={{ width: '100%', padding: '10px', marginTop: '5px', borderColor: filterAssignment !== 'all' ? 'var(--primary)' : '#cbd5e1' }}>
+              <option value="all">All Songs ({counts.all})</option>
+              <option value="unassigned">Not Assigned Only ({counts.unassigned})</option>
+              <option value="thisCategory">This Category ({counts.thisCategory})</option>
+              <option value="otherCategory">Assigned to Other Categories ({counts.otherCategory})</option>
+              <option value="assigned">All Assigned ({counts.assigned})</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '15px', flexWrap: 'wrap', gap: '10px' }}>
+        <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+          <span style={{ fontSize: '13px', fontWeight: 'bold', color: '#64748b', marginRight: '4px' }}>Quick Filter:</span>
+          {[
+            { id: 'all', label: `All Songs (${counts.all})` },
+            { id: 'unassigned', label: `Not Assigned (${counts.unassigned})` },
+            { id: 'thisCategory', label: `This Category (${counts.thisCategory})` },
+            { id: 'otherCategory', label: `Other Categories (${counts.otherCategory})` },
+            { id: 'assigned', label: `Assigned (${counts.assigned})` }
+          ].map(pill => (
+            <button
+              key={pill.id}
+              type="button"
+              onClick={() => setFilterAssignment(pill.id)}
+              style={{
+                padding: '6px 14px',
+                borderRadius: '20px',
+                border: '1px solid ' + (filterAssignment === pill.id ? 'var(--primary)' : '#cbd5e1'),
+                background: filterAssignment === pill.id ? 'var(--primary)' : '#fff',
+                color: filterAssignment === pill.id ? '#fff' : '#334155',
+                fontWeight: filterAssignment === pill.id ? 'bold' : '500',
+                fontSize: '12px',
+                cursor: 'pointer',
+                boxShadow: filterAssignment === pill.id ? '0 2px 6px rgba(0,0,0,0.1)' : 'none'
+              }}
+            >
+              {pill.label}
+            </button>
+          ))}
+        </div>
+        <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
+          <span style={{ fontSize: '13px', color: '#64748b' }}>
+            Showing <strong>{filteredSongs.length}</strong> songs | <strong>{selectedSongIds.length}</strong> selected for this category
+          </span>
+          {filteredSongs.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                const filteredIds = filteredSongs.map(s => s.id);
+                const allSelected = filteredIds.every(id => selectedSongIds.includes(id));
+                if (allSelected) {
+                  setSelectedSongIds(prev => prev.filter(id => !filteredIds.includes(id)));
+                } else {
+                  setSelectedSongIds(prev => Array.from(new Set([...prev, ...filteredIds])));
+                }
+              }}
+              style={{ padding: '6px 12px', fontSize: '12px', background: '#e2e8f0', border: 'none', borderRadius: '6px', cursor: 'pointer', fontWeight: 600 }}
+            >
+              {filteredSongs.every(s => selectedSongIds.includes(s.id)) ? 'Deselect Filtered' : 'Select All Filtered'}
+            </button>
+          )}
         </div>
       </div>
 
@@ -1177,39 +1335,113 @@ function CategorySongsManager({ category, onBack, contentType, onDataChange }) {
               <th>Song ID</th>
               <th>Audio Name</th>
               <th>Image</th>
-              <th>Current Category</th>
+              <th>Category / Assignment Status</th>
             </tr>
           </thead>
           <tbody>
             {filteredSongs.length === 0 ? (
-              <tr><td colSpan="5" style={{ textAlign: 'center', padding: '20px' }} className="muted">No songs found.</td></tr>
+              <tr><td colSpan="5" style={{ textAlign: 'center', padding: '20px' }} className="muted">No songs found for current filters.</td></tr>
             ) : (
-              filteredSongs.map(song => (
-                <tr key={song.id} style={{ background: selectedSongIds.includes(song.id) ? '#f0f9ff' : 'transparent', cursor: 'pointer' }} onClick={() => toggleSong(song.id)}>
-                  <td style={{ textAlign: 'center' }}>
-                    <input 
-                      type="checkbox" 
-                      checked={selectedSongIds.includes(song.id)}
-                      onChange={() => {}} // Handled by tr onClick
-                      style={{ transform: 'scale(1.3)', cursor: 'pointer' }}
-                    />
-                  </td>
-                  <td><span className="id-badge">{song.songId || song.id}</span></td>
-                  <td style={{ fontWeight: selectedSongIds.includes(song.id) ? 'bold' : 'normal' }}>{song.audioName}</td>
-                  <td>
-                    {song.imageUrl && <img src={song.imageUrl} alt="" style={{ width: '40px', height: '40px', objectFit: 'cover', borderRadius: '4px' }} />}
-                  </td>
-                  <td>
-                    {song.categoryId === category.id ? (
-                      <span style={{ color: 'var(--primary)', fontWeight: 'bold' }}>This Category</span>
-                    ) : song.categoryId ? (
-                      <span className="muted">Category ID: {song.categoryId}</span>
-                    ) : (
-                      <span className="muted">None</span>
-                    )}
-                  </td>
-                </tr>
-              ))
+              filteredSongs.map(song => {
+                const isSelected = selectedSongIds.includes(song.id);
+                const isThis = checkIsThisCategory(song);
+                const isOther = checkIsOtherCategory(song);
+                const otherNames = getOtherCategoryNames(song);
+
+                return (
+                  <tr key={song.id} style={{ background: isSelected ? '#f0f9ff' : 'transparent', cursor: 'pointer' }} onClick={() => toggleSong(song.id)}>
+                    <td style={{ textAlign: 'center' }} onClick={(e) => e.stopPropagation()}>
+                      <input 
+                        type="checkbox" 
+                        checked={isSelected}
+                        onChange={() => toggleSong(song.id)}
+                        style={{ transform: 'scale(1.3)', cursor: 'pointer' }}
+                      />
+                    </td>
+                    <td><span className="id-badge">{song.songId || song.id}</span></td>
+                    <td style={{ fontWeight: isSelected ? 'bold' : 'normal' }}>{song.audioName}</td>
+                    <td>
+                      {song.imageUrl && <img src={song.imageUrl} alt="" style={{ width: '40px', height: '40px', objectFit: 'cover', borderRadius: '4px' }} />}
+                    </td>
+                    <td>
+                      {(() => {
+                        if (isThis) {
+                          return (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                              <span style={{ 
+                                display: 'inline-flex', 
+                                alignItems: 'center', 
+                                gap: '4px',
+                                background: '#dcfce7', 
+                                color: '#166534', 
+                                padding: '4px 8px', 
+                                borderRadius: '6px', 
+                                fontWeight: 600, 
+                                fontSize: '12px' 
+                              }}>
+                                ✓ Assigned (This Category)
+                              </span>
+                              {!isSelected && (
+                                <span style={{ fontSize: '11px', color: '#dc2626', fontWeight: 600 }}>
+                                  ⚠ Unchecked (Will be removed on save)
+                                </span>
+                              )}
+                            </div>
+                          );
+                        }
+
+                        if (isOther) {
+                          return (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                              <span style={{ 
+                                display: 'inline-flex', 
+                                alignItems: 'center', 
+                                gap: '4px',
+                                background: '#fef3c7', 
+                                color: '#92400e', 
+                                padding: '4px 8px', 
+                                borderRadius: '6px', 
+                                fontWeight: 600, 
+                                fontSize: '12px' 
+                              }}>
+                                Assigned: {otherNames || (song.categoryId ? `Category #${song.categoryId}` : 'Other Category')}
+                              </span>
+                              {isSelected && (
+                                <span style={{ fontSize: '11px', color: '#2563eb', fontWeight: 600 }}>
+                                  + Selected (Will be added to this category)
+                                </span>
+                              )}
+                            </div>
+                          );
+                        }
+
+                        return (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                            <span style={{ 
+                              display: 'inline-flex', 
+                              alignItems: 'center', 
+                              gap: '4px',
+                              background: '#f1f5f9', 
+                              color: '#64748b', 
+                              padding: '4px 8px', 
+                              borderRadius: '6px', 
+                              fontWeight: 600, 
+                              fontSize: '12px' 
+                            }}>
+                              Not Assigned
+                            </span>
+                            {isSelected && (
+                              <span style={{ fontSize: '11px', color: '#2563eb', fontWeight: 600 }}>
+                                + Selected (Will be added to this category)
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })()}
+                    </td>
+                  </tr>
+                );
+              })
             )}
           </tbody>
         </table>
@@ -1329,6 +1561,7 @@ function Songs({ onDataChange, contentType, initialEditSong, clearEditSong }) {
         <label>Filter by category:</label>
         <select value={categoryFilter} onChange={(e) => setCategoryFilter(e.target.value)}>
           <option value="">All</option>
+          <option value="unassigned">Not Assigned</option>
           {categories.map((c) => (
             <option key={c.id} value={c.id}>{c.categoryName}</option>
           ))}
@@ -1339,7 +1572,17 @@ function Songs({ onDataChange, contentType, initialEditSong, clearEditSong }) {
         <form className="inline" onSubmit={submit}>
           <div>
             <label>Audio URL</label>
-            <input type="text" value={form.audioUrl} onChange={(e) => setForm((p) => ({ ...p, audioUrl: e.target.value }))} required />
+            <input 
+              type="text" 
+              value={form.audioUrl} 
+              onChange={(e) => setForm((p) => ({ ...p, audioUrl: e.target.value }))} 
+              onBlur={(e) => {
+                if (e.target.value && e.target.value.startsWith('http')) {
+                  handleFetchMetadata(e.target.value);
+                }
+              }}
+              required 
+            />
           </div>
           <div>
             <label>Audio Name</label>
@@ -1401,8 +1644,14 @@ function Songs({ onDataChange, contentType, initialEditSong, clearEditSong }) {
                 <td>{item.imageUrl}</td>
                 <td>
                   {item.categories && item.categories.length > 0 
-                    ? item.categories.map(c => <span key={c.id} className="id-badge" style={{marginRight: 4}}>{c.categoryName || `cat_${String(c.id).padStart(3, '0')}`}</span>) 
-                    : <span className="id-badge">{item.categoryIdFormatted || (item.categoryId ? `cat_${String(item.categoryId).padStart(3, '0')}` : 'None')}</span>
+                    ? item.categories.map(c => <span key={c.id} className="id-badge" style={{marginRight: 4, background: '#dbeafe', color: '#1d4ed8'}}>{c.categoryName || `cat_${String(c.id).padStart(3, '0')}`}</span>) 
+                    : item.categoryName ? (
+                      <span className="id-badge" style={{ background: '#dbeafe', color: '#1d4ed8' }}>{item.categoryName}</span>
+                    ) : item.categoryId ? (
+                      <span className="id-badge" style={{ background: '#dbeafe', color: '#1d4ed8' }}>{categories.find(c => String(c.id) === String(item.categoryId))?.categoryName || item.categoryIdFormatted || `cat_${String(item.categoryId).padStart(3, '0')}`}</span>
+                    ) : (
+                      <span className="id-badge" style={{ background: '#f1f5f9', color: '#64748b' }}>Not Assigned</span>
+                    )
                   }
                 </td>
                 <td>
@@ -1663,7 +1912,7 @@ function BulkSongs({ onDataChange, contentType, onEditRequest }) {
                   {matchedPairs.map(p => (
                     <tr key={p.id}>
                       <td>{p.audio.name}</td>
-                      <td>{p.image ? <span style={{ color: 'green' }}>✅ {p.image.name}</span> : <span style={{ color: 'orange' }}>⚠️ No match (Upload anyway)</span>}</td>
+                      <td>{p.image ? <span style={{ color: 'green' }}>✅ {p.image.name}</span> : smartImageFiles.length > 0 ? <span style={{ color: '#dc2626', fontWeight: 600 }}>❌ Image not equal</span> : <span style={{ color: '#64748b' }}>No image</span>}</td>
                       <td><input value={p.name} onChange={e => setMatchedPairs(prev => prev.map(item => item.id === p.id ? { ...item, name: e.target.value } : item))} style={{ width: '100%', padding: '4px' }} /></td>
                     </tr>
                   ))}
@@ -2379,11 +2628,42 @@ export default App;
 
 function AllSongsTab({ onDataChange, contentType }) {
   const [songs, setSongs] = useState([]);
+  const [categories, setCategories] = useState([]);
   const [attributes, setAttributes] = useState([]);
   const [search, setSearch] = useState('');
   const [editingSong, setEditingSong] = useState(null);
+  const [editingRowId, setEditingRowId] = useState(null);
+  const [editFormData, setEditFormData] = useState({});
+
+  const startEditingRow = (song) => {
+    setEditingRowId(song.id);
+    setEditFormData({ ...song });
+  };
+
+  const saveEditedRow = async (songId) => {
+    try {
+      await api.put(`/admin/song/${songId}`, editFormData);
+      setSongs(prev => prev.map(s => s.id === songId ? { ...s, ...editFormData } : s));
+      setEditingRowId(null);
+      onDataChange();
+    } catch (err) {
+      console.error(err);
+      alert('Failed to update song: ' + (err.response?.data?.message || err.message));
+    }
+  };
 
   // Filter states
+  const [visibleCount, setVisibleCount] = useState(50);
+
+  useEffect(() => {
+    const handleScroll = () => {
+      if (window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 500) {
+        setVisibleCount(prev => prev + 50);
+      }
+    };
+    window.addEventListener('scroll', handleScroll);
+    return () => window.removeEventListener('scroll', handleScroll);
+  }, []);
   const [filterActorName, setFilterActorName] = useState('');
   const [filterHeroineName, setFilterHeroineName] = useState('');
   const [filterSingerName, setFilterSingerName] = useState('');
@@ -2391,10 +2671,11 @@ function AllSongsTab({ onDataChange, contentType }) {
   const [filterMusicDirector, setFilterMusicDirector] = useState('');
   const [filterReleaseYear, setFilterReleaseYear] = useState('');
   const [filterGenre, setFilterGenre] = useState('');
+  const [filterCategoryId, setFilterCategoryId] = useState('');
 
   const loadSongs = async () => {
     try {
-      const { data } = await api.get(`/admin/songs?contentType=${contentType}`);
+      const { data } = await api.get('/admin/songs');
       setSongs(data);
     } catch (err) {
       console.error(err);
@@ -2402,12 +2683,46 @@ function AllSongsTab({ onDataChange, contentType }) {
   };
 
   useEffect(() => {
+    api.get('/admin/categories').then(res => setCategories(res.data));
     api.get('/admin/attributes').then(res => setAttributes(res.data)).catch(console.error);
     loadSongs();
-  }, [contentType]);
+  }, []);
+
+  const updateSongField = async (songId, fieldName, value) => {
+    // Update local state first
+    setSongs(prev => prev.map(s => s.id === songId ? { ...s, [fieldName]: value || null } : s));
+    try {
+      await api.put(`/admin/song/${songId}`, { [fieldName]: value || null });
+      onDataChange();
+    } catch (err) {
+      console.error(err);
+      alert('Failed to save change: ' + (err.response?.data?.message || err.message));
+      loadSongs(); // Reload if failed to revert state
+    }
+  };
+
+  const hasActiveFilter = search.trim() !== '' || 
+                          filterActorName !== '' || 
+                          filterHeroineName !== '' || 
+                          filterSingerName !== '' || 
+                          filterMovieName !== '' || 
+                          filterMusicDirector !== '' || 
+                          filterReleaseYear !== '' || 
+                          filterGenre !== '' || 
+                          filterCategoryId !== '';
 
   const filtered = songs.filter(s => {
-    const matchesSearch = s.audioName.toLowerCase().includes(search.toLowerCase()) || (s.songId && s.songId.toLowerCase().includes(search.toLowerCase()));
+    const term = search.toLowerCase();
+    const matchesSearch = !term || 
+      (s.audioName && s.audioName.toLowerCase().includes(term)) || 
+      (s.songId && String(s.songId).toLowerCase().includes(term)) ||
+      (s.actorName && s.actorName.toLowerCase().includes(term)) ||
+      (s.heroineName && s.heroineName.toLowerCase().includes(term)) ||
+      (s.singerName && s.singerName.toLowerCase().includes(term)) ||
+      (s.movieName && s.movieName.toLowerCase().includes(term)) ||
+      (s.musicDirector && s.musicDirector.toLowerCase().includes(term)) ||
+      (s.genre && s.genre.toLowerCase().includes(term)) ||
+      (s.releaseYear && String(s.releaseYear).toLowerCase().includes(term));
     if (!matchesSearch) return false;
     if (filterActorName && s.actorName !== filterActorName) return false;
     if (filterHeroineName && s.heroineName !== filterHeroineName) return false;
@@ -2416,15 +2731,34 @@ function AllSongsTab({ onDataChange, contentType }) {
     if (filterMusicDirector && s.musicDirector !== filterMusicDirector) return false;
     if (filterReleaseYear && String(s.releaseYear || '') !== filterReleaseYear) return false;
     if (filterGenre && s.genre !== filterGenre) return false;
+    if (filterCategoryId === 'unassigned') {
+      const isAssigned = Boolean(s.categoryId) || (Array.isArray(s.categories) && s.categories.length > 0);
+      if (isAssigned) return false;
+    } else if (filterCategoryId === 'assigned') {
+      const isAssigned = Boolean(s.categoryId) || (Array.isArray(s.categories) && s.categories.length > 0);
+      if (!isAssigned) return false;
+    } else if (filterCategoryId) {
+      const inJunction = Array.isArray(s.categories) && s.categories.some(c => String(c.id) === String(filterCategoryId));
+      const inPrimary = String(s.categoryId) === String(filterCategoryId);
+      if (!inJunction && !inPrimary) return false;
+    }
     return true;
   });
+
+  const uniqueActors = Array.from(new Set(songs.map(s => s.actorName).filter(Boolean))).sort();
+  const uniqueHeroines = Array.from(new Set(songs.map(s => s.heroineName).filter(Boolean))).sort();
+  const uniqueSingers = Array.from(new Set(songs.map(s => s.singerName).filter(Boolean))).sort();
+  const uniqueMovies = Array.from(new Set(songs.map(s => s.movieName).filter(Boolean))).sort();
+  const uniqueDirectors = Array.from(new Set(songs.map(s => s.musicDirector).filter(Boolean))).sort();
+  const uniqueYears = Array.from(new Set(songs.map(s => String(s.releaseYear)).filter(y => y && y !== 'null' && y !== 'undefined'))).sort((a, b) => b - a);
+  const uniqueGenres = Array.from(new Set(songs.map(s => s.genre).filter(Boolean))).sort();
 
   return (
     <div style={{ background: '#fff', borderRadius: 20, padding: 30, boxShadow: '0 4px 24px rgba(0,0,0,0.05)' }}>
       <h2 style={{ marginBottom: 20 }}>All Songs Database</h2>
       <input 
         type="text" 
-        placeholder="🔍 Search available songs by name or ID..." 
+        placeholder="🔍 Search by title, ID, movie, actor, singer, director, year, genre..." 
         value={search} 
         onChange={e => setSearch(e.target.value)} 
         style={{ width: '100%', padding: '14px 20px', fontSize: 16, borderRadius: 12, border: '2px solid #e2e8f0', marginBottom: 20, outline: 'none' }}
@@ -2434,96 +2768,310 @@ function AllSongsTab({ onDataChange, contentType }) {
           <label style={{ display: 'block', fontSize: 12, fontWeight: 700, color: '#64748b', marginBottom: 4, textTransform: 'uppercase' }}>Actor Name</label>
           <select value={filterActorName} onChange={e => setFilterActorName(e.target.value)} style={{ width: '100%', padding: '10px 14px', borderRadius: 8, border: '1px solid #e2e8f0', background: '#f8fafc' }}>
             <option value="">All Actors</option>
-            {attributes.filter(a => a.type === 'Actor').map(a => <option key={a.id} value={a.name}>{a.name}</option>)}
+            {uniqueActors.map(name => <option key={name} value={name}>{name}</option>)}
           </select>
         </div>
         <div>
           <label style={{ display: 'block', fontSize: 12, fontWeight: 700, color: '#64748b', marginBottom: 4, textTransform: 'uppercase' }}>Heroine Name</label>
           <select value={filterHeroineName} onChange={e => setFilterHeroineName(e.target.value)} style={{ width: '100%', padding: '10px 14px', borderRadius: 8, border: '1px solid #e2e8f0', background: '#f8fafc' }}>
             <option value="">All Heroines</option>
-            {attributes.filter(a => a.type === 'Heroine').map(a => <option key={a.id} value={a.name}>{a.name}</option>)}
+            {uniqueHeroines.map(name => <option key={name} value={name}>{name}</option>)}
           </select>
         </div>
         <div>
           <label style={{ display: 'block', fontSize: 12, fontWeight: 700, color: '#64748b', marginBottom: 4, textTransform: 'uppercase' }}>Singer Name</label>
           <select value={filterSingerName} onChange={e => setFilterSingerName(e.target.value)} style={{ width: '100%', padding: '10px 14px', borderRadius: 8, border: '1px solid #e2e8f0', background: '#f8fafc' }}>
             <option value="">All Singers</option>
-            {attributes.filter(a => a.type === 'Singer').map(a => <option key={a.id} value={a.name}>{a.name}</option>)}
+            {uniqueSingers.map(name => <option key={name} value={name}>{name}</option>)}
           </select>
         </div>
         <div>
           <label style={{ display: 'block', fontSize: 12, fontWeight: 700, color: '#64748b', marginBottom: 4, textTransform: 'uppercase' }}>Movie Name</label>
           <select value={filterMovieName} onChange={e => setFilterMovieName(e.target.value)} style={{ width: '100%', padding: '10px 14px', borderRadius: 8, border: '1px solid #e2e8f0', background: '#f8fafc' }}>
             <option value="">All Movies</option>
-            {attributes.filter(a => a.type === 'Movie').map(a => <option key={a.id} value={a.name}>{a.name}</option>)}
+            {uniqueMovies.map(name => <option key={name} value={name}>{name}</option>)}
           </select>
         </div>
         <div>
           <label style={{ display: 'block', fontSize: 12, fontWeight: 700, color: '#64748b', marginBottom: 4, textTransform: 'uppercase' }}>Music Director</label>
           <select value={filterMusicDirector} onChange={e => setFilterMusicDirector(e.target.value)} style={{ width: '100%', padding: '10px 14px', borderRadius: 8, border: '1px solid #e2e8f0', background: '#f8fafc' }}>
             <option value="">All Directors</option>
-            {attributes.filter(a => a.type === 'MusicDirector').map(a => <option key={a.id} value={a.name}>{a.name}</option>)}
+            {uniqueDirectors.map(name => <option key={name} value={name}>{name}</option>)}
           </select>
         </div>
         <div>
           <label style={{ display: 'block', fontSize: 12, fontWeight: 700, color: '#64748b', marginBottom: 4, textTransform: 'uppercase' }}>Release Year</label>
           <select value={filterReleaseYear} onChange={e => setFilterReleaseYear(e.target.value)} style={{ width: '100%', padding: '10px 14px', borderRadius: 8, border: '1px solid #e2e8f0', background: '#f8fafc' }}>
             <option value="">All Years</option>
-            {Array.from({length: 40}, (_, i) => new Date().getFullYear() - i).map(year => (
-              <option key={year} value={year}>{year}</option>
-            ))}
+            {uniqueYears.map(year => <option key={year} value={year}>{year}</option>)}
           </select>
         </div>
         <div>
           <label style={{ display: 'block', fontSize: 12, fontWeight: 700, color: '#64748b', marginBottom: 4, textTransform: 'uppercase' }}>Genre</label>
           <select value={filterGenre} onChange={e => setFilterGenre(e.target.value)} style={{ width: '100%', padding: '10px 14px', borderRadius: 8, border: '1px solid #e2e8f0', background: '#f8fafc' }}>
             <option value="">All Genres</option>
-            {attributes.filter(a => a.type === 'Genre').map(a => <option key={a.id} value={a.name}>{a.name}</option>)}
+            {uniqueGenres.map(name => <option key={name} value={name}>{name}</option>)}
+          </select>
+        </div>
+        <div>
+          <label style={{ display: 'block', fontSize: 12, fontWeight: 700, color: '#64748b', marginBottom: 4, textTransform: 'uppercase' }}>Category</label>
+          <select value={filterCategoryId} onChange={e => setFilterCategoryId(e.target.value)} style={{ width: '100%', padding: '10px 14px', borderRadius: 8, border: '1px solid #e2e8f0', background: '#f8fafc' }}>
+            <option value="">All Categories</option>
+            <option value="unassigned">Not Assigned Only</option>
+            <option value="assigned">All Assigned Songs</option>
+            {categories.map(c => <option key={c.id} value={c.id}>{c.categoryName}</option>)}
           </select>
         </div>
       </div>
 
-      <div className="table-container" style={{ maxHeight: '600px', overflowY: 'auto' }}>
-        <table className="table">
+      <div className="table-container" style={{ overflowX: 'auto', border: '1px solid #eee', borderRadius: '8px', marginBottom: '20px' }}>
+        <table className="table small" style={{ minWidth: '1600px' }}>
           <thead>
             <tr>
-              <th>songId</th>
-              <th>audioName</th>
-              <th>Attributes</th>
-              <th>Actions</th>
+              <th style={{ width: '40px' }}>#</th>
+              <th style={{ width: '60px' }}>Cover</th>
+              <th style={{ width: '200px' }}>Title</th>
+              <th>Actor</th>
+              <th>Heroine</th>
+              <th>Singer</th>
+              <th>Movie</th>
+              <th>Director</th>
+              <th>Genre</th>
+              <th>Category</th>
+              <th style={{ width: '100px' }}>Year</th>
+              <th style={{ width: '100px' }}>Action</th>
             </tr>
           </thead>
           <tbody>
-            {filtered.slice(0, 200).map(s => (
-              <tr key={s.id}>
-                <td><span className="id-badge">{s.songId || formatEntityId('song', s.id)}</span></td>
-                <td style={{ fontWeight: 600 }}>{s.audioName}</td>
-                <td style={{ fontSize: '0.85rem', color: '#64748b' }}>
-                  {[s.actorName, s.heroineName, s.singerName, s.movieName, s.musicDirector, s.releaseYear, s.genre].filter(Boolean).join(' • ')}
-                </td>
-                <td>
-                  <div style={{ display: 'flex', gap: '8px' }}>
-                    <button className="small" onClick={() => setEditingSong(s)}>Edit</button>
-                    <button className="danger small" onClick={async () => {
-                      if (window.confirm(`Delete ${s.audioName}?`)) {
-                        try {
-                          await api.delete(`/admin/song/${s.id}`);
-                          loadSongs();
-                          onDataChange();
-                        } catch (err) {
-                          alert('Failed to delete: ' + (err.response?.data?.message || err.message));
+
+             {filtered.slice(0, visibleCount).map((s, idx) => {
+              const isEditing = s.id === editingRowId;
+              return (
+                <tr key={s.id}>
+                  <td>{idx + 1}</td>
+                  <td>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'center' }}>
+                      {isEditing ? (
+                        <>
+                          {editFormData.imageUrl ? (
+                            <img 
+                              src={editFormData.imageUrl} 
+                              alt="Cover" 
+                              style={{ width: '40px', height: '40px', objectFit: 'cover', borderRadius: '4px' }} 
+                            />
+                          ) : (
+                            <div style={{ width: '40px', height: '40px', backgroundColor: '#eee', borderRadius: '4px', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '10px', color: '#999' }}>None</div>
+                          )}
+                          <input 
+                            type="file" 
+                            accept="image/*" 
+                            id={`file-input-${s.id}`}
+                            style={{ width: '130px', fontSize: '11px' }} 
+                            onChange={async (e) => {
+                              const file = e.target.files[0];
+                              if (!file) return;
+                              const formData = new FormData();
+                              formData.append('file', file);
+                              try {
+                                const { data } = await api.post('/admin/upload', formData);
+                                setEditFormData(prev => ({ ...prev, imageUrl: data.url }));
+                              } catch (err) {
+                                alert('Failed to upload image: ' + (err.response?.data?.message || err.message));
+                              }
+                            }}
+                          />
+                        </>
+                      ) : (
+                        s.imageUrl ? (
+                          <img 
+                            src={s.imageUrl} 
+                            alt="Cover" 
+                            style={{ width: '40px', height: '40px', objectFit: 'cover', borderRadius: '4px' }} 
+                          />
+                        ) : (
+                          <div style={{ width: '40px', height: '40px', backgroundColor: '#eee', borderRadius: '4px', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '10px', color: '#999' }}>None</div>
+                        )
+                      )}
+                    </div>
+                  </td>
+                  <td>
+                    {isEditing ? (
+                      <input 
+                        value={editFormData.audioName || ''} 
+                        onChange={e => setEditFormData(prev => ({ ...prev, audioName: e.target.value }))}
+                        style={{ width: '100%', padding: '6px', border: '1px solid #ccc', borderRadius: '4px' }} 
+                      />
+                    ) : (
+                      <span style={{ fontWeight: '500' }}>{s.audioName}</span>
+                    )}
+                  </td>
+                  <td>
+                    {isEditing ? (
+                      <input 
+                        list="db-actors-list"
+                        value={editFormData.actorName || ''} 
+                        onChange={e => setEditFormData(prev => ({ ...prev, actorName: e.target.value }))}
+                        style={{ width: '100%', padding: '6px', border: '1px solid #ccc', borderRadius: '4px' }}
+                        placeholder="Actor..."
+                      />
+                    ) : (
+                      s.actorName || '-'
+                    )}
+                  </td>
+                  <td>
+                    {isEditing ? (
+                      <input 
+                        list="db-heroines-list"
+                        value={editFormData.heroineName || ''} 
+                        onChange={e => setEditFormData(prev => ({ ...prev, heroineName: e.target.value }))}
+                        style={{ width: '100%', padding: '6px', border: '1px solid #ccc', borderRadius: '4px' }}
+                        placeholder="Heroine..."
+                      />
+                    ) : (
+                      s.heroineName || '-'
+                    )}
+                  </td>
+                  <td>
+                    {isEditing ? (
+                      <input 
+                        list="db-singers-list"
+                        value={editFormData.singerName || ''} 
+                        onChange={e => setEditFormData(prev => ({ ...prev, singerName: e.target.value }))}
+                        style={{ width: '100%', padding: '6px', border: '1px solid #ccc', borderRadius: '4px' }}
+                        placeholder="Singer..."
+                      />
+                    ) : (
+                      s.singerName || '-'
+                    )}
+                  </td>
+                  <td>
+                    {isEditing ? (
+                      <input 
+                        list="db-movies-list"
+                        value={editFormData.movieName || ''} 
+                        onChange={e => setEditFormData(prev => ({ ...prev, movieName: e.target.value }))}
+                        style={{ width: '100%', padding: '6px', border: '1px solid #ccc', borderRadius: '4px' }}
+                        placeholder="Movie..."
+                      />
+                    ) : (
+                      s.movieName || '-'
+                    )}
+                  </td>
+                  <td>
+                    {isEditing ? (
+                      <input 
+                        list="db-directors-list"
+                        value={editFormData.musicDirector || ''} 
+                        onChange={e => setEditFormData(prev => ({ ...prev, musicDirector: e.target.value }))}
+                        style={{ width: '100%', padding: '6px', border: '1px solid #ccc', borderRadius: '4px' }}
+                        placeholder="Director..."
+                      />
+                    ) : (
+                      s.musicDirector || '-'
+                    )}
+                  </td>
+                  <td>
+                    {isEditing ? (
+                      <input 
+                        list="db-genres-list"
+                        value={editFormData.genre || ''} 
+                        onChange={e => setEditFormData(prev => ({ ...prev, genre: e.target.value }))}
+                        style={{ width: '100%', padding: '6px', border: '1px solid #ccc', borderRadius: '4px' }}
+                        placeholder="Genre..."
+                      />
+                    ) : (
+                      s.genre || '-'
+                    )}
+                  </td>
+                  <td>
+                    {isEditing ? (
+                      <select 
+                        value={editFormData.categoryId || ''} 
+                        onChange={e => setEditFormData(prev => ({ ...prev, categoryId: e.target.value }))}
+                        style={{ width: '100%', padding: '6px', border: '1px solid #ccc', borderRadius: '4px' }}
+                      >
+                        <option value="">None (Not Assigned)</option>
+                        {categories.map(c => <option key={c.id} value={c.id}>{c.categoryName}</option>)}
+                      </select>
+                    ) : (
+                      (() => {
+                        const catName = s.categoryName || (Array.isArray(s.categories) && s.categories.length > 0 ? s.categories.map(c => c.categoryName).filter(Boolean).join(', ') : null) || categories.find(c => String(c.id) === String(s.categoryId))?.categoryName;
+                        if (catName) {
+                          return (
+                            <span style={{ background: '#dbeafe', color: '#1d4ed8', padding: '4px 8px', borderRadius: '4px', fontWeight: 600, fontSize: '12px', display: 'inline-block' }}>
+                              {catName}
+                            </span>
+                          );
                         }
-                      }
-                    }}>Delete</button>
-                  </div>
-                </td>
-              </tr>
-            ))}
+                        return (
+                          <span style={{ background: '#f1f5f9', color: '#64748b', padding: '4px 8px', borderRadius: '4px', fontSize: '12px', display: 'inline-block' }}>
+                            Not Assigned
+                          </span>
+                        );
+                      })()
+                    )}
+                  </td>
+                  <td>
+                    {isEditing ? (
+                      <input 
+                        list="db-years-list"
+                        value={editFormData.releaseYear || ''} 
+                        onChange={e => setEditFormData(prev => ({ ...prev, releaseYear: e.target.value }))}
+                        style={{ width: '100%', padding: '6px', border: '1px solid #ccc', borderRadius: '4px' }}
+                        placeholder="Year..."
+                      />
+                    ) : (
+                      s.releaseYear || '-'
+                    )}
+                  </td>
+                  <td>
+                    <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                      {isEditing ? (
+                        <>
+                          <button 
+                            className="primary small" 
+                            onClick={() => saveEditedRow(s.id)}
+                          >
+                            Update
+                          </button>
+                          <button 
+                            className="secondary small" 
+                            onClick={() => setEditingRowId(null)}
+                          >
+                            Cancel
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <button 
+                            className="secondary small" 
+                            onClick={() => startEditingRow(s)}
+                          >
+                            Edit
+                          </button>
+                          <button className="danger small" onClick={async () => {
+                            if (window.confirm(`Delete ${s.audioName}?`)) {
+                              try {
+                                await api.delete(`/admin/song/${s.id}`);
+                                loadSongs();
+                                onDataChange();
+                              } catch (err) {
+                                alert('Failed to delete: ' + (err.response?.data?.message || err.message));
+                              }
+                            }
+                          }}>Delete</button>
+                        </>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              );
+            })}
             {filtered.length > 200 && (
-              <tr><td colSpan="4" style={{ textAlign: 'center', color: '#64748b' }}>Showing 200 of {filtered.length} matches. Use search or filters to narrow down.</td></tr>
+              <tr><td colSpan="12" style={{ textAlign: 'center', color: '#64748b' }}>Showing 200 of {filtered.length} matches. Use search or filters to narrow down.</td></tr>
             )}
             {filtered.length === 0 && (
-              <tr><td colSpan="4" style={{ textAlign: 'center', color: '#64748b' }}>No songs found matching criteria.</td></tr>
+              <tr><td colSpan="12" style={{ textAlign: 'center', padding: '30px', color: '#64748b' }}>No songs found in the database.</td></tr>
             )}
           </tbody>
         </table>
@@ -2546,6 +3094,30 @@ function AllSongsTab({ onDataChange, contentType }) {
           }} 
         />
       )}
+
+      <datalist id="db-actors-list">
+        {attributes.filter(a => a.type === 'Actor').map(a => <option key={a.id} value={a.name} />)}
+      </datalist>
+      <datalist id="db-heroines-list">
+        {attributes.filter(a => a.type === 'Heroine').map(a => <option key={a.id} value={a.name} />)}
+      </datalist>
+      <datalist id="db-singers-list">
+        {attributes.filter(a => a.type === 'Singer').map(a => <option key={a.id} value={a.name} />)}
+      </datalist>
+      <datalist id="db-movies-list">
+        {attributes.filter(a => a.type === 'Movie').map(a => <option key={a.id} value={a.name} />)}
+      </datalist>
+      <datalist id="db-directors-list">
+        {attributes.filter(a => a.type === 'MusicDirector').map(a => <option key={a.id} value={a.name} />)}
+      </datalist>
+      <datalist id="db-genres-list">
+        {attributes.filter(a => a.type === 'Genre').map(a => <option key={a.id} value={a.name} />)}
+      </datalist>
+      <datalist id="db-years-list">
+        {Array.from({length: 40}, (_, i) => new Date().getFullYear() - i).map(year => (
+          <option key={year} value={year} />
+        ))}
+      </datalist>
     </div>
   );
 }
@@ -2727,7 +3299,7 @@ function AttributesManager({ onDataChange }) {
             </tr>
           </thead>
           <tbody>
-            {items.map((item) => (
+            {items.filter(item => item.type === form.type).map((item) => (
               <tr key={item.id}>
                 <td>{item.id}</td>
                 <td><span className="id-badge">{item.type}</span></td>
@@ -2737,8 +3309,8 @@ function AttributesManager({ onDataChange }) {
                 </td>
               </tr>
             ))}
-            {items.length === 0 && (
-              <tr><td colSpan="4" style={{ textAlign: 'center' }}>No attributes added yet.</td></tr>
+            {items.filter(item => item.type === form.type).length === 0 && (
+              <tr><td colSpan="4" style={{ textAlign: 'center', color: '#64748b' }}>No attributes of type "{form.type}" found.</td></tr>
             )}
           </tbody>
         </table>
@@ -2757,6 +3329,35 @@ function AdvancedBulkSongs({ onDataChange, contentType, onEditRequest }) {
   const [matchedPairs, setMatchedPairs] = useState([]);
   const [smartCategoryId, setSmartCategoryId] = useState('');
   const [isUploading, setIsUploading] = useState(false);
+  const [defaultCoverImage, setDefaultCoverImage] = useState(null);
+  const [uploadProgress, setUploadProgress] = useState({
+    active: false,
+    currentIndex: 0,
+    totalCount: 0,
+    currentSongName: '',
+    songPercent: 0,
+    totalPercent: 0
+  });
+
+  const audioInputRef = useRef(null);
+  const imageInputRef = useRef(null);
+  const defaultCoverInputRef = useRef(null);
+
+  const handleCancelAudio = () => {
+    setSmartAudioFiles([]);
+    setMatchedPairs([]);
+    if (audioInputRef.current) audioInputRef.current.value = '';
+  };
+
+  const handleCancelImages = () => {
+    setSmartImageFiles([]);
+    if (imageInputRef.current) imageInputRef.current.value = '';
+  };
+
+  const handleCancelDefaultCover = () => {
+    setDefaultCoverImage(null);
+    if (defaultCoverInputRef.current) defaultCoverInputRef.current.value = '';
+  };
 
   // Metadata State
   const [attributes, setAttributes] = useState([]);
@@ -2767,6 +3368,40 @@ function AdvancedBulkSongs({ onDataChange, contentType, onEditRequest }) {
   const [smartMusicDirector, setSmartMusicDirector] = useState('');
   const [smartReleaseYear, setSmartReleaseYear] = useState('');
   const [smartGenre, setSmartGenre] = useState('');
+
+  const cleanName = (fileName) => {
+    if (!fileName) return '';
+    return fileName
+      .replace(/\.[^/.]+$/, "")
+      .trim()
+      .toLowerCase();
+  };
+
+  const normalizeForCompare = (fileName) => {
+    if (!fileName) return '';
+    return cleanName(fileName)
+      .replace(/[-_]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  };
+
+  const isNameEqual = (name1, name2) => {
+    if (!name1 || !name2) return false;
+    const c1 = cleanName(name1);
+    const c2 = cleanName(name2);
+    if (c1 === c2) return true;
+    const n1 = normalizeForCompare(name1);
+    const n2 = normalizeForCompare(name2);
+    return n1 === n2;
+  };
+
+  const unmatchedUploadedImages = useMemo(() => {
+    if (!smartAudioFiles || smartAudioFiles.length === 0 || !smartImageFiles || smartImageFiles.length === 0) return [];
+    const audioArr = Array.from(smartAudioFiles);
+    const imageArr = Array.from(smartImageFiles);
+    // Only Step 2 (smartImageFiles) requires name equality; Step 3 (Default Cover) does not need name match
+    return imageArr.filter(img => !audioArr.some(a => isNameEqual(img.name, a.name)));
+  }, [smartAudioFiles, smartImageFiles]);
 
   const loadExisting = async () => {
     try {
@@ -2783,68 +3418,335 @@ function AdvancedBulkSongs({ onDataChange, contentType, onEditRequest }) {
     loadExisting();
   }, [contentType]);
 
+  // Helper: extract embedded cover art from an audio file using inline binary parsing
+  const extractCoverArt = (file) => {
+    return new Promise((resolve) => {
+      const reader = new FileReader();
+      reader.onload = function(e) {
+        const buffer = e.target.result;
+        const view = new DataView(buffer);
+        
+        // Check for ID3v2 header "ID3"
+        if (buffer.byteLength < 10 || 
+            view.getUint8(0) !== 0x49 || 
+            view.getUint8(1) !== 0x44 || 
+            view.getUint8(2) !== 0x33) {
+          resolve(null);
+          return;
+        }
+
+        const sizeBytes = [view.getUint8(6), view.getUint8(7), view.getUint8(8), view.getUint8(9)];
+        const tagSize = (sizeBytes[0] << 21) | (sizeBytes[1] << 14) | (sizeBytes[2] << 7) | sizeBytes[3];
+        const totalSize = Math.min(tagSize + 10, buffer.byteLength);
+
+        let offset = 10;
+        const version = view.getUint8(3);
+
+        while (offset < totalSize - 10) {
+          let frameID = "";
+          for (let i = 0; i < 4; i++) {
+            frameID += String.fromCharCode(view.getUint8(offset + i));
+          }
+
+          let frameSize = 0;
+          if (version === 4) {
+            frameSize = (view.getUint8(offset + 4) << 21) |
+                        (view.getUint8(offset + 5) << 14) |
+                        (view.getUint8(offset + 6) << 7) |
+                        view.getUint8(offset + 7);
+          } else {
+            frameSize = (view.getUint8(offset + 4) << 24) |
+                        (view.getUint8(offset + 5) << 16) |
+                        (view.getUint8(offset + 6) << 8) |
+                        view.getUint8(offset + 7);
+          }
+
+          if (frameSize <= 0 || offset + 10 + frameSize > totalSize) {
+            break;
+          }
+
+          if (frameID === "APIC") {
+            const frameOffset = offset + 10;
+            const textEncoding = view.getUint8(frameOffset);
+            
+            let mimeTypeOffset = frameOffset + 1;
+            let mimeType = "";
+            while (mimeTypeOffset < frameOffset + frameSize) {
+              const charCode = view.getUint8(mimeTypeOffset);
+              if (charCode === 0) break;
+              mimeType += String.fromCharCode(charCode);
+              mimeTypeOffset++;
+            }
+            
+            let descOffset = mimeTypeOffset + 2;
+            if (textEncoding === 1 || textEncoding === 2) {
+              while (descOffset < frameOffset + frameSize - 1) {
+                if (view.getUint8(descOffset) === 0 && view.getUint8(descOffset + 1) === 0) {
+                  descOffset += 2;
+                  break;
+                }
+                descOffset += 2;
+              }
+            } else {
+              while (descOffset < frameOffset + frameSize) {
+                if (view.getUint8(descOffset) === 0) {
+                  descOffset += 1;
+                  break;
+                }
+                descOffset++;
+              }
+            }
+
+            const pictureDataOffset = descOffset;
+            const pictureDataSize = frameOffset + frameSize - pictureDataOffset;
+
+            if (pictureDataSize > 0) {
+              const pictureData = new Uint8Array(buffer, pictureDataOffset, pictureDataSize);
+              const blob = new Blob([pictureData], { type: mimeType || 'image/jpeg' });
+              const imageFile = new File([blob], `${file.name.replace(/\.[^/.]+$/, "")}.jpg`, { type: mimeType || 'image/jpeg' });
+              resolve(imageFile);
+              return;
+            }
+          }
+
+          offset += 10 + frameSize;
+        }
+        resolve(null);
+      };
+      reader.onerror = () => resolve(null);
+      const slice = file.slice(0, 3 * 1024 * 1024);
+      reader.readAsArrayBuffer(slice);
+    });
+  };
+
   useEffect(() => {
-    const pairs = [];
     const audioArray = Array.from(smartAudioFiles);
     const imageArray = Array.from(smartImageFiles);
+    if (audioArray.length === 0) { setMatchedPairs([]); return; }
 
-    audioArray.forEach(audio => {
-      const audioBase = audio.name.replace(/\.[^/.]+$/, "").trim().toLowerCase();
-      const imageMatch = imageArray.find(img => img.name.replace(/\.[^/.]+$/, "").trim().toLowerCase() === audioBase);
-      pairs.push({
-        id: Math.random(),
-        audio,
-        image: imageMatch || null,
-        name: audio.name.replace(/\.[^/.]+$/, "").trim()
-      });
-    });
-    setMatchedPairs(pairs);
-  }, [smartAudioFiles, smartImageFiles]);
+    let cancelled = false;
+
+    const build = async () => {
+      const pairs = [];
+      for (const audio of audioArray) {
+        // 1. Direct equality match from Step 2 (smartImageFiles)
+        const exactMatch = imageArray.find(img => isNameEqual(img.name, audio.name));
+
+        let finalImage = null;
+        let imageType = 'none'; // 'matched' | 'defaultCover' | 'audioCover' | 'none'
+
+        if (exactMatch) {
+          finalImage = exactMatch;
+          imageType = 'matched';
+        } else if (defaultCoverImage) {
+          // 2. Default cover image from Step 3 does NOT require name match ("for defaut iamge dont want name")
+          finalImage = defaultCoverImage;
+          imageType = 'defaultCover';
+        } else {
+          // 3. Fallback to embedded audio cover art
+          try {
+            const embedded = await extractCoverArt(audio);
+            if (embedded) {
+              finalImage = embedded;
+              imageType = 'audioCover';
+            }
+          } catch (e) {
+            // ignore
+          }
+        }
+
+        pairs.push({
+          id: Math.random(),
+          audio,
+          image: finalImage,
+          imageType,
+          name: audio.name.replace(/\.[^/.]+$/, "").trim(),
+          actorName: smartActorName || '',
+          heroineName: smartHeroineName || '',
+          singerName: smartSingerName || '',
+          movieName: smartMovieName || '',
+          musicDirector: smartMusicDirector || '',
+          releaseYear: smartReleaseYear || '',
+          genre: smartGenre || '',
+          categoryId: smartCategoryId || '',
+          selected: true,
+          status: 'idle',
+          progress: 0,
+          errorMessage: ''
+        });
+      }
+
+      if (!cancelled) {
+        setMatchedPairs(prevPairs => {
+          return pairs.map(p => {
+            const existing = prevPairs.find(old => old.audio === p.audio || old.name === p.name);
+            if (existing) {
+              const isManual = existing.imageType?.startsWith('manual');
+              return {
+                ...p,
+                id: existing.id,
+                name: existing.name || p.name,
+                actorName: existing.actorName || p.actorName,
+                heroineName: existing.heroineName || p.heroineName,
+                singerName: existing.singerName || p.singerName,
+                movieName: existing.movieName || p.movieName,
+                musicDirector: existing.musicDirector || p.musicDirector,
+                releaseYear: existing.releaseYear || p.releaseYear,
+                genre: existing.genre || p.genre,
+                categoryId: existing.categoryId || p.categoryId,
+                image: isManual ? existing.image : p.image,
+                imageType: isManual ? existing.imageType : p.imageType,
+                selected: existing.selected !== undefined ? existing.selected : true,
+                status: existing.status || 'idle',
+                progress: existing.progress || 0,
+                errorMessage: existing.errorMessage || ''
+              };
+            }
+            return p;
+          });
+        });
+      }
+    };
+
+    build();
+    return () => { cancelled = true; };
+  }, [smartAudioFiles, smartImageFiles, defaultCoverImage]);
 
   const handleSmartUpload = async () => {
-    if (matchedPairs.length === 0) return alert('No matched pairs to upload');
+    const pairsToUpload = matchedPairs.filter(p => p.selected !== false);
+    if (pairsToUpload.length === 0) return alert('No songs selected to upload. Please check at least one song.');
+    
+    const missingMovie = pairsToUpload.some(p => !(p.movieName || smartMovieName));
+    if (missingMovie) {
+      return alert('Movie Name is required for all songs.');
+    }
+
+    if (unmatchedUploadedImages.length > 0) {
+      const proceed = window.confirm(
+        `⚠️ Image Not Equal Notice:\n\n` +
+        `The following uploaded image(s) do not match any audio file and will NOT be uploaded:\n` +
+        unmatchedUploadedImages.map(img => `• ${img.name}`).join('\n') +
+        `\n\nClick OK to upload songs, or click Cancel to fix the image file names.`
+      );
+      if (!proceed) return;
+    }
 
     setIsUploading(true);
+    setUploadProgress({
+      active: true,
+      currentIndex: 1,
+      totalCount: pairsToUpload.length,
+      currentSongName: pairsToUpload[0].name,
+      songPercent: 0,
+      totalPercent: 0
+    });
+
     let successCount = 0;
     let failCount = 0;
     let lastErrorMsg = '';
 
-    for (const pair of matchedPairs) {
+    for (let i = 0; i < pairsToUpload.length; i++) {
+      const pair = pairsToUpload[i];
+      
+      setMatchedPairs(prev => prev.map(p => p.id === pair.id ? { ...p, status: 'uploading', progress: 0 } : p));
+      setUploadProgress(prev => ({
+        ...prev,
+        currentIndex: i + 1,
+        currentSongName: pair.name,
+        songPercent: 0,
+        totalPercent: Math.round((i / pairsToUpload.length) * 100)
+      }));
+
       const formData = new FormData();
-      if (smartCategoryId) formData.append('categoryId', smartCategoryId);
+      const catId = pair.categoryId || smartCategoryId;
+      if (catId) formData.append('categoryId', catId);
       formData.append('audioName', pair.name);
       formData.append('files', pair.audio);
-      if (pair.image) formData.append('files', pair.image);
+      if (pair.image && pair.imageType !== 'manual_not_equal') {
+        formData.append('files', pair.image);
+      }
 
-      if (smartActorName) formData.append('actorName', smartActorName);
-      if (smartHeroineName) formData.append('heroineName', smartHeroineName);
-      if (smartSingerName) formData.append('singerName', smartSingerName);
-      if (smartMovieName) formData.append('movieName', smartMovieName);
-      if (smartMusicDirector) formData.append('musicDirector', smartMusicDirector);
-      if (smartReleaseYear) formData.append('releaseYear', smartReleaseYear);
-      if (smartGenre) formData.append('genre', smartGenre);
+      const act = pair.actorName || smartActorName;
+      if (act) formData.append('actorName', act);
+      const her = pair.heroineName || smartHeroineName;
+      if (her) formData.append('heroineName', her);
+      const sin = pair.singerName || smartSingerName;
+      if (sin) formData.append('singerName', sin);
+      const mov = pair.movieName || smartMovieName;
+      if (mov) formData.append('movieName', mov);
+      const dir = pair.musicDirector || smartMusicDirector;
+      if (dir) formData.append('musicDirector', dir);
+      const yr = pair.releaseYear || smartReleaseYear;
+      if (yr) formData.append('releaseYear', yr);
+      const gen = pair.genre || smartGenre;
+      if (gen) formData.append('genre', gen);
 
       try {
-        await api.post('/admin/song/upload', formData, { headers: { 'Content-Type': 'multipart/form-data' } });
+        await api.post('/admin/song/upload', formData, {
+          headers: { 'Content-Type': 'multipart/form-data' },
+          onUploadProgress: (progressEvent) => {
+            const percent = progressEvent.total
+              ? Math.min(99, Math.round((progressEvent.loaded * 100) / progressEvent.total))
+              : 50;
+            setMatchedPairs(prev => prev.map(p => p.id === pair.id ? { ...p, progress: percent } : p));
+            setUploadProgress(prev => {
+              const overall = Math.round(((i + (percent / 100)) / pairsToUpload.length) * 100);
+              return {
+                ...prev,
+                songPercent: percent,
+                totalPercent: Math.min(99, overall)
+              };
+            });
+          }
+        });
+
         successCount++;
+        setMatchedPairs(prev => prev.map(p => p.id === pair.id ? { ...p, status: 'success', progress: 100 } : p));
       } catch (err) {
         console.error('Failed smart upload', pair.name, err);
         failCount++;
         lastErrorMsg = err.response?.data?.message || err.message || 'Unknown error';
+        setMatchedPairs(prev => prev.map(p => p.id === pair.id ? { ...p, status: 'error', errorMessage: lastErrorMsg } : p));
       }
     }
 
-    setSmartAudioFiles([]);
-    setSmartImageFiles([]);
-    setMatchedPairs([]);
+    setUploadProgress(prev => ({ ...prev, songPercent: 100, totalPercent: 100 }));
     onDataChange();
     await loadExisting();
     setIsUploading(false);
-    if (failCount > 0) {
-      alert(`Sync Complete: ${successCount} successful, ${failCount} failed. Error: ${lastErrorMsg}`);
-    } else {
-      alert(`Advanced Sync Complete: ${successCount} songs uploaded!`);
-    }
+
+    setTimeout(() => {
+      if (failCount === 0) {
+        setUploadProgress({ active: false, currentIndex: 0, totalCount: 0, currentSongName: '', songPercent: 0, totalPercent: 0 });
+        setSmartAudioFiles([]);
+        setSmartImageFiles([]);
+        setMatchedPairs([]);
+        if (audioInputRef.current) audioInputRef.current.value = '';
+        if (imageInputRef.current) imageInputRef.current.value = '';
+        if (defaultCoverInputRef.current) defaultCoverInputRef.current.value = '';
+        setDefaultCoverImage(null);
+        alert(`Advanced Sync Complete: ${successCount} song(s) uploaded successfully!`);
+      } else {
+        alert(`Sync Complete: ${successCount} successful, ${failCount} failed. Error: ${lastErrorMsg}`);
+      }
+    }, 800);
+  };
+
+  const updateMatchedPairField = (id, fieldName, value) => {
+    setMatchedPairs(prev => prev.map(item => item.id === id ? { ...item, [fieldName]: value } : item));
+  };
+
+  const handleGlobalChange = (fieldName, value) => {
+    if (fieldName === 'actorName') setSmartActorName(value);
+    if (fieldName === 'heroineName') setSmartHeroineName(value);
+    if (fieldName === 'singerName') setSmartSingerName(value);
+    if (fieldName === 'movieName') setSmartMovieName(value);
+    if (fieldName === 'musicDirector') setSmartMusicDirector(value);
+    if (fieldName === 'releaseYear') setSmartReleaseYear(value);
+    if (fieldName === 'genre') setSmartGenre(value);
+    if (fieldName === 'categoryId') setSmartCategoryId(value);
+
+    setMatchedPairs(prev => prev.map(item => ({ ...item, [fieldName]: value })));
   };
 
   return (
@@ -2856,102 +3758,739 @@ function AdvancedBulkSongs({ onDataChange, contentType, onEditRequest }) {
             <p className="muted">Upload bulk files and assign actors, singers, etc., to all of them.</p>
           </div>
           
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '20px', marginBottom: '20px' }}>
-            <div>
-              <label>1. Select Audio Files</label>
-              <input type="file" multiple accept="audio/*" onChange={e => setSmartAudioFiles(e.target.files)} style={{ width: '100%' }} />
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '20px', marginBottom: '20px' }}>
+            <div style={{ minWidth: 0 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
+                <label style={{ margin: 0 }}>1. Select Audio Files</label>
+                {smartAudioFiles && smartAudioFiles.length > 0 && (
+                  <span style={{ fontSize: '11px', color: '#64748b' }}>({smartAudioFiles.length} selected)</span>
+                )}
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
+                <input 
+                  ref={audioInputRef} 
+                  type="file" 
+                  multiple 
+                  accept="audio/*" 
+                  onChange={e => setSmartAudioFiles(e.target.files)} 
+                  style={{ flex: 1, minWidth: 0, width: '100%' }} 
+                />
+                <button 
+                  type="button" 
+                  onClick={handleCancelAudio}
+                  disabled={!smartAudioFiles || smartAudioFiles.length === 0}
+                  style={{
+                    background: (!smartAudioFiles || smartAudioFiles.length === 0) ? '#f1f5f9' : '#fee2e2',
+                    color: (!smartAudioFiles || smartAudioFiles.length === 0) ? '#94a3b8' : '#ef4444',
+                    border: '1px solid',
+                    borderColor: (!smartAudioFiles || smartAudioFiles.length === 0) ? '#e2e8f0' : '#fca5a5',
+                    padding: '8px 12px',
+                    borderRadius: '6px',
+                    cursor: (!smartAudioFiles || smartAudioFiles.length === 0) ? 'not-allowed' : 'pointer',
+                    fontWeight: 700,
+                    fontSize: '12px',
+                    whiteSpace: 'nowrap',
+                    flexShrink: 0,
+                    transition: 'all 0.2s'
+                  }}
+                  title="Cancel selected audio files"
+                >
+                  ✕ Cancel
+                </button>
+              </div>
             </div>
-            <div>
-              <label>2. Select Image Files</label>
-              <input type="file" multiple accept="image/*" onChange={e => setSmartImageFiles(e.target.files)} style={{ width: '100%' }} />
+            <div style={{ minWidth: 0 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
+                <label style={{ margin: 0 }}>2. Select Image Files (Optional)</label>
+                {smartImageFiles && smartImageFiles.length > 0 && (
+                  <span style={{ fontSize: '11px', color: '#64748b' }}>({smartImageFiles.length} selected)</span>
+                )}
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
+                <input 
+                  ref={imageInputRef} 
+                  type="file" 
+                  multiple 
+                  accept="image/*" 
+                  onChange={e => setSmartImageFiles(e.target.files)} 
+                  style={{ flex: 1, minWidth: 0, width: '100%' }} 
+                />
+                <button 
+                  type="button" 
+                  onClick={handleCancelImages}
+                  disabled={!smartImageFiles || smartImageFiles.length === 0}
+                  style={{
+                    background: (!smartImageFiles || smartImageFiles.length === 0) ? '#f1f5f9' : '#fee2e2',
+                    color: (!smartImageFiles || smartImageFiles.length === 0) ? '#94a3b8' : '#ef4444',
+                    border: '1px solid',
+                    borderColor: (!smartImageFiles || smartImageFiles.length === 0) ? '#e2e8f0' : '#fca5a5',
+                    padding: '8px 12px',
+                    borderRadius: '6px',
+                    cursor: (!smartImageFiles || smartImageFiles.length === 0) ? 'not-allowed' : 'pointer',
+                    fontWeight: 700,
+                    fontSize: '12px',
+                    whiteSpace: 'nowrap',
+                    flexShrink: 0,
+                    transition: 'all 0.2s'
+                  }}
+                  title="Cancel selected image files"
+                >
+                  ✕ Cancel
+                </button>
+              </div>
+              {unmatchedUploadedImages.length > 0 && (
+                <div style={{ marginTop: '6px' }}>
+                  {unmatchedUploadedImages.map((img, idx) => (
+                    <div key={idx} style={{ color: '#dc2626', fontSize: '11px', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '4px' }}>
+                      <span>❌</span>
+                      <span>Image not equal: <code>{img.name}</code> (no audio matches this image)</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+            <div style={{ minWidth: 0 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
+                <label style={{ margin: 0 }}>3. Default Cover Image (Optional)</label>
+                {defaultCoverImage && (
+                  <span style={{ fontSize: '11px', color: '#10b981', fontWeight: 600 }}>Selected</span>
+                )}
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
+                {defaultCoverImage && (
+                  <img src={URL.createObjectURL(defaultCoverImage)} alt="Default" style={{ width: '36px', height: '36px', objectFit: 'cover', borderRadius: '6px', border: '1px solid #cbd5e1', flexShrink: 0 }} />
+                )}
+                <input 
+                  ref={defaultCoverInputRef} 
+                  type="file" 
+                  accept="image/*" 
+                  onChange={e => { const f = e.target.files[0]; setDefaultCoverImage(f || null); }} 
+                  style={{ flex: 1, minWidth: 0, width: '100%' }} 
+                />
+                <button 
+                  type="button" 
+                  onClick={handleCancelDefaultCover}
+                  disabled={!defaultCoverImage}
+                  style={{
+                    background: !defaultCoverImage ? '#f1f5f9' : '#fee2e2',
+                    color: !defaultCoverImage ? '#94a3b8' : '#ef4444',
+                    border: '1px solid',
+                    borderColor: !defaultCoverImage ? '#e2e8f0' : '#fca5a5',
+                    padding: '8px 12px',
+                    borderRadius: '6px',
+                    cursor: !defaultCoverImage ? 'not-allowed' : 'pointer',
+                    fontWeight: 700,
+                    fontSize: '12px',
+                    whiteSpace: 'nowrap',
+                    flexShrink: 0,
+                    transition: 'all 0.2s'
+                  }}
+                  title="Cancel default cover image"
+                >
+                  ✕ Cancel
+                </button>
+              </div>
             </div>
           </div>
           
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '20px', marginBottom: '20px' }}>
-            <div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: '20px', marginBottom: '20px' }}>
+            <div style={{ minWidth: 0 }}>
               <label>Actor Name (Optional)</label>
-              <select value={smartActorName} onChange={e => setSmartActorName(e.target.value)} style={{ width: '100%', padding: '10px', borderRadius: '4px', border: '1px solid #ccc' }}>
-                <option value="">Select Actor</option>
-                {attributes.filter(a => a.type === 'Actor').map(a => <option key={a.id} value={a.name}>{a.name}</option>)}
-              </select>
+              <input 
+                list="bulk-actors-list"
+                value={smartActorName} 
+                onChange={e => handleGlobalChange('actorName', e.target.value)} 
+                style={{ width: '100%', padding: '10px', borderRadius: '4px', border: '1px solid #ccc', boxSizing: 'border-box' }}
+                placeholder="Type or select Actor..."
+              />
             </div>
-            <div>
+            <div style={{ minWidth: 0 }}>
               <label>Heroine Name (Optional)</label>
-              <select value={smartHeroineName} onChange={e => setSmartHeroineName(e.target.value)} style={{ width: '100%', padding: '10px', borderRadius: '4px', border: '1px solid #ccc' }}>
-                <option value="">Select Heroine</option>
-                {attributes.filter(a => a.type === 'Heroine').map(a => <option key={a.id} value={a.name}>{a.name}</option>)}
-              </select>
+              <input 
+                list="bulk-heroines-list"
+                value={smartHeroineName} 
+                onChange={e => handleGlobalChange('heroineName', e.target.value)} 
+                style={{ width: '100%', padding: '10px', borderRadius: '4px', border: '1px solid #ccc', boxSizing: 'border-box' }}
+                placeholder="Type or select Heroine..."
+              />
             </div>
-            <div>
+            <div style={{ minWidth: 0 }}>
               <label>Singer Name (Optional)</label>
-              <select value={smartSingerName} onChange={e => setSmartSingerName(e.target.value)} style={{ width: '100%', padding: '10px', borderRadius: '4px', border: '1px solid #ccc' }}>
-                <option value="">Select Singer</option>
-                {attributes.filter(a => a.type === 'Singer').map(a => <option key={a.id} value={a.name}>{a.name}</option>)}
+              <input 
+                list="bulk-singers-list"
+                value={smartSingerName} 
+                onChange={e => handleGlobalChange('singerName', e.target.value)} 
+                style={{ width: '100%', padding: '10px', borderRadius: '4px', border: '1px solid #ccc', boxSizing: 'border-box' }}
+                placeholder="Type or select Singer..."
+              />
+            </div>
+            <div style={{ minWidth: 0 }}>
+              <label>Category (Optional)</label>
+              <select value={smartCategoryId} onChange={e => handleGlobalChange('categoryId', e.target.value)} style={{ width: '100%', padding: '10px', borderRadius: '4px', border: '1px solid #ccc', boxSizing: 'border-box' }}>
+                <option value="">Select Category</option>
+                {categories.map(c => <option key={c.id} value={c.id}>{c.categoryName}</option>)}
               </select>
             </div>
           </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr 1fr', gap: '20px', marginBottom: '20px' }}>
-            <div>
-              <label>Movie Name (Optional)</label>
-              <select value={smartMovieName} onChange={e => setSmartMovieName(e.target.value)} style={{ width: '100%', padding: '10px', borderRadius: '4px', border: '1px solid #ccc' }}>
-                <option value="">Select Movie</option>
-                {attributes.filter(a => a.type === 'Movie').map(a => <option key={a.id} value={a.name}>{a.name}</option>)}
-              </select>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: '20px', marginBottom: '20px' }}>
+            <div style={{ minWidth: 0 }}>
+              <label>Movie Name (Required)</label>
+              <input 
+                list="bulk-movies-list"
+                value={smartMovieName} 
+                onChange={e => handleGlobalChange('movieName', e.target.value)} 
+                style={{ width: '100%', padding: '10px', borderRadius: '4px', border: '1px solid #ccc', boxSizing: 'border-box' }}
+                placeholder="Type or select Movie..."
+              />
             </div>
-            <div>
+            <div style={{ minWidth: 0 }}>
               <label>Music Director (Optional)</label>
-              <select value={smartMusicDirector} onChange={e => setSmartMusicDirector(e.target.value)} style={{ width: '100%', padding: '10px', borderRadius: '4px', border: '1px solid #ccc' }}>
-                <option value="">Select Director</option>
-                {attributes.filter(a => a.type === 'MusicDirector').map(a => <option key={a.id} value={a.name}>{a.name}</option>)}
-              </select>
+              <input 
+                list="bulk-directors-list"
+                value={smartMusicDirector} 
+                onChange={e => handleGlobalChange('musicDirector', e.target.value)} 
+                style={{ width: '100%', padding: '10px', borderRadius: '4px', border: '1px solid #ccc', boxSizing: 'border-box' }}
+                placeholder="Type or select Director..."
+              />
             </div>
-            <div>
+            <div style={{ minWidth: 0 }}>
               <label>Release Year (Optional)</label>
-              <select value={smartReleaseYear} onChange={e => setSmartReleaseYear(e.target.value)} style={{ width: '100%', padding: '10px', borderRadius: '4px', border: '1px solid #ccc' }}>
-                <option value="">Select Year</option>
-                {Array.from({length: 40}, (_, i) => new Date().getFullYear() - i).map(year => (
-                  <option key={year} value={year}>{year}</option>
-                ))}
-              </select>
+              <input 
+                list="bulk-years-list"
+                value={smartReleaseYear} 
+                onChange={e => handleGlobalChange('releaseYear', e.target.value)} 
+                style={{ width: '100%', padding: '10px', borderRadius: '4px', border: '1px solid #ccc', boxSizing: 'border-box' }}
+                placeholder="Type or select Year..."
+              />
             </div>
-            <div>
+            <div style={{ minWidth: 0 }}>
               <label>Genre (Optional)</label>
-              <select value={smartGenre} onChange={e => setSmartGenre(e.target.value)} style={{ width: '100%', padding: '10px', borderRadius: '4px', border: '1px solid #ccc' }}>
-                <option value="">Select Genre</option>
-                {attributes.filter(a => a.type === 'Genre').map(a => <option key={a.id} value={a.name}>{a.name}</option>)}
-              </select>
+              <input 
+                list="bulk-genres-list"
+                value={smartGenre} 
+                onChange={e => handleGlobalChange('genre', e.target.value)} 
+                style={{ width: '100%', padding: '10px', borderRadius: '4px', border: '1px solid #ccc', boxSizing: 'border-box' }}
+                placeholder="Type or select Genre..."
+              />
             </div>
           </div>
 
           {matchedPairs.length > 0 && (
-            <div className="table-container" style={{ maxHeight: '300px', overflowY: 'auto', border: '1px solid #eee', borderRadius: '8px', marginBottom: '20px' }}>
-              <table className="table small">
-                <thead>
-                  <tr>
-                    <th>Audio File</th>
-                    <th>Matched Image</th>
-                    <th>Final Name</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {matchedPairs.map(p => (
-                    <tr key={p.id}>
-                      <td>{p.audio.name}</td>
-                      <td>{p.image ? <span style={{ color: 'green' }}>✅ {p.image.name}</span> : <span style={{ color: 'orange' }}>⚠️ No match (Upload anyway)</span>}</td>
-                      <td><input value={p.name} onChange={e => setMatchedPairs(prev => prev.map(item => item.id === p.id ? { ...item, name: e.target.value } : item))} style={{ width: '100%', padding: '4px' }} /></td>
+            <div>
+              {unmatchedUploadedImages.length > 0 && (
+                <div style={{
+                  background: '#fef2f2',
+                  border: '1px solid #f87171',
+                  borderLeft: '5px solid #dc2626',
+                  borderRadius: '8px',
+                  padding: '12px 16px',
+                  marginBottom: '16px',
+                  boxShadow: '0 1px 3px rgba(220, 38, 38, 0.1)'
+                }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '6px' }}>
+                    <span style={{ fontSize: '18px' }}>❌</span>
+                    <strong style={{ color: '#991b1b', fontSize: '14px' }}>
+                      Image Not Equal: Uploaded image does not match any audio file
+                    </strong>
+                  </div>
+                  <div style={{ fontSize: '12px', color: '#b91c1c' }}>
+                    <span>The following uploaded image has no matching audio file:</span>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginTop: '6px' }}>
+                      {unmatchedUploadedImages.map((img, idx) => (
+                        <span key={idx} style={{ background: '#fee2e2', border: '1px solid #fca5a5', padding: '3px 8px', borderRadius: '4px', fontFamily: 'monospace', fontWeight: 700, color: '#991b1b' }}>
+                          ❌ {img.name}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              <div className="table-container" style={{ overflowX: 'auto', border: '1px solid #eee', borderRadius: '8px', marginBottom: '20px' }}>
+                <table className="table small" style={{ minWidth: '1800px' }}>
+                  <thead>
+                    <tr>
+                      <th style={{ width: '110px', textAlign: 'center' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}>
+                          <input 
+                            type="checkbox"
+                            checked={matchedPairs.length > 0 && matchedPairs.every(p => p.selected !== false)}
+                            onChange={(e) => {
+                              const val = e.target.checked;
+                              setMatchedPairs(prev => prev.map(p => ({ ...p, selected: val })));
+                            }}
+                            disabled={isUploading}
+                            style={{ transform: 'scale(1.25)', cursor: isUploading ? 'not-allowed' : 'pointer' }}
+                            title="Check / Uncheck all songs"
+                          />
+                          <span style={{ fontSize: '12px', fontWeight: 'bold' }}>Check</span>
+                        </div>
+                      </th>
+                      <th>Audio File</th>
+                      <th style={{ width: '240px' }}>Matched Image</th>
+                      <th style={{ width: '220px' }}>Title</th>
+                      <th>Actor</th>
+                      <th>Heroine</th>
+                      <th>Singer</th>
+                      <th>Movie <span style={{color: 'red'}}>*</span></th>
+                      <th>Director</th>
+                      <th>Genre</th>
+                      <th>Category</th>
+                      <th style={{ width: '110px' }}>Year</th>
+                      <th style={{ width: '80px' }}>Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {matchedPairs.map(p => (
+                      <tr key={p.id}>
+                        <td style={{ textAlign: 'center', verticalAlign: 'middle' }}>
+                          {(() => {
+                            if (p.status === 'uploading') {
+                              return (
+                                <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '4px' }}>
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
+                                    <span style={{ 
+                                      width: '14px', 
+                                      height: '14px', 
+                                      border: '2px solid #3b82f6', 
+                                      borderTopColor: 'transparent', 
+                                      borderRadius: '50%', 
+                                      display: 'inline-block', 
+                                      animation: 'spin 0.8s linear infinite' 
+                                    }} />
+                                    <span style={{ fontSize: '11px', fontWeight: 'bold', color: '#2563eb' }}>{p.progress || 0}%</span>
+                                  </div>
+                                  <div style={{ width: '70px', height: '5px', background: '#e2e8f0', borderRadius: '3px', overflow: 'hidden' }}>
+                                    <div style={{ width: `${p.progress || 0}%`, height: '100%', background: '#3b82f6', transition: 'width 0.2s ease' }} />
+                                  </div>
+                                </div>
+                              );
+                            }
+
+                            if (p.status === 'success') {
+                              return (
+                                <span style={{ 
+                                  display: 'inline-flex', 
+                                  alignItems: 'center', 
+                                  gap: '4px', 
+                                  background: '#dcfce7', 
+                                  color: '#166534', 
+                                  padding: '4px 8px', 
+                                  borderRadius: '6px', 
+                                  fontWeight: 700, 
+                                  fontSize: '12px' 
+                                }}>
+                                  ✓ Uploaded
+                                </span>
+                              );
+                            }
+
+                            if (p.status === 'error') {
+                              return (
+                                <span style={{ 
+                                  display: 'inline-flex', 
+                                  alignItems: 'center', 
+                                  gap: '4px', 
+                                  background: '#fee2e2', 
+                                  color: '#dc2626', 
+                                  padding: '4px 8px', 
+                                  borderRadius: '6px', 
+                                  fontWeight: 700, 
+                                  fontSize: '12px' 
+                                }} title={p.errorMessage}>
+                                  ❌ Failed
+                                </span>
+                              );
+                            }
+
+                            return (
+                              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}>
+                                <input 
+                                  type="checkbox" 
+                                  checked={p.selected !== false}
+                                  onChange={(e) => updateMatchedPairField(p.id, 'selected', e.target.checked)}
+                                  disabled={isUploading}
+                                  style={{ transform: 'scale(1.3)', cursor: isUploading ? 'not-allowed' : 'pointer' }}
+                                  title="Check to upload this song"
+                                />
+                                <span style={{ fontSize: '11px', color: p.selected !== false ? '#10b981' : '#94a3b8', fontWeight: 600 }}>
+                                  {p.selected !== false ? '✓' : '—'}
+                                </span>
+                              </div>
+                            );
+                          })()}
+                        </td>
+                        <td>{p.audio.name}</td>
+                        <td>
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', minWidth: '170px' }}>
+                            {p.imageType === 'matched' && p.image && (
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '4px 6px', background: '#ecfdf5', borderRadius: '6px', border: '1px solid #a7f3d0' }}>
+                                <img 
+                                  src={URL.createObjectURL(p.image)} 
+                                  alt="Preview" 
+                                  style={{ 
+                                    width: '38px', 
+                                    height: '38px', 
+                                    objectFit: 'cover', 
+                                    borderRadius: '4px', 
+                                    border: '1px solid #10b981',
+                                    flexShrink: 0
+                                  }} 
+                                />
+                                <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+                                  <span 
+                                    style={{ 
+                                      color: '#065f46', 
+                                      fontSize: '11px', 
+                                      fontWeight: 'bold', 
+                                      maxWidth: '130px', 
+                                      overflow: 'hidden', 
+                                      textOverflow: 'ellipsis', 
+                                      whiteSpace: 'nowrap' 
+                                    }} 
+                                    title={p.image.name}
+                                  >
+                                    {p.image.name}
+                                  </span>
+                                  <span style={{ fontSize: '10px', color: '#059669', fontWeight: 700 }}>✓ Equal Match</span>
+                                </div>
+                              </div>
+                            )}
+
+                            {p.imageType === 'audioCover' && p.image && (
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '4px 6px', background: '#f0fdf4', borderRadius: '6px', border: '1px solid #bbf7d0' }}>
+                                <img 
+                                  src={URL.createObjectURL(p.image)} 
+                                  alt="Audio Cover" 
+                                  style={{ 
+                                    width: '38px', 
+                                    height: '38px', 
+                                    objectFit: 'cover', 
+                                    borderRadius: '4px', 
+                                    border: '1px solid #059669',
+                                    flexShrink: 0
+                                  }} 
+                                />
+                                <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+                                  <span 
+                                    style={{ 
+                                      color: '#065f46', 
+                                      fontSize: '11px', 
+                                      fontWeight: 'bold', 
+                                      maxWidth: '130px', 
+                                      overflow: 'hidden', 
+                                      textOverflow: 'ellipsis', 
+                                      whiteSpace: 'nowrap' 
+                                    }} 
+                                    title={p.image.name}
+                                  >
+                                    {p.image.name}
+                                  </span>
+                                  <span style={{ fontSize: '10px', color: '#059669', fontWeight: 700 }}>🎧 Audio Cover</span>
+                                </div>
+                              </div>
+                            )}
+
+                            {p.imageType === 'defaultCover' && p.image && (
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '4px 6px', background: '#eef2ff', borderRadius: '6px', border: '1px solid #c7d2fe' }}>
+                                <img 
+                                  src={URL.createObjectURL(p.image)} 
+                                  alt="Default Cover" 
+                                  style={{ 
+                                    width: '38px', 
+                                    height: '38px', 
+                                    objectFit: 'cover', 
+                                    borderRadius: '4px', 
+                                    border: '1px solid #6366f1',
+                                    flexShrink: 0
+                                  }} 
+                                />
+                                <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+                                  <span 
+                                    style={{ 
+                                      color: '#4338ca', 
+                                      fontSize: '11px', 
+                                      fontWeight: 'bold', 
+                                      maxWidth: '130px', 
+                                      overflow: 'hidden', 
+                                      textOverflow: 'ellipsis', 
+                                      whiteSpace: 'nowrap' 
+                                    }} 
+                                    title={p.image.name}
+                                  >
+                                    {p.image.name}
+                                  </span>
+                                  <span style={{ fontSize: '10px', color: '#6366f1', fontWeight: 700 }}>🖼️ Default Cover</span>
+                                </div>
+                              </div>
+                            )}
+
+                            {p.imageType === 'manual' && p.image && (
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '4px 6px', background: '#ecfdf5', borderRadius: '6px', border: '1px solid #a7f3d0' }}>
+                                <img 
+                                  src={URL.createObjectURL(p.image)} 
+                                  alt="Selected" 
+                                  style={{ 
+                                    width: '38px', 
+                                    height: '38px', 
+                                    objectFit: 'cover', 
+                                    borderRadius: '4px', 
+                                    border: '1px solid #10b981',
+                                    flexShrink: 0
+                                  }} 
+                                />
+                                <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+                                  <span 
+                                    style={{ 
+                                      color: '#065f46', 
+                                      fontSize: '11px', 
+                                      fontWeight: 'bold', 
+                                      maxWidth: '130px', 
+                                      overflow: 'hidden', 
+                                      textOverflow: 'ellipsis', 
+                                      whiteSpace: 'nowrap' 
+                                    }} 
+                                    title={p.image.name}
+                                  >
+                                    {p.image.name}
+                                  </span>
+                                  <span style={{ fontSize: '10px', color: '#059669', fontWeight: 700 }}>✓ Selected</span>
+                                </div>
+                              </div>
+                            )}
+
+                            {(!p.image || p.imageType === 'none') && (
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '4px 6px' }}>
+                                <div style={{ width: '36px', height: '36px', backgroundColor: '#f1f5f9', borderRadius: '4px', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '10px', color: '#94a3b8', border: '1px dashed #cbd5e1', flexShrink: 0 }}>None</div>
+                                <span style={{ color: '#64748b', fontSize: '11px' }}>No cover</span>
+                              </div>
+                            )}
+
+                            <input 
+                              type="file" 
+                              accept="image/*" 
+                              style={{ fontSize: '11px', maxWidth: '160px' }}
+                              onChange={(e) => {
+                                const file = e.target.files[0];
+                                if (file) {
+                                  setMatchedPairs(prev => prev.map(item => item.id === p.id ? {
+                                    ...item,
+                                    image: file,
+                                    imageType: 'manual'
+                                  } : item));
+                                }
+                              }}
+                            />
+                          </div>
+                        </td>
+                      <td>
+                        <input 
+                          value={p.name} 
+                          onChange={e => updateMatchedPairField(p.id, 'name', e.target.value)} 
+                          style={{ width: '100%', padding: '6px', border: '1px solid #ccc', borderRadius: '4px' }} 
+                        />
+                      </td>
+                      <td>
+                        <input 
+                          list="bulk-actors-list"
+                          value={p.actorName || ''} 
+                          onChange={e => updateMatchedPairField(p.id, 'actorName', e.target.value)}
+                          style={{ width: '100%', padding: '6px', border: '1px solid #ccc', borderRadius: '4px' }}
+                          placeholder="Actor..."
+                        />
+                      </td>
+                      <td>
+                        <input 
+                          list="bulk-heroines-list"
+                          value={p.heroineName || ''} 
+                          onChange={e => updateMatchedPairField(p.id, 'heroineName', e.target.value)}
+                          style={{ width: '100%', padding: '6px', border: '1px solid #ccc', borderRadius: '4px' }}
+                          placeholder="Heroine..."
+                        />
+                      </td>
+                      <td>
+                        <input 
+                          list="bulk-singers-list"
+                          value={p.singerName || ''} 
+                          onChange={e => updateMatchedPairField(p.id, 'singerName', e.target.value)}
+                          style={{ width: '100%', padding: '6px', border: '1px solid #ccc', borderRadius: '4px' }}
+                          placeholder="Singer..."
+                        />
+                      </td>
+                      <td>
+                        <input 
+                          list="bulk-movies-list"
+                          value={p.movieName || ''} 
+                          onChange={e => updateMatchedPairField(p.id, 'movieName', e.target.value)}
+                          style={{ width: '100%', padding: '6px', border: '1px solid #ccc', borderRadius: '4px' }}
+                          placeholder="Movie..."
+                        />
+                      </td>
+                      <td>
+                        <input 
+                          list="bulk-directors-list"
+                          value={p.musicDirector || ''} 
+                          onChange={e => updateMatchedPairField(p.id, 'musicDirector', e.target.value)}
+                          style={{ width: '100%', padding: '6px', border: '1px solid #ccc', borderRadius: '4px' }}
+                          placeholder="Director..."
+                        />
+                      </td>
+                      <td>
+                        <input 
+                          list="bulk-genres-list"
+                          value={p.genre || ''} 
+                          onChange={e => updateMatchedPairField(p.id, 'genre', e.target.value)}
+                          style={{ width: '100%', padding: '6px', border: '1px solid #ccc', borderRadius: '4px' }}
+                          placeholder="Genre..."
+                        />
+                      </td>
+                      <td>
+                        <select 
+                          value={p.categoryId || ''} 
+                          onChange={e => updateMatchedPairField(p.id, 'categoryId', e.target.value)}
+                          style={{ width: '100%', padding: '6px', border: '1px solid #ccc', borderRadius: '4px' }}
+                        >
+                          <option value="">None (Global)</option>
+                          {categories.map(c => <option key={c.id} value={c.id}>{c.categoryName}</option>)}
+                        </select>
+                      </td>
+                      <td>
+                        <input 
+                          list="bulk-years-list"
+                          value={p.releaseYear || ''} 
+                          onChange={e => updateMatchedPairField(p.id, 'releaseYear', e.target.value)}
+                          style={{ width: '100%', padding: '6px', border: '1px solid #ccc', borderRadius: '4px' }}
+                          placeholder="Year..."
+                        />
+                      </td>
+                      <td>
+                        <button 
+                          className="danger small" 
+                          onClick={() => setMatchedPairs(prev => prev.filter(item => item.id !== p.id))}
+                        >
+                          Remove
+                        </button>
+                      </td>
                     </tr>
                   ))}
                 </tbody>
               </table>
             </div>
-          )}
+          </div>
+        )}
 
-            <button className="primary" onClick={handleSmartUpload} disabled={isUploading} style={{ width: '100%', padding: '15px', fontWeight: '600' }}>
-              {isUploading ? 'Syncing...' : `Sync and Upload ${matchedPairs.length} Songs`}
+            {uploadProgress.active && (
+              <div style={{
+                background: '#eff6ff',
+                border: '1px solid #bfdbfe',
+                borderLeft: '5px solid #3b82f6',
+                borderRadius: '10px',
+                padding: '16px 20px',
+                marginBottom: '15px',
+                boxShadow: '0 4px 12px rgba(59, 130, 246, 0.12)'
+              }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                    <span style={{ 
+                      width: '18px', 
+                      height: '18px', 
+                      border: '3px solid #3b82f6', 
+                      borderTopColor: 'transparent', 
+                      borderRadius: '50%', 
+                      display: 'inline-block', 
+                      animation: 'spin 0.8s linear infinite' 
+                    }} />
+                    <div>
+                      <strong style={{ color: '#1e40af', fontSize: '14px' }}>
+                        Uploading Song {uploadProgress.currentIndex} of {uploadProgress.totalCount}:
+                      </strong>
+                      <span style={{ color: '#2563eb', marginLeft: '6px', fontWeight: 700, fontSize: '14px' }}>
+                        {uploadProgress.currentSongName}
+                      </span>
+                    </div>
+                  </div>
+                  <div style={{ fontSize: '16px', fontWeight: 'bold', color: '#1d4ed8' }}>
+                    {uploadProgress.songPercent}%
+                  </div>
+                </div>
+
+                <div style={{ width: '100%', height: '10px', background: '#dbeafe', borderRadius: '5px', overflow: 'hidden', marginBottom: '8px' }}>
+                  <div style={{ 
+                    width: `${uploadProgress.songPercent}%`, 
+                    height: '100%', 
+                    background: 'linear-gradient(90deg, #3b82f6 0%, #1d4ed8 100%)', 
+                    borderRadius: '5px',
+                    transition: 'width 0.2s ease'
+                  }} />
+                </div>
+
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', color: '#475569' }}>
+                  <span>Overall Upload Progress: <strong style={{ color: '#1d4ed8' }}>{uploadProgress.totalPercent}%</strong></span>
+                  <span>{uploadProgress.currentIndex} / {uploadProgress.totalCount} songs</span>
+                </div>
+              </div>
+            )}
+
+            <button 
+              className="primary" 
+              onClick={handleSmartUpload} 
+              disabled={isUploading || matchedPairs.filter(p => p.selected !== false).length === 0} 
+              style={{ 
+                width: '100%', 
+                padding: '16px', 
+                fontWeight: '700', 
+                fontSize: '15px',
+                background: isUploading ? '#3b82f6' : 'var(--primary)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: '10px'
+              }}
+            >
+              {isUploading ? (
+                <>
+                  <span style={{ 
+                    width: '18px', 
+                    height: '18px', 
+                    border: '3px solid #ffffff', 
+                    borderTopColor: 'transparent', 
+                    borderRadius: '50%', 
+                    display: 'inline-block', 
+                    animation: 'spin 0.8s linear infinite' 
+                  }} />
+                  <span>Uploading {uploadProgress.currentIndex} of {uploadProgress.totalCount}: {uploadProgress.currentSongName} ({uploadProgress.songPercent}%)</span>
+                </>
+              ) : (
+                `Sync and Upload ${matchedPairs.filter(p => p.selected !== false).length} Songs`
+              )}
             </button>
           </div>
         </section>
+
+        <datalist id="bulk-actors-list">
+          {attributes.filter(a => a.type === 'Actor').map(a => <option key={a.id} value={a.name} />)}
+        </datalist>
+        <datalist id="bulk-heroines-list">
+          {attributes.filter(a => a.type === 'Heroine').map(a => <option key={a.id} value={a.name} />)}
+        </datalist>
+        <datalist id="bulk-singers-list">
+          {attributes.filter(a => a.type === 'Singer').map(a => <option key={a.id} value={a.name} />)}
+        </datalist>
+        <datalist id="bulk-movies-list">
+          {attributes.filter(a => a.type === 'Movie').map(a => <option key={a.id} value={a.name} />)}
+        </datalist>
+        <datalist id="bulk-directors-list">
+          {attributes.filter(a => a.type === 'MusicDirector').map(a => <option key={a.id} value={a.name} />)}
+        </datalist>
+        <datalist id="bulk-genres-list">
+          {attributes.filter(a => a.type === 'Genre').map(a => <option key={a.id} value={a.name} />)}
+        </datalist>
+        <datalist id="bulk-years-list">
+          {Array.from({length: 40}, (_, i) => new Date().getFullYear() - i).map(year => (
+            <option key={year} value={year} />
+          ))}
+        </datalist>
       </div>
   );
 }

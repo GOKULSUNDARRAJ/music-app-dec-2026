@@ -47,6 +47,10 @@ exports.getAds = async (req, res, next) => {
   }
 };
 
+const ffmpeg = require('fluent-ffmpeg');
+const fs = require('fs');
+const path = require('path');
+
 exports.createAd = async (req, res, next) => {
   try {
     const { adTitle, adType, redirectUrl } = req.body;
@@ -55,8 +59,46 @@ exports.createAd = async (req, res, next) => {
 
     if (req.files) {
       if (req.files.media && req.files.media.length > 0) {
-        mediaUrl = req.files.media[0].publicUrl || `/uploads/${req.files.media[0].filename}`;
+        const file = req.files.media[0];
+        
+        // If it's a local video upload (not Firebase) we can compress it
+        if (file.mimetype && file.mimetype.startsWith('video/') && file.path && !file.publicUrl) {
+          const inputPath = file.path;
+          const outputFilename = `compressed_${file.filename}`;
+          const outputPath = path.join(path.dirname(inputPath), outputFilename);
+
+          await new Promise((resolve) => {
+            console.log(`Starting compression for video: ${inputPath}`);
+            ffmpeg(inputPath)
+              .outputOptions([
+                '-vf scale=-2:720', // Scale to 720p height
+                '-crf 28',          // Higher compression
+                '-preset fast',     // Fast encoding speed
+                '-movflags faststart' // Optimize for web streaming
+              ])
+              .save(outputPath)
+              .on('end', () => {
+                console.log(`Video compression successful: ${outputPath}`);
+                // Delete original file to save space
+                fs.unlink(inputPath, (err) => {
+                  if (err) console.error('Failed to delete original video:', err);
+                });
+                mediaUrl = `/uploads/${outputFilename}`;
+                resolve();
+              })
+              .on('error', (err) => {
+                console.error('Error compressing video (falling back to original):', err);
+                // Fallback to original if ffmpeg is missing or fails
+                mediaUrl = `/uploads/${file.filename}`;
+                resolve();
+              });
+          });
+        } else {
+          // Firebase upload or audio file or image
+          mediaUrl = file.publicUrl || `/uploads/${file.filename}`;
+        }
       }
+      
       if (req.files.image && req.files.image.length > 0) {
         imageUrl = req.files.image[0].publicUrl || `/uploads/${req.files.image[0].filename}`;
       }
