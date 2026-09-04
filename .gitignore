@@ -19,9 +19,13 @@ mysql.php
 # Backup files
 *_1.*
 
-# Large flutter build caches and archives
-aruviflutter 3/
+# Flutter build caches, intermediate files, and temporary archives
 **/build/
 **/.dart_tool/
+**/.gradle/
 **/*.apk
 **/__MACOSX/
+**/debug/
+**/debugAndroidTest/
+**/.idea/
+idea.log
