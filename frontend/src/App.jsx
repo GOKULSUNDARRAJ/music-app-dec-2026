@@ -137,25 +137,30 @@ function DualScrollContainer({ children, className = "table-container", style = 
   };
 
   const scrollToTableTop = () => {
-    if (topRef.current) {
-      topRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    } else if (bottomRef.current) {
-      bottomRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    if (document.documentElement) document.documentElement.scrollTo({ top: 0, behavior: 'smooth' });
+    if (document.body) document.body.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const scrollToTableBottom = () => {
-    if (bottomRef.current) {
-      bottomRef.current.scrollIntoView({ behavior: 'smooth', block: 'end' });
-    }
+    const scrollHeight = Math.max(
+      document.documentElement?.scrollHeight || 0,
+      document.body?.scrollHeight || 0,
+      window.innerHeight
+    );
+    window.scrollTo({ top: scrollHeight, behavior: 'smooth' });
+    if (document.documentElement) document.documentElement.scrollTo({ top: scrollHeight, behavior: 'smooth' });
+    if (document.body) document.body.scrollTo({ top: scrollHeight, behavior: 'smooth' });
   };
 
   const scrollStepUp = () => {
-    window.scrollBy({ top: -450, behavior: 'smooth' });
+    window.scrollBy({ top: -500, behavior: 'smooth' });
+    if (document.documentElement) document.documentElement.scrollBy({ top: -500, behavior: 'smooth' });
   };
 
   const scrollStepDown = () => {
-    window.scrollBy({ top: 450, behavior: 'smooth' });
+    window.scrollBy({ top: 500, behavior: 'smooth' });
+    if (document.documentElement) document.documentElement.scrollBy({ top: 500, behavior: 'smooth' });
   };
 
   const renderNavButtons = () => (
@@ -242,53 +247,6 @@ function DualScrollContainer({ children, className = "table-container", style = 
         }}
       >
         End <span>⏭</span>
-      </button>
-
-      <span style={{ width: '1px', height: '16px', background: '#cbd5e1', margin: '0 3px' }} />
-
-      <button
-        type="button"
-        className="scroll-nav-btn"
-        onClick={scrollToTableTop}
-        title="Scroll vertically to Top of table"
-        style={{
-          padding: '3px 8px',
-          fontSize: '11px',
-          fontWeight: '700',
-          background: '#f0fdf4',
-          color: '#166534',
-          border: '1px solid #bbf7d0',
-          borderRadius: '5px',
-          cursor: 'pointer',
-          lineHeight: '16px',
-          display: 'flex',
-          alignItems: 'center',
-          gap: '3px'
-        }}
-      >
-        ▲ Up
-      </button>
-      <button
-        type="button"
-        className="scroll-nav-btn"
-        onClick={scrollToTableBottom}
-        title="Scroll vertically to Bottom of table"
-        style={{
-          padding: '3px 8px',
-          fontSize: '11px',
-          fontWeight: '700',
-          background: '#f0fdf4',
-          color: '#166534',
-          border: '1px solid #bbf7d0',
-          borderRadius: '5px',
-          cursor: 'pointer',
-          lineHeight: '16px',
-          display: 'flex',
-          alignItems: 'center',
-          gap: '3px'
-        }}
-      >
-        ▼ Down
       </button>
     </div>
   );
