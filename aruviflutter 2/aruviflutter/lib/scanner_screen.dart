@@ -17,20 +17,23 @@ import 'aruvi_code_generator_sheet.dart' show AruviCodeUtils;
 // Screen
 // ─────────────────────────────────────────────────────────────────
 class ScannerScreen extends StatefulWidget {
-  const ScannerScreen({Key? key}) : super(key: key);
+  const ScannerScreen({super.key});
 
   @override
   State<ScannerScreen> createState() => _ScannerScreenState();
 }
 
 class _ScannerScreenState extends State<ScannerScreen>
-    with WidgetsBindingObserver {
+    with WidgetsBindingObserver, SingleTickerProviderStateMixin {
   CameraController? _controller;
   bool _isInitialized = false;
   bool _isProcessing = false;
   bool _isAnalyzing = false; // throttle: only one frame at a time
   bool _isCameraBusy = false;
   String _statusText = 'Align the Aruvi Code inside the frame';
+
+  late final AnimationController _scanAnimController;
+  late final Animation<double> _scanAnimation;
 
   final Map<String, ArtistCategory> _playlistMap = {};
   final Map<String, String> _songToCategoryMap = {};
@@ -39,6 +42,14 @@ class _ScannerScreenState extends State<ScannerScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _scanAnimController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 2200),
+    )..repeat(reverse: true);
+    _scanAnimation = CurvedAnimation(
+      parent: _scanAnimController,
+      curve: Curves.easeInOut,
+    );
     _loadData().then((_) {
       if (mounted) _initCamera();
     });
@@ -95,9 +106,13 @@ class _ScannerScreenState extends State<ScannerScreen>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.inactive || state == AppLifecycleState.paused) {
+      _scanAnimController.stop();
       _disposeController();
     } else if (state == AppLifecycleState.resumed) {
       if (mounted) {
+        if (!_isProcessing && !_scanAnimController.isAnimating) {
+          _scanAnimController.repeat(reverse: true);
+        }
         _initCamera();
       }
     }
@@ -106,6 +121,7 @@ class _ScannerScreenState extends State<ScannerScreen>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _scanAnimController.dispose();
     _disposeController();
     super.dispose();
   }
@@ -418,6 +434,7 @@ class _ScannerScreenState extends State<ScannerScreen>
 
       if (matchedId != null) {
         _safeStopImageStream();
+        _scanAnimController.stop();
         debugPrint('🏆 [Scanner] Live frame MATCHED: $matchedId');
         if (mounted) {
           setState(() {
@@ -502,6 +519,9 @@ class _ScannerScreenState extends State<ScannerScreen>
         _isProcessing = false;
         _statusText = 'Align the Aruvi Code inside the frame';
       });
+      if (!_scanAnimController.isAnimating) {
+        _scanAnimController.repeat(reverse: true);
+      }
       await _safeStartImageStream();
     }
   }
@@ -517,6 +537,7 @@ class _ScannerScreenState extends State<ScannerScreen>
         _isProcessing = true;
         _statusText = 'Analyzing image...';
       });
+      _scanAnimController.stop();
       await _safeStopImageStream();
 
       final bytes = await file.readAsBytes();
@@ -550,6 +571,9 @@ class _ScannerScreenState extends State<ScannerScreen>
       _isProcessing = false;
       _statusText = 'Align the Aruvi Code inside the frame';
     });
+    if (!_scanAnimController.isAnimating) {
+      _scanAnimController.repeat(reverse: true);
+    }
     _safeStartImageStream();
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
   }
@@ -664,73 +688,110 @@ class _ScannerScreenState extends State<ScannerScreen>
       body: Stack(
         fit: StackFit.expand,
         children: [
-          // ── Camera preview ──────────────────────────────────────
+          // ── Camera preview (full-bleed cover) ───────────────────
           if (_isInitialized && _controller != null && _controller!.value.isInitialized)
-            Center(
-              child: CameraPreview(_controller!),
+            ClipRect(
+              child: SizedBox.expand(
+                child: FittedBox(
+                  fit: BoxFit.cover,
+                  child: SizedBox(
+                    width: 100,
+                    height: 100 *
+                        ((_controller!.value.aspectRatio > 1.0)
+                            ? _controller!.value.aspectRatio
+                            : (1.0 / (_controller!.value.aspectRatio > 0 ? _controller!.value.aspectRatio : (9 / 16)))),
+                    child: CameraPreview(_controller!),
+                  ),
+                ),
+              ),
             )
           else
             const Center(
               child: CircularProgressIndicator(color: Color(0xFFEB1C24)),
             ),
 
-          // ── Dark overlay with clear cutout ─────────────────────
+          // ── Dark overlay with clear cutout & laser scan line ───
           CustomPaint(
             size: Size.infinite,
-            painter: ScannerOverlayPainter(),
+            painter: ScannerOverlayPainter(
+              scanAnimation: _scanAnimation,
+              isScanning: !_isProcessing,
+            ),
           ),
 
-          // ── Top bar ────────────────────────────────────────────
-          SafeArea(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-              child: Row(
-                children: [
-                  GestureDetector(
-                    onTap: () => Navigator.pop(context),
-                    child: Container(
-                      padding: const EdgeInsets.all(8),
-                      decoration: BoxDecoration(
-                        color: Colors.black45,
-                        borderRadius: BorderRadius.circular(8),
+          // ── Pinned Top Bar ─────────────────────────────────────
+          Positioned(
+            top: 0,
+            left: 0,
+            right: 0,
+            child: SafeArea(
+              bottom: false,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                decoration: const BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      Colors.black87,
+                      Colors.transparent,
+                    ],
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    GestureDetector(
+                      onTap: () => Navigator.pop(context),
+                      child: Container(
+                        padding: const EdgeInsets.all(8),
+                        decoration: BoxDecoration(
+                          color: Colors.black54,
+                          borderRadius: BorderRadius.circular(20),
+                        ),
+                        child: const Icon(Icons.arrow_back, color: Colors.white, size: 22),
                       ),
-                      child: const Icon(Icons.arrow_back, color: Colors.white),
                     ),
-                  ),
-                  const SizedBox(width: 12),
-                  const Text(
-                    'Scan Aruvi Code',
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 18,
-                      fontWeight: FontWeight.bold,
+                    const SizedBox(width: 14),
+                    const Text(
+                      'Scan Aruvi Code',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 18,
+                        fontWeight: FontWeight.bold,
+                        letterSpacing: 0.3,
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),
 
-          // ── Animated scan line inside the cutout ───────────────
-          if (!_isProcessing) _buildScanLine(),
-
           // ── Bottom status + gallery button ─────────────────────
           Positioned(
-            bottom: 50,
-            left: 0,
-            right: 0,
+            bottom: 30,
+            left: 20,
+            right: 20,
             child: Column(
+              mainAxisSize: MainAxisSize.min,
               children: [
-                Text(
-                  _statusText,
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 14,
-                    fontWeight: FontWeight.w500,
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: Colors.black54,
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                  child: Text(
+                    _statusText,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w500,
+                    ),
                   ),
                 ),
-                const SizedBox(height: 24),
+                const SizedBox(height: 16),
                 GestureDetector(
                   onTap: _isProcessing ? null : _pickImageAndScan,
                   child: AnimatedOpacity(
@@ -738,22 +799,30 @@ class _ScannerScreenState extends State<ScannerScreen>
                     duration: const Duration(milliseconds: 200),
                     child: Container(
                       padding: const EdgeInsets.symmetric(
-                          horizontal: 28, vertical: 14),
+                          horizontal: 26, vertical: 13),
                       decoration: BoxDecoration(
                         color: const Color(0xFFEB1C24),
                         borderRadius: BorderRadius.circular(30),
+                        boxShadow: const [
+                          BoxShadow(
+                            color: Color(0x66EB1C24),
+                            blurRadius: 12,
+                            offset: Offset(0, 4),
+                          ),
+                        ],
                       ),
                       child: const Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Icon(Icons.image_search, color: Colors.white, size: 20),
+                          Icon(Icons.photo_library_outlined, color: Colors.white, size: 20),
                           SizedBox(width: 8),
                           Text(
                             'Scan from Gallery',
                             style: TextStyle(
                               color: Colors.white,
                               fontWeight: FontWeight.bold,
-                              fontSize: 15,
+                              fontSize: 14,
+                              letterSpacing: 0.3,
                             ),
                           ),
                         ],
@@ -777,8 +846,7 @@ class _ScannerScreenState extends State<ScannerScreen>
                     SizedBox(height: 16),
                     Text(
                       'Loading Playlist...',
-                      style:
-                          TextStyle(color: Colors.white, fontSize: 16),
+                      style: TextStyle(color: Colors.white, fontSize: 16),
                     ),
                   ],
                 ),
@@ -788,91 +856,120 @@ class _ScannerScreenState extends State<ScannerScreen>
       ),
     );
   }
-
-  Widget _buildScanLine() {
-    return TweenAnimationBuilder<double>(
-      tween: Tween(begin: 0.0, end: 1.0),
-      duration: const Duration(seconds: 2),
-      builder: (context, value, child) {
-        return LayoutBuilder(builder: (context, constraints) {
-          final double cutoutH = constraints.maxWidth * 0.38;
-          final double cutoutTop =
-              (constraints.maxHeight - cutoutH) / 2 - 30;
-          final double lineY = cutoutTop + cutoutH * value;
-          return Positioned(
-            top: lineY,
-            left: constraints.maxWidth * 0.1 + 4,
-            right: constraints.maxWidth * 0.1 + 4,
-            child: Container(
-              height: 2,
-              decoration: BoxDecoration(
-                gradient: LinearGradient(colors: [
-                  Colors.transparent,
-                  const Color(0xFFEB1C24),
-                  Colors.transparent,
-                ]),
-              ),
-            ),
-          );
-        });
-      },
-      onEnd: () {
-        if (mounted) setState(() {}); // restart animation
-      },
-    );
-  }
 }
 
 // ─────────────────────────────────────────────────────────────────
-// Overlay painter
+// Overlay painter with Spotify-style frame and animated laser beam
 // ─────────────────────────────────────────────────────────────────
 class ScannerOverlayPainter extends CustomPainter {
+  final Animation<double>? scanAnimation;
+  final bool isScanning;
+
+  ScannerOverlayPainter({
+    this.scanAnimation,
+    this.isScanning = true,
+  }) : super(repaint: scanAnimation);
+
   @override
   void paint(Canvas canvas, Size size) {
+    final double cutoutW = size.width * 0.82;
+    final double cutoutH = size.width * 0.40;
+    final double dx = (size.width - cutoutW) / 2;
+    final double dy = (size.height - cutoutH) / 2 - 40;
+    final rect = Rect.fromLTWH(dx, dy, cutoutW, cutoutH);
+    final rrect = RRect.fromRectAndRadius(rect, const Radius.circular(16));
+
+    // 1. Dark overlay outside cutout
     canvas.saveLayer(Rect.fromLTWH(0, 0, size.width, size.height), Paint());
 
-    final paint = Paint()
-      ..color = Colors.black54
+    final overlayPaint = Paint()
+      ..color = const Color(0x9E000000)
       ..style = PaintingStyle.fill;
-    canvas.drawRect(Rect.fromLTWH(0, 0, size.width, size.height), paint);
+    canvas.drawRect(Rect.fromLTWH(0, 0, size.width, size.height), overlayPaint);
 
-    final double cutoutW = size.width * 0.8;
-    final double cutoutH = size.width * 0.38;
-    final double dx = (size.width - cutoutW) / 2;
-    final double dy = (size.height - cutoutH) / 2 - 30;
-    final rect = Rect.fromLTWH(dx, dy, cutoutW, cutoutH);
+    final clearPaint = Paint()
+      ..blendMode = BlendMode.clear
+      ..style = PaintingStyle.fill;
+    canvas.drawRRect(rrect, clearPaint);
 
-    paint.blendMode = BlendMode.clear;
-    canvas.drawRRect(
-      RRect.fromRectAndRadius(rect, const Radius.circular(16)),
-      paint,
-    );
     canvas.restore();
 
-    final borderPaint = Paint()
+    // 2. Subtle frame border around cutout
+    final frameBorderPaint = Paint()
+      ..color = const Color(0x33FFFFFF)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.0;
+    canvas.drawRRect(rrect, frameBorderPaint);
+
+    // 3. Red corner brackets (Spotify code scanner style)
+    final cornerPaint = Paint()
       ..color = const Color(0xFFEB1C24)
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 3
-      ..blendMode = BlendMode.srcOver;
+      ..strokeWidth = 3.5
+      ..strokeCap = StrokeCap.round;
 
-    const double corner = 30;
-    // corners
-    canvas.drawLine(Offset(dx, dy + corner), Offset(dx, dy), borderPaint);
-    canvas.drawLine(Offset(dx, dy), Offset(dx + corner, dy), borderPaint);
-    canvas.drawLine(
-        Offset(rect.right - corner, dy), Offset(rect.right, dy), borderPaint);
-    canvas.drawLine(Offset(rect.right, dy),
-        Offset(rect.right, dy + corner), borderPaint);
-    canvas.drawLine(Offset(dx, rect.bottom - corner),
-        Offset(dx, rect.bottom), borderPaint);
-    canvas.drawLine(
-        Offset(dx, rect.bottom), Offset(dx + corner, rect.bottom), borderPaint);
-    canvas.drawLine(Offset(rect.right - corner, rect.bottom),
-        Offset(rect.right, rect.bottom), borderPaint);
-    canvas.drawLine(Offset(rect.right, rect.bottom),
-        Offset(rect.right, rect.bottom - corner), borderPaint);
+    const double corner = 28;
+    // Top-left
+    canvas.drawLine(Offset(dx, dy + corner), Offset(dx, dy), cornerPaint);
+    canvas.drawLine(Offset(dx, dy), Offset(dx + corner, dy), cornerPaint);
+
+    // Top-right
+    canvas.drawLine(Offset(rect.right - corner, dy), Offset(rect.right, dy), cornerPaint);
+    canvas.drawLine(Offset(rect.right, dy), Offset(rect.right, dy + corner), cornerPaint);
+
+    // Bottom-left
+    canvas.drawLine(Offset(dx, rect.bottom - corner), Offset(dx, rect.bottom), cornerPaint);
+    canvas.drawLine(Offset(dx, rect.bottom), Offset(dx + corner, rect.bottom), cornerPaint);
+
+    // Bottom-right
+    canvas.drawLine(Offset(rect.right - corner, rect.bottom), Offset(rect.right, rect.bottom), cornerPaint);
+    canvas.drawLine(Offset(rect.right, rect.bottom), Offset(rect.right, rect.bottom - corner), cornerPaint);
+
+    // 4. Subtle red laser scanning beam strictly inside cutout
+    if (isScanning && scanAnimation != null) {
+      final double progress = scanAnimation!.value;
+      final double lineY = dy + 8 + (cutoutH - 16) * progress;
+
+      canvas.save();
+      canvas.clipRRect(rrect);
+
+      // Red laser soft glow
+      final glowPaint = Paint()
+        ..shader = ui.Gradient.linear(
+          Offset(dx + 10, lineY),
+          Offset(rect.right - 10, lineY),
+          [
+            const Color(0x00EB1C24),
+            const Color(0x80EB1C24),
+            const Color(0x00EB1C24),
+          ],
+        )
+        ..strokeWidth = 6.0
+        ..style = PaintingStyle.stroke;
+      canvas.drawLine(Offset(dx + 10, lineY), Offset(rect.right - 10, lineY), glowPaint);
+
+      // Bright center laser line
+      final laserPaint = Paint()
+        ..shader = ui.Gradient.linear(
+          Offset(dx + 14, lineY),
+          Offset(rect.right - 14, lineY),
+          [
+            const Color(0x00FFFFFF),
+            const Color(0xFFFFFFFF),
+            const Color(0x00FFFFFF),
+          ],
+        )
+        ..strokeWidth = 1.5
+        ..style = PaintingStyle.stroke;
+      canvas.drawLine(Offset(dx + 14, lineY), Offset(rect.right - 14, lineY), laserPaint);
+
+      canvas.restore();
+    }
   }
 
   @override
-  bool shouldRepaint(covariant CustomPainter old) => false;
+  bool shouldRepaint(covariant ScannerOverlayPainter oldDelegate) {
+    return oldDelegate.isScanning != isScanning ||
+        oldDelegate.scanAnimation != scanAnimation;
+  }
 }
