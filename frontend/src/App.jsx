@@ -7,32 +7,59 @@ const formatEntityId = (prefix, id) => `${prefix}_${String(id).padStart(3, '0')}
 function DualScrollContainer({ children, className = "table-container", style = {}, minWidth = 1600 }) {
   const topRef = useRef(null);
   const bottomRef = useRef(null);
+  const bottomTrackRef = useRef(null);
   const [scrollWidth, setScrollWidth] = useState(minWidth);
   const [canScroll, setCanScroll] = useState(true);
-  const isSyncingTop = useRef(false);
-  const isSyncingBottom = useRef(false);
+  const [floatingStyle, setFloatingStyle] = useState({ isFloating: false, left: 0, width: '100%' });
+  const isSyncing = useRef(false);
 
-  const updateScrollDimensions = useCallback(() => {
-    if (bottomRef.current) {
-      const sw = bottomRef.current.scrollWidth;
-      const cw = bottomRef.current.clientWidth;
-      setScrollWidth(sw);
-      setCanScroll(sw > cw);
-      if (topRef.current) {
-        topRef.current.scrollLeft = bottomRef.current.scrollLeft;
+  const updateDimensionsAndPosition = useCallback(() => {
+    if (!bottomRef.current) return;
+    const el = bottomRef.current;
+    const sw = el.scrollWidth;
+    const cw = el.clientWidth;
+    setScrollWidth(sw);
+    const overflowing = sw > cw;
+    setCanScroll(overflowing);
+
+    if (overflowing) {
+      const rect = el.getBoundingClientRect();
+      const viewportHeight = window.innerHeight || document.documentElement.clientHeight;
+      // Is table visible in viewport, and is its bottom below the viewport?
+      const isVisible = rect.top < viewportHeight && rect.bottom > 80;
+      const isBottomBelowScreen = rect.bottom > viewportHeight;
+      const shouldFloat = isVisible && isBottomBelowScreen;
+
+      setFloatingStyle({
+        isFloating: shouldFloat,
+        left: Math.max(0, rect.left),
+        width: Math.min(window.innerWidth, rect.width)
+      });
+    } else {
+      setFloatingStyle(prev => ({ ...prev, isFloating: false }));
+    }
+
+    // Sync scroll positions
+    if (!isSyncing.current) {
+      const currentScrollLeft = el.scrollLeft;
+      if (topRef.current && Math.abs(topRef.current.scrollLeft - currentScrollLeft) > 1) {
+        topRef.current.scrollLeft = currentScrollLeft;
+      }
+      if (bottomTrackRef.current && Math.abs(bottomTrackRef.current.scrollLeft - currentScrollLeft) > 1) {
+        bottomTrackRef.current.scrollLeft = currentScrollLeft;
       }
     }
   }, []);
 
   useEffect(() => {
-    updateScrollDimensions();
+    updateDimensionsAndPosition();
     const el = bottomRef.current;
     if (!el) return;
 
     let ro;
     if (typeof ResizeObserver !== 'undefined') {
       ro = new ResizeObserver(() => {
-        updateScrollDimensions();
+        updateDimensionsAndPosition();
       });
       ro.observe(el);
       if (el.firstElementChild) {
@@ -40,49 +67,183 @@ function DualScrollContainer({ children, className = "table-container", style = 
       }
     }
 
-    window.addEventListener('resize', updateScrollDimensions);
+    window.addEventListener('resize', updateDimensionsAndPosition);
+    window.addEventListener('scroll', updateDimensionsAndPosition, { passive: true });
+
     return () => {
       if (ro) ro.disconnect();
-      window.removeEventListener('resize', updateScrollDimensions);
+      window.removeEventListener('resize', updateDimensionsAndPosition);
+      window.removeEventListener('scroll', updateDimensionsAndPosition);
     };
-  }, [updateScrollDimensions, children]);
+  }, [updateDimensionsAndPosition, children]);
 
-  const handleTopScroll = () => {
-    if (isSyncingTop.current) {
-      isSyncingTop.current = false;
-      return;
+  const syncScroll = (sourceLeft, sourceEl) => {
+    if (isSyncing.current) return;
+    isSyncing.current = true;
+
+    if (bottomRef.current && bottomRef.current !== sourceEl) {
+      bottomRef.current.scrollLeft = sourceLeft;
     }
-    if (bottomRef.current && topRef.current) {
-      isSyncingBottom.current = true;
-      bottomRef.current.scrollLeft = topRef.current.scrollLeft;
+    if (topRef.current && topRef.current !== sourceEl) {
+      topRef.current.scrollLeft = sourceLeft;
+    }
+    if (bottomTrackRef.current && bottomTrackRef.current !== sourceEl) {
+      bottomTrackRef.current.scrollLeft = sourceLeft;
+    }
+
+    requestAnimationFrame(() => {
+      isSyncing.current = false;
+    });
+  };
+
+  const handleTopScroll = (e) => {
+    syncScroll(e.target.scrollLeft, e.target);
+  };
+
+  const handleTableScroll = (e) => {
+    syncScroll(e.target.scrollLeft, e.target);
+  };
+
+  const handleBottomTrackScroll = (e) => {
+    syncScroll(e.target.scrollLeft, e.target);
+  };
+
+  const scrollToEnd = () => {
+    if (bottomRef.current) {
+      const maxScroll = bottomRef.current.scrollWidth - bottomRef.current.clientWidth;
+      bottomRef.current.scrollTo({ left: maxScroll, behavior: 'smooth' });
     }
   };
 
-  const handleBottomScroll = () => {
-    if (isSyncingBottom.current) {
-      isSyncingBottom.current = false;
-      return;
-    }
-    if (topRef.current && bottomRef.current) {
-      isSyncingTop.current = true;
-      topRef.current.scrollLeft = bottomRef.current.scrollLeft;
+  const scrollToStart = () => {
+    if (bottomRef.current) {
+      bottomRef.current.scrollTo({ left: 0, behavior: 'smooth' });
     }
   };
+
+  const scrollLeftStep = () => {
+    if (bottomRef.current) {
+      const newLeft = Math.max(0, bottomRef.current.scrollLeft - 350);
+      bottomRef.current.scrollTo({ left: newLeft, behavior: 'smooth' });
+    }
+  };
+
+  const scrollRightStep = () => {
+    if (bottomRef.current) {
+      const maxScroll = bottomRef.current.scrollWidth - bottomRef.current.clientWidth;
+      const newLeft = Math.min(maxScroll, bottomRef.current.scrollLeft + 350);
+      bottomRef.current.scrollTo({ left: newLeft, behavior: 'smooth' });
+    }
+  };
+
+  const renderNavButtons = () => (
+    <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
+      <button
+        type="button"
+        className="scroll-nav-btn"
+        onClick={scrollToStart}
+        title="Scroll to beginning (Title, Cover)"
+        style={{
+          padding: '3px 8px',
+          fontSize: '11px',
+          fontWeight: '700',
+          background: '#e0e7ff',
+          color: '#4338ca',
+          border: '1px solid #c7d2fe',
+          borderRadius: '5px',
+          cursor: 'pointer',
+          lineHeight: '16px',
+          display: 'flex',
+          alignItems: 'center',
+          gap: '3px'
+        }}
+      >
+        <span>⏮</span> Start
+      </button>
+      <button
+        type="button"
+        className="scroll-nav-btn"
+        onClick={scrollLeftStep}
+        title="Scroll left"
+        style={{
+          padding: '3px 8px',
+          fontSize: '11px',
+          fontWeight: '700',
+          background: '#f1f5f9',
+          color: '#334155',
+          border: '1px solid #cbd5e1',
+          borderRadius: '5px',
+          cursor: 'pointer',
+          lineHeight: '16px'
+        }}
+      >
+        ◀
+      </button>
+      <button
+        type="button"
+        className="scroll-nav-btn"
+        onClick={scrollRightStep}
+        title="Scroll right"
+        style={{
+          padding: '3px 8px',
+          fontSize: '11px',
+          fontWeight: '700',
+          background: '#f1f5f9',
+          color: '#334155',
+          border: '1px solid #cbd5e1',
+          borderRadius: '5px',
+          cursor: 'pointer',
+          lineHeight: '16px'
+        }}
+      >
+        ▶
+      </button>
+      <button
+        type="button"
+        className="scroll-nav-btn"
+        onClick={scrollToEnd}
+        title="Scroll all the way to end (Category, Year, Actions)"
+        style={{
+          padding: '3px 10px',
+          fontSize: '11px',
+          fontWeight: '700',
+          background: '#6366f1',
+          color: '#ffffff',
+          border: '1px solid #4f46e5',
+          borderRadius: '5px',
+          cursor: 'pointer',
+          lineHeight: '16px',
+          display: 'flex',
+          alignItems: 'center',
+          gap: '3px',
+          boxShadow: '0 2px 4px rgba(99, 102, 241, 0.25)'
+        }}
+      >
+        End <span>⏭</span>
+      </button>
+    </div>
+  );
 
   return (
-    <div style={{ width: '100%', marginBottom: '20px' }}>
+    <div style={{ width: '100%', marginBottom: '20px', position: 'relative' }}>
       {/* Top horizontal scrollbar */}
       {canScroll && (
         <div
           style={{
             position: 'sticky',
             top: 0,
-            zIndex: 10,
+            zIndex: 15,
             background: '#fff',
-            paddingTop: '2px',
-            paddingBottom: '4px'
+            paddingTop: '4px',
+            paddingBottom: '6px'
           }}
         >
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '5px', padding: '0 2px' }}>
+            <span style={{ fontSize: '11px', fontWeight: '700', color: '#4338ca', display: 'flex', alignItems: 'center', gap: '4px' }}>
+              <span>↔</span> Horizontal Scroll (Top)
+            </span>
+            {renderNavButtons()}
+          </div>
           <div
             ref={topRef}
             onScroll={handleTopScroll}
@@ -106,10 +267,12 @@ function DualScrollContainer({ children, className = "table-container", style = 
       {/* Main bottom scrollable table container */}
       <div
         ref={bottomRef}
-        onScroll={handleBottomScroll}
-        className={className}
+        onScroll={handleTableScroll}
+        className={`${className} hide-native-scrollbar`}
         style={{
           overflowX: 'auto',
+          scrollbarWidth: 'none',
+          msOverflowStyle: 'none',
           marginTop: 0,
           marginBottom: 0,
           ...style
@@ -117,9 +280,63 @@ function DualScrollContainer({ children, className = "table-container", style = 
       >
         {children}
       </div>
+
+      {/* Bottom horizontal scrollbar - Floating when table bottom is offscreen, docked when at table bottom */}
+      {canScroll && (
+        <div
+          style={
+            floatingStyle.isFloating
+              ? {
+                  position: 'fixed',
+                  bottom: 0,
+                  left: `${floatingStyle.left}px`,
+                  width: `${floatingStyle.width}px`,
+                  zIndex: 999,
+                  background: 'rgba(255, 255, 255, 0.96)',
+                  backdropFilter: 'blur(8px)',
+                  WebkitBackdropFilter: 'blur(8px)',
+                  padding: '6px 14px 8px 14px',
+                  boxShadow: '0 -4px 16px rgba(0, 0, 0, 0.12)',
+                  borderTop: '2px solid #cbd5e1',
+                  borderRadius: '8px 8px 0 0',
+                  boxSizing: 'border-box'
+                }
+              : {
+                  width: '100%',
+                  marginTop: '8px',
+                  padding: '2px 0'
+                }
+          }
+        >
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '5px', padding: '0 2px' }}>
+            <span style={{ fontSize: '11px', fontWeight: '700', color: '#4338ca', display: 'flex', alignItems: 'center', gap: '4px' }}>
+              <span>↔</span> Horizontal Scroll (Bottom)
+            </span>
+            {renderNavButtons()}
+          </div>
+          <div
+            ref={bottomTrackRef}
+            onScroll={handleBottomTrackScroll}
+            className="top-scrollbar-container"
+            style={{
+              overflowX: 'auto',
+              overflowY: 'hidden',
+              width: '100%',
+              height: '14px',
+              background: '#f8fafc',
+              border: '1px solid #e2e8f0',
+              borderRadius: '6px'
+            }}
+            title="Scroll horizontally (Bottom)"
+          >
+            <div style={{ width: `${scrollWidth}px`, height: '1px' }} />
+          </div>
+        </div>
+      )}
     </div>
   );
 }
+
 
 
 function Login({ onSuccess }) {
