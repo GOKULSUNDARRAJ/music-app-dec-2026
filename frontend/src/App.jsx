@@ -136,13 +136,35 @@ function DualScrollContainer({ children, className = "table-container", style = 
     }
   };
 
+  const scrollToTableTop = () => {
+    if (topRef.current) {
+      topRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    } else if (bottomRef.current) {
+      bottomRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  };
+
+  const scrollToTableBottom = () => {
+    if (bottomRef.current) {
+      bottomRef.current.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    }
+  };
+
+  const scrollStepUp = () => {
+    window.scrollBy({ top: -450, behavior: 'smooth' });
+  };
+
+  const scrollStepDown = () => {
+    window.scrollBy({ top: 450, behavior: 'smooth' });
+  };
+
   const renderNavButtons = () => (
-    <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
+    <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap' }}>
       <button
         type="button"
         className="scroll-nav-btn"
         onClick={scrollToStart}
-        title="Scroll to beginning (Title, Cover)"
+        title="Scroll horizontally to start (Title, Cover)"
         style={{
           padding: '3px 8px',
           fontSize: '11px',
@@ -202,7 +224,7 @@ function DualScrollContainer({ children, className = "table-container", style = 
         type="button"
         className="scroll-nav-btn"
         onClick={scrollToEnd}
-        title="Scroll all the way to end (Category, Year, Actions)"
+        title="Scroll horizontally to end (Category, Year, Actions)"
         style={{
           padding: '3px 10px',
           fontSize: '11px',
@@ -220,6 +242,53 @@ function DualScrollContainer({ children, className = "table-container", style = 
         }}
       >
         End <span>⏭</span>
+      </button>
+
+      <span style={{ width: '1px', height: '16px', background: '#cbd5e1', margin: '0 3px' }} />
+
+      <button
+        type="button"
+        className="scroll-nav-btn"
+        onClick={scrollToTableTop}
+        title="Scroll vertically to Top of table"
+        style={{
+          padding: '3px 8px',
+          fontSize: '11px',
+          fontWeight: '700',
+          background: '#f0fdf4',
+          color: '#166534',
+          border: '1px solid #bbf7d0',
+          borderRadius: '5px',
+          cursor: 'pointer',
+          lineHeight: '16px',
+          display: 'flex',
+          alignItems: 'center',
+          gap: '3px'
+        }}
+      >
+        ▲ Up
+      </button>
+      <button
+        type="button"
+        className="scroll-nav-btn"
+        onClick={scrollToTableBottom}
+        title="Scroll vertically to Bottom of table"
+        style={{
+          padding: '3px 8px',
+          fontSize: '11px',
+          fontWeight: '700',
+          background: '#f0fdf4',
+          color: '#166534',
+          border: '1px solid #bbf7d0',
+          borderRadius: '5px',
+          cursor: 'pointer',
+          lineHeight: '16px',
+          display: 'flex',
+          alignItems: 'center',
+          gap: '3px'
+        }}
+      >
+        ▼ Down
       </button>
     </div>
   );
@@ -333,6 +402,126 @@ function DualScrollContainer({ children, className = "table-container", style = 
           </div>
         </div>
       )}
+
+      {/* Floating Vertical Navigation Dock on the right */}
+      <div
+        style={{
+          position: 'fixed',
+          right: '18px',
+          top: '50%',
+          transform: 'translateY(-50%)',
+          zIndex: 1000,
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          gap: '8px',
+          background: 'rgba(255, 255, 255, 0.96)',
+          backdropFilter: 'blur(8px)',
+          WebkitBackdropFilter: 'blur(8px)',
+          padding: '10px 8px',
+          borderRadius: '28px',
+          boxShadow: '0 6px 24px rgba(0, 0, 0, 0.18)',
+          border: '1px solid #cbd5e1'
+        }}
+      >
+        <button
+          type="button"
+          className="scroll-nav-btn"
+          onClick={scrollToTableTop}
+          title="Scroll to Top of Table"
+          style={{
+            width: '42px',
+            height: '42px',
+            borderRadius: '50%',
+            background: '#6366f1',
+            color: '#fff',
+            border: 'none',
+            cursor: 'pointer',
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            justifyContent: 'center',
+            fontSize: '14px',
+            fontWeight: 'bold',
+            boxShadow: '0 3px 8px rgba(99, 102, 241, 0.35)'
+          }}
+        >
+          <span>▲</span>
+          <span style={{ fontSize: '9px', marginTop: '-2px', textTransform: 'uppercase' }}>Top</span>
+        </button>
+
+        <button
+          type="button"
+          className="scroll-nav-btn"
+          onClick={scrollStepUp}
+          title="Step Up"
+          style={{
+            width: '32px',
+            height: '32px',
+            borderRadius: '50%',
+            background: '#f1f5f9',
+            color: '#334155',
+            border: '1px solid #cbd5e1',
+            cursor: 'pointer',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            fontSize: '12px',
+            fontWeight: 'bold'
+          }}
+        >
+          ▲
+        </button>
+
+        <button
+          type="button"
+          className="scroll-nav-btn"
+          onClick={scrollStepDown}
+          title="Step Down"
+          style={{
+            width: '32px',
+            height: '32px',
+            borderRadius: '50%',
+            background: '#f1f5f9',
+            color: '#334155',
+            border: '1px solid #cbd5e1',
+            cursor: 'pointer',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            fontSize: '12px',
+            fontWeight: 'bold'
+          }}
+        >
+          ▼
+        </button>
+
+        <button
+          type="button"
+          className="scroll-nav-btn"
+          onClick={scrollToTableBottom}
+          title="Scroll to Bottom of Table"
+          style={{
+            width: '42px',
+            height: '42px',
+            borderRadius: '50%',
+            background: '#4338ca',
+            color: '#fff',
+            border: 'none',
+            cursor: 'pointer',
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            justifyContent: 'center',
+            fontSize: '14px',
+            fontWeight: 'bold',
+            boxShadow: '0 3px 8px rgba(67, 56, 202, 0.35)'
+          }}
+        >
+          <span>▼</span>
+          <span style={{ fontSize: '9px', marginTop: '-2px', textTransform: 'uppercase' }}>Down</span>
+        </button>
+      </div>
     </div>
   );
 }
