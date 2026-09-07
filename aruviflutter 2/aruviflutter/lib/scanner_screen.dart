@@ -14,215 +14,6 @@ import 'aruvi_code_generator_sheet.dart' show AruviCodeUtils;
 // ─────────────────────────────────────────────────────────────────
 
 // ─────────────────────────────────────────────────────────────────
-// Core pixel-level analysis – exact port of ScannerFragment.analyzeImage()
-// ─────────────────────────────────────────────────────────────────
-List<int>? _analyzeGrayscale(
-    Uint8List grayscale, int width, int height, int rowStride, bool isRotated) {
-  const int barCount = 23;
-
-  final int scanWidth = isRotated ? height : width;
-  final int scanHeight = isRotated ? width : height;
-  final int center = scanHeight ~/ 2;
-
-  for (int offset = -50; offset <= 50; offset += 25) {
-    final int linePos = center + offset;
-    if (linePos < 0 || linePos >= scanHeight) continue;
-
-    // Adaptive threshold
-    int sum = 0;
-    for (int i = 0; i < scanWidth; i++) {
-      final int idx =
-          isRotated ? i * rowStride + linePos : linePos * rowStride + i;
-      if (idx < grayscale.length) sum += grayscale[idx] & 0xFF;
-    }
-    final int avg = (sum / scanWidth).round();
-    final int threshold = (avg - 35).clamp(40, 255);
-
-    final List<int> barPositions = [];
-    bool inBar = false;
-
-    for (int i = 20; i < scanWidth - 20; i++) {
-      final int idx =
-          isRotated ? i * rowStride + linePos : linePos * rowStride + i;
-      if (idx >= grayscale.length) continue;
-      final int pixel = grayscale[idx] & 0xFF;
-
-      if (pixel < threshold && !inBar) {
-        inBar = true;
-        barPositions.add(i);
-      } else if (pixel > threshold + 30 && inBar) {
-        inBar = false;
-      }
-    }
-
-    if (barPositions.length >= barCount) {
-      final positions = barPositions.length > barCount
-          ? barPositions.sublist(barPositions.length - barCount)
-          : barPositions;
-
-      final rawHeights = List<int>.filled(barCount, 0);
-      int maxH = 0;
-
-      for (int j = 0; j < barCount; j++) {
-        final int barX = positions[j];
-        int barH = 0;
-        for (int dy = -40; dy < 40; dy++) {
-          final int pY = linePos + dy;
-          if (pY < 0 || pY >= scanHeight) continue;
-          final int idx2 =
-              isRotated ? barX * rowStride + pY : pY * rowStride + barX;
-          if (idx2 < grayscale.length &&
-              (grayscale[idx2] & 0xFF) < threshold + 20) {
-            barH++;
-          }
-        }
-        rawHeights[j] = barH;
-        if (barH > maxH) maxH = barH;
-      }
-
-      if (maxH > 15) {
-        final levels = List<int>.filled(barCount, 0);
-        for (int j = 0; j < barCount; j++) {
-          levels[j] = (rawHeights[j] * 9 / maxH - 2).round().clamp(0, 7);
-        }
-        return levels;
-      }
-    }
-  }
-  return null;
-}
-
-// Verbose version — only used from _onCameraFrame for debugging
-List<int>? _analyzeGrayscaleVerbose(
-    Uint8List grayscale, int width, int height, int rowStride, bool isRotated) {
-  const int barCount = 23;
-  final int scanWidth = isRotated ? height : width;
-  final int scanHeight = isRotated ? width : height;
-  final int center = scanHeight ~/ 2;
-
-  for (int offset = -50; offset <= 50; offset += 25) {
-    final int linePos = center + offset;
-    if (linePos < 0 || linePos >= scanHeight) continue;
-
-    int minV = 255;
-    int maxV = 0;
-    int sum = 0;
-    
-    for (int i = 20; i < scanWidth - 20; i++) {
-      final int idx = isRotated ? i * rowStride + linePos : linePos * rowStride + i;
-      if (idx < grayscale.length) {
-        final p = grayscale[idx] & 0xFF;
-        sum += p;
-        if (p < minV) minV = p;
-        if (p > maxV) maxV = p;
-      }
-    }
-    final int avg = (sum / (scanWidth - 40)).round();
-    
-    // Fallback to strict threshold if contrast is terrible (pitch black or pure white)
-    int threshold = (avg - 35).clamp(40, 255);
-    int hysteresis = 15;
-    
-    if (maxV - minV >= 30) {
-      threshold = minV + (maxV - minV) ~/ 3; // 33% from darkest
-    }
-
-    final List<int> rawBarPositions = [];
-    bool inBar = false;
-    for (int i = 20; i < scanWidth - 20; i++) {
-      final int idx = isRotated ? i * rowStride + linePos : linePos * rowStride + i;
-      if (idx >= grayscale.length) continue;
-      final int pixel = grayscale[idx] & 0xFF;
-      if (pixel < threshold && !inBar) {
-        inBar = true;
-        rawBarPositions.add(i);
-      } else if (pixel >= threshold && inBar) {
-        inBar = false;
-      }
-    }
-
-    // Merge bars that are very close to each other (noise split a single bar)
-    final List<int> barPositions = [];
-    for (int p in rawBarPositions) {
-      if (barPositions.isEmpty || (p - barPositions.last) > 8) {
-        barPositions.add(p);
-      }
-    }
-
-    // Always log at least the contrast + bar count for every scan row
-    debugPrint('📊 [Analyze] row=$linePos avg=$avg min=$minV max=$maxV threshold=$threshold rawBars=${rawBarPositions.length} mergedBars=${barPositions.length}');
-
-    if (barPositions.length >= barCount) {
-      int bestStart = 0;
-      double bestVariance = double.infinity;
-      for (int i = 0; i <= barPositions.length - barCount; i++) {
-        final sublist = barPositions.sublist(i, i + barCount);
-        double avgSpacing = (sublist.last - sublist.first) / (barCount - 1);
-        double variance = 0;
-        for (int j = 1; j < sublist.length; j++) {
-          double diff = (sublist[j] - sublist[j-1]).toDouble();
-          variance += (diff - avgSpacing) * (diff - avgSpacing);
-        }
-        if (variance < bestVariance) {
-          bestVariance = variance;
-          bestStart = i;
-        }
-      }
-      final positions = barPositions.sublist(bestStart, bestStart + barCount);
-
-      final rawHeights = List<int>.filled(barCount, 0);
-      int maxH = 0;
-        for (int j = 0; j < barCount; j++) {
-          final int barX = positions[j];
-          int barH = 0;
-          
-          // Count upwards from the scanline
-          for (int dy = 0; dy >= -120; dy--) {
-            final int pY = linePos + dy;
-            if (pY < 0) break;
-            final int idx2 = isRotated ? barX * rowStride + pY : pY * rowStride + barX;
-            if (idx2 >= grayscale.length) break;
-            if ((grayscale[idx2] & 0xFF) < threshold + 10) {
-              barH++;
-            } else {
-              break;
-            }
-          }
-          
-          // Count downwards from the scanline
-          for (int dy = 1; dy < 120; dy++) {
-            final int pY = linePos + dy;
-            if (pY >= scanHeight) break;
-            final int idx2 = isRotated ? barX * rowStride + pY : pY * rowStride + barX;
-            if (idx2 >= grayscale.length) break;
-            if ((grayscale[idx2] & 0xFF) < threshold + 10) {
-              barH++;
-            } else {
-              break;
-            }
-          }
-          
-          rawHeights[j] = barH;
-        if (barH > maxH) maxH = barH;
-      }
-
-      debugPrint('📊 [Analyze] rawHeights=$rawHeights maxH=$maxH');
-
-      if (maxH > 15) {
-        final levels = List<int>.filled(barCount, 0);
-        for (int j = 0; j < barCount; j++) {
-          levels[j] = (rawHeights[j] * 9 / maxH - 2).round().clamp(0, 7);
-        }
-        debugPrint('📊 [Analyze] levels=$levels');
-        return levels;
-      }
-    }
-  }
-  return null;
-}
-
-
-// ─────────────────────────────────────────────────────────────────
 // Screen
 // ─────────────────────────────────────────────────────────────────
 class ScannerScreen extends StatefulWidget {
@@ -242,6 +33,7 @@ class _ScannerScreenState extends State<ScannerScreen>
   String _statusText = 'Align the Aruvi Code inside the frame';
 
   final Map<String, ArtistCategory> _playlistMap = {};
+  final Map<String, String> _songToCategoryMap = {};
 
   @override
   void initState() {
@@ -327,33 +119,55 @@ class _ScannerScreenState extends State<ScannerScreen>
       final auth = token.startsWith('Bearer ') ? token : 'Bearer $token';
       debugPrint('🔵 [Scanner] token present: ${token.isNotEmpty}');
 
-      final response = await http.get(
-        Uri.parse('http://aruvi.thirai.net/api/home'),
-        headers: {'Authorization': auth, 'Content-Type': 'application/json'},
-      );
+      void parseCategories(List? cats) {
+        if (cats == null) return;
+        for (var cat in cats) {
+          final raw = (cat['categoryId'] ?? '').toString().toLowerCase();
+          final key = raw.startsWith('cat_') ? raw : 'cat_$raw';
+          _playlistMap[key] = ArtistCategory.fromJson(cat);
 
-      debugPrint('🔵 [Scanner] API status: ${response.statusCode}');
-      if (response.statusCode == 200) {
-        final data = json.decode(response.body);
-        final sections = data['sections'] as List?;
-        debugPrint('🔵 [Scanner] sections count: ${sections?.length ?? 0}');
-        if (sections != null) {
-          for (var section in sections) {
-            final cats = section['categories'] as List?;
-            if (cats != null) {
-              for (var cat in cats) {
-                final raw = (cat['categoryId'] ?? '').toString().toLowerCase();
-                final key = raw.startsWith('cat_') ? raw : 'cat_$raw';
-                _playlistMap[key] = ArtistCategory.fromJson(cat);
+          final songs = cat['songs'] as List?;
+          if (songs != null) {
+            for (var s in songs) {
+              final songRaw = (s['songId'] ?? s['id'] ?? '').toString().toLowerCase();
+              if (songRaw.isNotEmpty) {
+                final songKey = songRaw.startsWith('song_') ? songRaw : 'song_$songRaw';
+                _songToCategoryMap[songKey] = key;
               }
             }
           }
         }
-        debugPrint('✅ [Scanner] Loaded ${_playlistMap.length} playlists into map');
-        debugPrint('🔵 [Scanner] First 5 IDs: ${_playlistMap.keys.take(5).toList()}');
-      } else {
-        debugPrint('❌ [Scanner] API failed: ${response.statusCode} ${response.body.substring(0, 100)}');
       }
+
+      void parseSections(List? sections) {
+        if (sections == null) return;
+        for (var section in sections) {
+          parseCategories(section['categories'] as List?);
+        }
+      }
+
+      final endpoints = [
+        'http://aruvi.thirai.net/api/home',
+        'http://aruvi.thirai.net/api/artist',
+        'http://aruvi.thirai.net/api/devotional',
+      ];
+
+      final responses = await Future.wait(
+        endpoints.map((url) => http
+            .get(Uri.parse(url), headers: {'Authorization': auth, 'Content-Type': 'application/json'})
+            .catchError((_) => http.Response('{}', 500))),
+      );
+
+      for (final response in responses) {
+        if (response.statusCode == 200) {
+          try {
+            final data = json.decode(response.body);
+            parseSections(data['sections'] as List?);
+          } catch (_) {}
+        }
+      }
+
+      debugPrint('✅ [Scanner] Loaded ${_playlistMap.length} playlists and ${_songToCategoryMap.length} songs');
     } catch (e, st) {
       debugPrint('❌ [Scanner] _loadData error: $e');
       debugPrint(st.toString());
@@ -448,22 +262,146 @@ class _ScannerScreenState extends State<ScannerScreen>
     }
   }
 
-  int _frameCount = 0;
-  int _framesWithBars = 0;
+  // ── Frame analysis for live camera ──────────────────────────────
+  String? _analyzeGrayscaleFrame(
+    Uint8List grayscale,
+    int width,
+    int height,
+    int rowStride,
+    bool isRotated,
+  ) {
+    const int barCount = AruviCodeUtils.barCount; // 23
+    final int scanWidth = isRotated ? height : width;
+    final int scanHeight = isRotated ? width : height;
+
+    // Scan across the middle 70% of the screen height (15% to 85%), step 8
+    final int startLine = (scanHeight * 0.15).toInt();
+    final int endLine = (scanHeight * 0.85).toInt();
+
+    for (int linePos = startLine; linePos <= endLine; linePos += 8) {
+      // 1. Calculate local contrast in the middle 50% of this scanline
+      int minV = 255;
+      int maxV = 0;
+      final int sampleStart = (scanWidth * 0.25).toInt();
+      final int sampleEnd = (scanWidth * 0.75).toInt();
+
+      for (int i = sampleStart; i < sampleEnd; i++) {
+        final int idx = isRotated ? i * rowStride + linePos : linePos * rowStride + i;
+        if (idx < grayscale.length) {
+          final int v = grayscale[idx] & 0xFF;
+          if (v < minV) minV = v;
+          if (v > maxV) maxV = v;
+        }
+      }
+
+      if (maxV - minV < 25) continue;
+      final int threshold = minV + (maxV - minV) ~/ 3;
+
+      // 2. Detect dark bars along the line (with hysteresis)
+      final List<int> rawBarPositions = [];
+      bool inBar = false;
+      final int searchStart = (scanWidth * 0.10).toInt();
+      final int searchEnd = (scanWidth * 0.90).toInt();
+
+      for (int i = searchStart; i < searchEnd; i++) {
+        final int idx = isRotated ? i * rowStride + linePos : linePos * rowStride + i;
+        if (idx >= grayscale.length) continue;
+        final int pixel = grayscale[idx] & 0xFF;
+
+        if (pixel < threshold && !inBar) {
+          inBar = true;
+          rawBarPositions.add(i);
+        } else if (pixel > threshold + 10 && inBar) {
+          inBar = false;
+        }
+      }
+
+      // 3. Merge close bars (noise splitting a bar)
+      final List<int> barPositions = [];
+      for (int p in rawBarPositions) {
+        if (barPositions.isEmpty || (p - barPositions.last) > 6) {
+          barPositions.add(p);
+        }
+      }
+
+      if (barPositions.length >= barCount) {
+        // 4. Find the sequence of 23 bars with the most uniform spacing
+        int bestStart = 0;
+        double bestVariance = double.infinity;
+        for (int i = 0; i <= barPositions.length - barCount; i++) {
+          final sublist = barPositions.sublist(i, i + barCount);
+          final double avgSpacing = (sublist.last - sublist.first) / (barCount - 1);
+          double variance = 0;
+          for (int j = 1; j < sublist.length; j++) {
+            final double diff = (sublist[j] - sublist[j - 1]).toDouble();
+            variance += (diff - avgSpacing) * (diff - avgSpacing);
+          }
+          if (variance < bestVariance) {
+            bestVariance = variance;
+            bestStart = i;
+          }
+        }
+        final positions = barPositions.sublist(bestStart, bestStart + barCount);
+
+        // 5. Measure heights of each bar upwards and downwards
+        final rawHeights = List<int>.filled(barCount, 0);
+        int maxH = 0;
+
+        for (int j = 0; j < barCount; j++) {
+          final int barX = positions[j];
+          int barH = 0;
+
+          // Upwards
+          for (int dy = 0; dy >= -100; dy--) {
+            final int pY = linePos + dy;
+            if (pY < 0) break;
+            final int idx2 = isRotated ? barX * rowStride + pY : pY * rowStride + barX;
+            if (idx2 < 0 || idx2 >= grayscale.length) break;
+            if ((grayscale[idx2] & 0xFF) < threshold + 12) {
+              barH++;
+            } else {
+              break;
+            }
+          }
+
+          // Downwards
+          for (int dy = 1; dy < 100; dy++) {
+            final int pY = linePos + dy;
+            if (pY >= scanHeight) break;
+            final int idx2 = isRotated ? barX * rowStride + pY : pY * rowStride + barX;
+            if (idx2 < 0 || idx2 >= grayscale.length) break;
+            if ((grayscale[idx2] & 0xFF) < threshold + 12) {
+              barH++;
+            } else {
+              break;
+            }
+          }
+
+          rawHeights[j] = barH;
+          if (barH > maxH) maxH = barH;
+        }
+
+        // 6. Convert to levels and check for match directly
+        if (maxH > 8) {
+          final levels = List<int>.filled(barCount, 0);
+          for (int j = 0; j < barCount; j++) {
+            levels[j] = (rawHeights[j] * 9 / maxH - 2).round().clamp(0, 7);
+          }
+
+          final match = _findMatch(levels);
+          if (match != null) {
+            debugPrint('🎯 [Scanner] Live matched at linePos=$linePos: $match');
+            return match;
+          }
+        }
+      }
+    }
+    return null;
+  }
 
   void _onCameraFrame(CameraImage image) {
     if (_isAnalyzing || _isProcessing) return;
     _isAnalyzing = true;
-    _frameCount++;
-
-    // Log every 30th frame so we know frames are arriving
-    if (_frameCount % 30 == 1) {
-      debugPrint('📷 [Scanner] Frame #$_frameCount received'
-          ' size=${image.width}x${image.height}'
-          ' planes=${image.planes.length}'
-          ' rowStride=${image.planes[0].bytesPerRow}'
-          ' format=${image.format.group}');
-    }
 
     try {
       final yPlane = image.planes[0];
@@ -472,26 +410,23 @@ class _ScannerScreenState extends State<ScannerScreen>
       final width = image.width;
       final height = image.height;
 
-      const bool isRotated = true;
+      // 1. Try rotated (sensor mounted in landscape, phone held in portrait)
+      String? matchedId = _analyzeGrayscaleFrame(bytes, width, height, rowStride, true);
 
-      final levels = _analyzeGrayscaleVerbose(bytes, width, height, rowStride, isRotated);
+      // 2. Fallback: try non-rotated
+      matchedId ??= _analyzeGrayscaleFrame(bytes, width, height, rowStride, false);
 
-      if (levels != null) {
-        _framesWithBars++;
-        debugPrint('🎯 [Scanner] Frame #$_frameCount: bars detected! levels=$levels');
-        final matchedId = _findMatchVerbose(levels);
-        if (matchedId != null) {
-          _safeStopImageStream();
-          debugPrint('🏆 [Scanner] MATCHED: $matchedId');
-          if (mounted) {
-            setState(() {
-              _isProcessing = true;
-              _statusText = 'Found! Loading...';
-            });
-            _handleMatchedId(matchedId);
-          }
-          return;
+      if (matchedId != null) {
+        _safeStopImageStream();
+        debugPrint('🏆 [Scanner] Live frame MATCHED: $matchedId');
+        if (mounted) {
+          setState(() {
+            _isProcessing = true;
+            _statusText = 'Found! Loading...';
+          });
+          _handleMatchedId(matchedId);
         }
+        return;
       }
     } catch (e, st) {
       debugPrint('❌ [Scanner] Frame error: $e');
@@ -501,38 +436,49 @@ class _ScannerScreenState extends State<ScannerScreen>
     }
   }
 
-  // ── Match levels against all known IDs (same as Android findMatch()) ──
+  // ── Match levels against known IDs (checks forward + reversed) ──
   String? _findMatch(List<int> levels) {
     String? bestMatch;
     int minError = 999;
-    for (final id in _playlistMap.keys) {
-      final error = AruviCodeUtils.matchError(id, levels);
-      if (error < minError) {
-        minError = error;
-        bestMatch = id;
-      }
-    }
-    return minError <= 15 ? bestMatch : null;
-  }
+    final reversedLevels = levels.reversed.toList();
 
-  // Verbose version — logs best match and score every time bars are detected
-  String? _findMatchVerbose(List<int> levels) {
-    String? bestMatch;
-    int minError = 999;
+    // 1. Check all playlists / categories
     for (final id in _playlistMap.keys) {
-      final error = AruviCodeUtils.matchError(id, levels);
-      if (error < minError) {
-        minError = error;
+      final errFwd = AruviCodeUtils.matchError(id, levels);
+      final errRev = AruviCodeUtils.matchError(id, reversedLevels);
+      final err = errFwd < errRev ? errFwd : errRev;
+      if (err < minError) {
+        minError = err;
         bestMatch = id;
       }
     }
-    debugPrint('🔍 [Scanner] Best match: $bestMatch  error=$minError  (threshold≤15)');
-    return minError <= 15 ? bestMatch : null;
+
+    // 2. Check all individual songs
+    for (final id in _songToCategoryMap.keys) {
+      final errFwd = AruviCodeUtils.matchError(id, levels);
+      final errRev = AruviCodeUtils.matchError(id, reversedLevels);
+      final err = errFwd < errRev ? errFwd : errRev;
+      if (err < minError) {
+        minError = err;
+        bestMatch = id;
+      }
+    }
+
+    if (minError <= 15) {
+      debugPrint('🏆 [Scanner] Best match: $bestMatch with score: $minError');
+      return bestMatch;
+    }
+    return null;
   }
 
   // ── Navigate to matched playlist ────────────────────────────────
   Future<void> _handleMatchedId(String matchedId) async {
-    final playlist = _playlistMap[matchedId];
+    String resolvedCatId = matchedId;
+    if (!_playlistMap.containsKey(resolvedCatId) && _songToCategoryMap.containsKey(matchedId)) {
+      resolvedCatId = _songToCategoryMap[matchedId]!;
+    }
+
+    final playlist = _playlistMap[resolvedCatId];
     if (playlist != null && mounted) {
       Navigator.pushReplacement(
         context,
@@ -543,7 +489,7 @@ class _ScannerScreenState extends State<ScannerScreen>
                 ? '${playlist.songs.length} Songs'
                 : 'Playlist',
             imageUrl: playlist.categoryImage ?? '',
-            categoryId: matchedId,
+            categoryId: resolvedCatId,
             songs: playlist.songs,
           ),
         ),
