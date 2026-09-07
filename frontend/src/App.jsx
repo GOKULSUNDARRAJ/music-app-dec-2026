@@ -1,8 +1,125 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import api, { setAuthToken } from './api';
 
 const TABS = ['Dashboard', 'Sections', 'Categories', 'All Songs', 'Advanced Bulk', 'Attributes', 'Lyrics', 'Menu', 'Users', 'Ads'];
 const formatEntityId = (prefix, id) => `${prefix}_${String(id).padStart(3, '0')}`;
+
+function DualScrollContainer({ children, className = "table-container", style = {}, minWidth = 1600 }) {
+  const topRef = useRef(null);
+  const bottomRef = useRef(null);
+  const [scrollWidth, setScrollWidth] = useState(minWidth);
+  const [canScroll, setCanScroll] = useState(true);
+  const isSyncingTop = useRef(false);
+  const isSyncingBottom = useRef(false);
+
+  const updateScrollDimensions = useCallback(() => {
+    if (bottomRef.current) {
+      const sw = bottomRef.current.scrollWidth;
+      const cw = bottomRef.current.clientWidth;
+      setScrollWidth(sw);
+      setCanScroll(sw > cw);
+      if (topRef.current) {
+        topRef.current.scrollLeft = bottomRef.current.scrollLeft;
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    updateScrollDimensions();
+    const el = bottomRef.current;
+    if (!el) return;
+
+    let ro;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(() => {
+        updateScrollDimensions();
+      });
+      ro.observe(el);
+      if (el.firstElementChild) {
+        ro.observe(el.firstElementChild);
+      }
+    }
+
+    window.addEventListener('resize', updateScrollDimensions);
+    return () => {
+      if (ro) ro.disconnect();
+      window.removeEventListener('resize', updateScrollDimensions);
+    };
+  }, [updateScrollDimensions, children]);
+
+  const handleTopScroll = () => {
+    if (isSyncingTop.current) {
+      isSyncingTop.current = false;
+      return;
+    }
+    if (bottomRef.current && topRef.current) {
+      isSyncingBottom.current = true;
+      bottomRef.current.scrollLeft = topRef.current.scrollLeft;
+    }
+  };
+
+  const handleBottomScroll = () => {
+    if (isSyncingBottom.current) {
+      isSyncingBottom.current = false;
+      return;
+    }
+    if (topRef.current && bottomRef.current) {
+      isSyncingTop.current = true;
+      topRef.current.scrollLeft = bottomRef.current.scrollLeft;
+    }
+  };
+
+  return (
+    <div style={{ width: '100%', marginBottom: '20px' }}>
+      {/* Top horizontal scrollbar */}
+      {canScroll && (
+        <div
+          style={{
+            position: 'sticky',
+            top: 0,
+            zIndex: 10,
+            background: '#fff',
+            paddingTop: '2px',
+            paddingBottom: '4px'
+          }}
+        >
+          <div
+            ref={topRef}
+            onScroll={handleTopScroll}
+            className="top-scrollbar-container"
+            style={{
+              overflowX: 'auto',
+              overflowY: 'hidden',
+              width: '100%',
+              height: '14px',
+              background: '#f8fafc',
+              border: '1px solid #e2e8f0',
+              borderRadius: '6px'
+            }}
+            title="Scroll horizontally (Top)"
+          >
+            <div style={{ width: `${scrollWidth}px`, height: '1px' }} />
+          </div>
+        </div>
+      )}
+
+      {/* Main bottom scrollable table container */}
+      <div
+        ref={bottomRef}
+        onScroll={handleBottomScroll}
+        className={className}
+        style={{
+          overflowX: 'auto',
+          marginTop: 0,
+          marginBottom: 0,
+          ...style
+        }}
+      >
+        {children}
+      </div>
+    </div>
+  );
+}
 
 
 function Login({ onSuccess }) {
@@ -2824,7 +2941,7 @@ function AllSongsTab({ onDataChange, contentType }) {
         </div>
       </div>
 
-      <div className="table-container" style={{ overflowX: 'auto', border: '1px solid #eee', borderRadius: '8px', marginBottom: '20px' }}>
+      <DualScrollContainer style={{ border: '1px solid #eee', borderRadius: '8px' }}>
         <table className="table small" style={{ minWidth: '1600px' }}>
           <thead>
             <tr>
@@ -3075,7 +3192,7 @@ function AllSongsTab({ onDataChange, contentType }) {
             )}
           </tbody>
         </table>
-      </div>
+      </DualScrollContainer>
 
       {editingSong && (
         <EditSongModal 
@@ -4007,7 +4124,7 @@ function AdvancedBulkSongs({ onDataChange, contentType, onEditRequest }) {
                 </div>
               )}
 
-              <div className="table-container" style={{ overflowX: 'auto', border: '1px solid #eee', borderRadius: '8px', marginBottom: '20px' }}>
+              <DualScrollContainer minWidth={1800} style={{ border: '1px solid #eee', borderRadius: '8px' }}>
                 <table className="table small" style={{ minWidth: '1800px' }}>
                   <thead>
                     <tr>
@@ -4376,7 +4493,7 @@ function AdvancedBulkSongs({ onDataChange, contentType, onEditRequest }) {
                   ))}
                 </tbody>
               </table>
-            </div>
+            </DualScrollContainer>
           </div>
         )}
 
