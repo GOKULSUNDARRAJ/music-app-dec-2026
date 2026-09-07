@@ -238,6 +238,7 @@ class _ScannerScreenState extends State<ScannerScreen>
   bool _isInitialized = false;
   bool _isProcessing = false;
   bool _isAnalyzing = false; // throttle: only one frame at a time
+  bool _isCameraBusy = false;
   String _statusText = 'Align the Aruvi Code inside the frame';
 
   final Map<String, ArtistCategory> _playlistMap = {};
@@ -246,24 +247,74 @@ class _ScannerScreenState extends State<ScannerScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _loadData().then((_) => _initCamera());
+    _loadData().then((_) {
+      if (mounted) _initCamera();
+    });
+  }
+
+  Future<void> _disposeController() async {
+    final controller = _controller;
+    _controller = null;
+    if (mounted) {
+      setState(() => _isInitialized = false);
+    }
+    if (controller != null) {
+      try {
+        if (controller.value.isInitialized && controller.value.isStreamingImages) {
+          await controller.stopImageStream();
+        }
+      } catch (e) {
+        debugPrint('⚠️ [Scanner] stopImageStream error during dispose: $e');
+      }
+      try {
+        await controller.dispose();
+      } catch (e) {
+        debugPrint('⚠️ [Scanner] controller dispose error: $e');
+      }
+    }
+  }
+
+  Future<void> _safeStopImageStream() async {
+    try {
+      if (_controller != null &&
+          _controller!.value.isInitialized &&
+          _controller!.value.isStreamingImages) {
+        await _controller!.stopImageStream();
+      }
+    } catch (e) {
+      debugPrint('⚠️ [Scanner] safeStopImageStream caught: $e');
+    }
+  }
+
+  Future<void> _safeStartImageStream() async {
+    try {
+      if (_controller != null &&
+          _controller!.value.isInitialized &&
+          !_controller!.value.isStreamingImages &&
+          mounted &&
+          !_isProcessing) {
+        await _controller!.startImageStream(_onCameraFrame);
+      }
+    } catch (e) {
+      debugPrint('⚠️ [Scanner] safeStartImageStream caught: $e');
+    }
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (_controller == null || !_controller!.value.isInitialized) return;
-    if (state == AppLifecycleState.inactive) {
-      _controller?.stopImageStream();
+    if (state == AppLifecycleState.inactive || state == AppLifecycleState.paused) {
+      _disposeController();
     } else if (state == AppLifecycleState.resumed) {
-      _initCamera();
+      if (mounted) {
+        _initCamera();
+      }
     }
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _controller?.stopImageStream();
-    _controller?.dispose();
+    _disposeController();
     super.dispose();
   }
 
@@ -277,7 +328,7 @@ class _ScannerScreenState extends State<ScannerScreen>
       debugPrint('🔵 [Scanner] token present: ${token.isNotEmpty}');
 
       final response = await http.get(
-        Uri.parse('https://music-app-api-1.onrender.com/api/home'),
+        Uri.parse('http://aruvi.thirai.net/api/home'),
         headers: {'Authorization': auth, 'Content-Type': 'application/json'},
       );
 
@@ -311,15 +362,20 @@ class _ScannerScreenState extends State<ScannerScreen>
 
   // ── Camera init ─────────────────────────────────────────────────
   Future<void> _initCamera() async {
+    if (_isCameraBusy) return;
+    _isCameraBusy = true;
     debugPrint('🔵 [Scanner] _initCamera() started');
+
     try {
+      await _disposeController();
+
       final cameras = await availableCameras();
       debugPrint('🔵 [Scanner] availableCameras count: ${cameras.length}');
-      for (final c in cameras) {
-        debugPrint('   cam: ${c.name} dir=${c.lensDirection}');
-      }
       if (cameras.isEmpty) {
         debugPrint('❌ [Scanner] No cameras found!');
+        if (mounted) {
+          setState(() => _statusText = 'No camera found on this device');
+        }
         return;
       }
 
@@ -329,34 +385,66 @@ class _ScannerScreenState extends State<ScannerScreen>
       );
       debugPrint('🔵 [Scanner] Using camera: ${back.name}');
 
-      final controller = CameraController(
-        back,
-        ResolutionPreset.medium,
-        enableAudio: false,
-        imageFormatGroup: ImageFormatGroup.yuv420,
-      );
+      CameraController? newController;
 
-      debugPrint('🔵 [Scanner] Calling controller.initialize()...');
-      await controller.initialize();
-      debugPrint('✅ [Scanner] Camera initialized. mounted=$mounted');
-      debugPrint('   resolution: ${controller.value.previewSize}');
-      debugPrint('   format: ${controller.imageFormatGroup}');
+      // Try medium preset first, fall back to low preset if device hardware limits surface combinations
+      final presets = [ResolutionPreset.medium, ResolutionPreset.low];
+      for (final preset in presets) {
+        try {
+          final c = CameraController(
+            back,
+            preset,
+            enableAudio: false,
+            imageFormatGroup: ImageFormatGroup.yuv420,
+          );
+          await c.initialize();
+          newController = c;
+          debugPrint('✅ [Scanner] Camera initialized with preset: $preset');
+          break;
+        } catch (initErr) {
+          debugPrint('⚠️ [Scanner] Preset $preset init failed: $initErr');
+        }
+      }
+
+      // Fallback without specifying imageFormatGroup if YUV420 combination is not supported
+      if (newController == null) {
+        try {
+          final c = CameraController(
+            back,
+            ResolutionPreset.low,
+            enableAudio: false,
+          );
+          await c.initialize();
+          newController = c;
+          debugPrint('✅ [Scanner] Camera initialized with fallback (no format specified)');
+        } catch (fallbackErr) {
+          debugPrint('❌ [Scanner] Fallback init failed: $fallbackErr');
+          rethrow;
+        }
+      }
 
       if (!mounted) {
-        debugPrint('⚠️ [Scanner] Widget unmounted after init, aborting');
+        await newController.dispose();
         return;
       }
 
-      _controller = controller;
-      setState(() => _isInitialized = true);
+      _controller = newController;
+      setState(() {
+        _isInitialized = true;
+        _statusText = 'Align the Aruvi Code inside the frame';
+      });
 
       debugPrint('🔵 [Scanner] Starting image stream...');
-      await controller.startImageStream(_onCameraFrame);
+      await _safeStartImageStream();
       debugPrint('✅ [Scanner] Image stream started');
     } catch (e, st) {
       debugPrint('❌ [Scanner] Camera init error: $e');
       debugPrint(st.toString());
-      if (mounted) setState(() => _statusText = 'Camera error: $e');
+      if (mounted) {
+        setState(() => _statusText = 'Camera unavailable. You can still scan from Gallery.');
+      }
+    } finally {
+      _isCameraBusy = false;
     }
   }
 
@@ -393,7 +481,7 @@ class _ScannerScreenState extends State<ScannerScreen>
         debugPrint('🎯 [Scanner] Frame #$_frameCount: bars detected! levels=$levels');
         final matchedId = _findMatchVerbose(levels);
         if (matchedId != null) {
-          _controller?.stopImageStream();
+          _safeStopImageStream();
           debugPrint('🏆 [Scanner] MATCHED: $matchedId');
           if (mounted) {
             setState(() {
@@ -468,7 +556,7 @@ class _ScannerScreenState extends State<ScannerScreen>
         _isProcessing = false;
         _statusText = 'Align the Aruvi Code inside the frame';
       });
-      await _controller?.startImageStream(_onCameraFrame);
+      await _safeStartImageStream();
     }
   }
 
@@ -483,7 +571,7 @@ class _ScannerScreenState extends State<ScannerScreen>
         _isProcessing = true;
         _statusText = 'Analyzing image...';
       });
-      await _controller?.stopImageStream();
+      await _safeStopImageStream();
 
       final bytes = await file.readAsBytes();
       final codec = await ui.instantiateImageCodec(bytes);
@@ -516,7 +604,7 @@ class _ScannerScreenState extends State<ScannerScreen>
       _isProcessing = false;
       _statusText = 'Align the Aruvi Code inside the frame';
     });
-    _controller?.startImageStream(_onCameraFrame);
+    _safeStartImageStream();
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
   }
 
@@ -631,7 +719,7 @@ class _ScannerScreenState extends State<ScannerScreen>
         fit: StackFit.expand,
         children: [
           // ── Camera preview ──────────────────────────────────────
-          if (_isInitialized && _controller != null)
+          if (_isInitialized && _controller != null && _controller!.value.isInitialized)
             Center(
               child: CameraPreview(_controller!),
             )
