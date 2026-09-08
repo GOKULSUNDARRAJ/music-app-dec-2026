@@ -42,6 +42,7 @@ class _ScannerScreenState extends State<ScannerScreen>
   final Map<String, String> _songToCategoryMap = {};
   final Map<String, AudioModel> _songMap = {};
   String? _cachedLastGeneratedId;
+  String _loadingText = 'Loading...';
 
   @override
   void initState() {
@@ -543,11 +544,13 @@ class _ScannerScreenState extends State<ScannerScreen>
         _safeStopImageStream();
         _scanAnimController.stop();
         debugPrint('🏆 [Scanner] Live frame MATCHED: $matchedId');
+        final id = matchedId;
         if (mounted) {
           setState(() {
             _isProcessing = true;
+            _loadingText = id.startsWith('song_') ? 'Loading Song...' : 'Loading Playlist...';
           });
-          _handleMatchedId(matchedId);
+          _handleMatchedId(id);
         }
         return;
       }
@@ -645,6 +648,11 @@ class _ScannerScreenState extends State<ScannerScreen>
   // ── Handle matched code (Song or Playlist) ───────────────────────
   Future<void> _handleMatchedId(String matchedId) async {
     final isSong = matchedId.startsWith('song_');
+    if (mounted) {
+      setState(() {
+        _loadingText = isSong ? 'Loading Song...' : 'Loading Playlist...';
+      });
+    }
 
     String resolvedCatId = matchedId;
     if (!_playlistMap.containsKey(resolvedCatId) && _songToCategoryMap.containsKey(matchedId)) {
@@ -804,6 +812,7 @@ class _ScannerScreenState extends State<ScannerScreen>
 
       setState(() {
         _isProcessing = true;
+        _loadingText = 'Scanning Code...';
       });
       _scanAnimController.stop();
       await _safeStopImageStream();
@@ -1094,15 +1103,15 @@ class _ScannerScreenState extends State<ScannerScreen>
           if (_isProcessing)
             Container(
               color: Colors.black54,
-              child: const Center(
+              child: Center(
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    CircularProgressIndicator(color: Colors.white),
-                    SizedBox(height: 16),
+                    const CircularProgressIndicator(color: Colors.white),
+                    const SizedBox(height: 16),
                     Text(
-                      'Loading Playlist...',
-                      style: TextStyle(
+                      _loadingText,
+                      style: const TextStyle(
                         color: Colors.white,
                         fontSize: 15,
                         fontWeight: FontWeight.w600,
