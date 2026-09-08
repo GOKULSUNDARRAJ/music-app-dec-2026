@@ -66,6 +66,7 @@ class MainActivity : AudioServiceActivity() {
                 else -> {
                     result.notImplemented()
                 }
+            }
         }
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.saalai.salaimusicapp/media").setMethodCallHandler { call, result ->
