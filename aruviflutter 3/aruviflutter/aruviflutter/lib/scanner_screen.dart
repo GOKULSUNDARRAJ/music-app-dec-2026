@@ -8,6 +8,9 @@ import 'dart:ui' as ui;
 import 'dart:typed_data';
 import 'playlist_screen.dart';
 import 'models/artist_category.dart';
+import 'models/audio_model.dart';
+import 'bottom_sheet_player.dart';
+import 'services/database_service.dart';
 import 'services/audio_service.dart';
 import 'aruvi_code_generator_sheet.dart' show AruviCodeUtils;
 
@@ -19,7 +22,8 @@ import 'aruvi_code_generator_sheet.dart' show AruviCodeUtils;
 // ─────────────────────────────────────────────────────────────────
 class ScannerScreen extends StatefulWidget {
   final void Function(ArtistCategory playlist)? onPlaylistScanned;
-  const ScannerScreen({super.key, this.onPlaylistScanned});
+  final void Function(AudioModel song)? onSongScanned;
+  const ScannerScreen({super.key, this.onPlaylistScanned, this.onSongScanned});
 
   @override
   State<ScannerScreen> createState() => _ScannerScreenState();
@@ -37,6 +41,7 @@ class _ScannerScreenState extends State<ScannerScreen>
 
   final Map<String, ArtistCategory> _playlistMap = {};
   final Map<String, String> _songToCategoryMap = {};
+  final Map<String, AudioModel> _songMap = {};
 
   @override
   void initState() {
@@ -136,7 +141,8 @@ class _ScannerScreenState extends State<ScannerScreen>
         for (var cat in cats) {
           final raw = (cat['categoryId'] ?? '').toString().toLowerCase();
           final key = raw.startsWith('cat_') ? raw : 'cat_$raw';
-          _playlistMap[key] = ArtistCategory.fromJson(cat);
+          final playlist = ArtistCategory.fromJson(cat);
+          _playlistMap[key] = playlist;
 
           final songs = cat['songs'] as List?;
           if (songs != null) {
@@ -146,6 +152,15 @@ class _ScannerScreenState extends State<ScannerScreen>
                 final songKey = songRaw.startsWith('song_') ? songRaw : 'song_$songRaw';
                 _songToCategoryMap[songKey] = key;
               }
+            }
+          }
+
+          for (var s in playlist.songs) {
+            final sId = (s.songId ?? '').toLowerCase();
+            if (sId.isNotEmpty) {
+              final songKey = sId.startsWith('song_') ? sId : 'song_$sId';
+              _songToCategoryMap[songKey] = key;
+              _songMap[songKey] = s;
             }
           }
         }
@@ -158,6 +173,61 @@ class _ScannerScreenState extends State<ScannerScreen>
         }
       }
 
+      // 1. Instant load from SQLite api_cache
+      final db = DatabaseService();
+      for (final endpoint in ['api/home', 'api/artist', 'api/devotional']) {
+        try {
+          final cached = await db.getApiCache(endpoint);
+          if (cached != null) {
+            final data = json.decode(cached);
+            parseSections(data['sections'] as List?);
+          }
+        } catch (_) {}
+      }
+
+      // 2. Load from liked songs
+      try {
+        final liked = await db.getLikedSongs();
+        for (var s in liked) {
+          final sId = (s.songId ?? '').toLowerCase();
+          if (sId.isNotEmpty) {
+            final songKey = sId.startsWith('song_') ? sId : 'song_$sId';
+            _songMap[songKey] = s;
+            if (s.categoryId != null && s.categoryId!.isNotEmpty) {
+              final catKey = s.categoryId!.toLowerCase();
+              _songToCategoryMap[songKey] = catKey.startsWith('cat_') ? catKey : 'cat_$catKey';
+            }
+          }
+        }
+      } catch (_) {}
+
+      // 3. Load from current AudioService queue
+      final currentAudio = AudioService();
+      for (var s in currentAudio.playlist) {
+        final sId = (s.songId ?? '').toLowerCase();
+        if (sId.isNotEmpty) {
+          final songKey = sId.startsWith('song_') ? sId : 'song_$sId';
+          _songMap[songKey] = s;
+          if (s.categoryId != null && s.categoryId!.isNotEmpty) {
+            final catKey = s.categoryId!.toLowerCase();
+            _songToCategoryMap[songKey] = catKey.startsWith('cat_') ? catKey : 'cat_$catKey';
+          }
+        }
+      }
+      if (currentAudio.currentSong != null) {
+        final s = currentAudio.currentSong!;
+        final sId = (s.songId ?? '').toLowerCase();
+        if (sId.isNotEmpty) {
+          final songKey = sId.startsWith('song_') ? sId : 'song_$sId';
+          _songMap[songKey] = s;
+          if (s.categoryId != null && s.categoryId!.isNotEmpty) {
+            final catKey = s.categoryId!.toLowerCase();
+            _songToCategoryMap[songKey] = catKey.startsWith('cat_') ? catKey : 'cat_$catKey';
+          }
+        }
+      }
+
+      // 4. Fresh network fetch
       final endpoints = [
         'http://aruvi.thirai.net/api/home',
         'http://aruvi.thirai.net/api/artist',
@@ -477,7 +547,8 @@ class _ScannerScreenState extends State<ScannerScreen>
     }
 
     // 2. Check all individual songs
-    for (final id in _songToCategoryMap.keys) {
+    final allSongKeys = <String>{..._songToCategoryMap.keys, ..._songMap.keys};
+    for (final id in allSongKeys) {
       final errFwd = AruviCodeUtils.matchError(id, levels);
       final errRev = AruviCodeUtils.matchError(id, reversedLevels);
       final err = errFwd < errRev ? errFwd : errRev;
@@ -494,30 +565,117 @@ class _ScannerScreenState extends State<ScannerScreen>
     return null;
   }
 
-  // ── Navigate to matched playlist ────────────────────────────────
+  // ── Handle matched code (Song or Playlist) ───────────────────────
   Future<void> _handleMatchedId(String matchedId) async {
+    final isSong = matchedId.startsWith('song_');
+
     String resolvedCatId = matchedId;
     if (!_playlistMap.containsKey(resolvedCatId) && _songToCategoryMap.containsKey(matchedId)) {
       resolvedCatId = _songToCategoryMap[matchedId]!;
     }
 
     final playlist = _playlistMap[resolvedCatId];
-    if (playlist != null && mounted) {
-      if (matchedId.startsWith('song_') && playlist.songs.isNotEmpty) {
+
+    if (isSong) {
+      AudioModel? targetSong;
+      List<AudioModel> songsToPlay = [];
+      int initialIndex = 0;
+
+      if (_songMap.containsKey(matchedId)) {
+        targetSong = _songMap[matchedId];
+      }
+
+      if (playlist != null && playlist.songs.isNotEmpty) {
         final foundIndex = playlist.songs.indexWhere((s) {
           final sId = (s.songId ?? '').toLowerCase();
           final cleanSId = sId.startsWith('song_') ? sId : 'song_$sId';
           return cleanSId == matchedId;
         });
         if (foundIndex != -1) {
-          AudioService().playSongs(
-            playlist.songs,
-            initialIndex: foundIndex,
-            playlistName: playlist.categoryName ?? 'Scanned',
-          );
+          targetSong ??= playlist.songs[foundIndex];
+          songsToPlay = playlist.songs;
+          initialIndex = foundIndex;
         }
       }
 
+      // If playlist is empty or didn't contain targetSong, try to fetch playlist songs from DB / API
+      if (targetSong != null && songsToPlay.isEmpty && resolvedCatId.isNotEmpty) {
+        try {
+          final catNum = resolvedCatId.replaceAll('cat_', '');
+          final dbSongs = await DatabaseService().getCategorySongs(catNum);
+          if (dbSongs.isNotEmpty) {
+            final idx = dbSongs.indexWhere((s) {
+              final sId = (s.songId ?? '').toLowerCase();
+              final cleanSId = sId.startsWith('song_') ? sId : 'song_$sId';
+              return cleanSId == matchedId;
+            });
+            if (idx != -1) {
+              songsToPlay = dbSongs;
+              initialIndex = idx;
+            }
+          }
+        } catch (_) {}
+      }
+
+      if (targetSong != null && songsToPlay.isEmpty) {
+        songsToPlay = [targetSong];
+        initialIndex = 0;
+      }
+
+      if (targetSong != null && songsToPlay.isNotEmpty) {
+        // Start playback immediately!
+        await AudioService().playSongs(
+          songsToPlay,
+          initialIndex: initialIndex,
+          playlistName: playlist?.categoryName ?? targetSong.categoryName ?? 'Scanned',
+        );
+
+        if (!mounted) return;
+
+        if (widget.onSongScanned != null) {
+          Navigator.of(context).pop();
+          widget.onSongScanned!(targetSong);
+          return;
+        }
+
+        if (Navigator.of(context).canPop()) {
+          Navigator.of(context).pop(targetSong);
+          return;
+        }
+
+        // Fallback if scanner cannot pop: show BottomSheetPlayer directly
+        showModalBottomSheet(
+          context: context,
+          isScrollControlled: true,
+          useRootNavigator: true,
+          backgroundColor: Colors.transparent,
+          builder: (_) => BottomSheetPlayer(currentSong: targetSong!),
+        );
+        return;
+      }
+
+      // Song not found
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Song not found. Try again.'),
+            backgroundColor: Color(0xFF282828),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+        setState(() {
+          _isProcessing = false;
+        });
+        if (!_scanAnimController.isAnimating) {
+          _scanAnimController.repeat(reverse: true);
+        }
+        await _safeStartImageStream();
+      }
+      return;
+    }
+
+    // Otherwise, handle as Playlist
+    if (playlist != null && mounted) {
       if (widget.onPlaylistScanned != null) {
         Navigator.of(context).pop();
         widget.onPlaylistScanned!(playlist);

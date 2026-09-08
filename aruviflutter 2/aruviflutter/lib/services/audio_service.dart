@@ -8,7 +8,6 @@ import 'package:audio_service/audio_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:path_provider/path_provider.dart';
 import 'dart:io';
-import 'dart:convert';
 import 'package:google_mobile_ads/google_mobile_ads.dart';
 import '../models/audio_model.dart';
 import '../models/ad_model.dart';
@@ -27,6 +26,7 @@ class AudioService extends ChangeNotifier {
   ConcatenatingAudioSource? _audioSource;
   
   List<AudioModel> _playlist = [];
+  List<AudioModel> get playlist => _playlist;
   int _currentIndex = -1;
   String? _currentPlaylistName;
   int _queuedCount = 0;

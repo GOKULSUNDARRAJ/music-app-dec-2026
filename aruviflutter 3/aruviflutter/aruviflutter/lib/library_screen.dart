@@ -11,6 +11,8 @@ import 'followed_artists_screen.dart';
 import 'playlist_screen.dart';
 import 'recently_played_playlists_screen.dart';
 import 'models/artist_category.dart';
+import 'models/audio_model.dart';
+import 'bottom_sheet_player.dart';
 import 'services/audio_service.dart';
 import 'settings_screen.dart';
 import 'scanner_screen.dart';
@@ -191,26 +193,38 @@ class _LibraryScreenState extends State<LibraryScreen> {
               child: InkWell(
                 onTap: () async {
                   final nav = Navigator.of(context);
-                  final playlist = await Navigator.of(context, rootNavigator: true).push<ArtistCategory>(
+                  final result = await Navigator.of(context, rootNavigator: true).push(
                     MaterialPageRoute(
                       fullscreenDialog: true,
                       builder: (context) => const ScannerScreen(),
                     ),
                   );
-                  if (!mounted || playlist == null) return;
-                  nav.push(
-                    MaterialPageRoute(
-                      builder: (_) => PlaylistScreen(
-                        title: playlist.categoryName ?? 'Scanned Playlist',
-                        subtitle: playlist.songs.isNotEmpty
-                            ? '${playlist.songs.length} Songs'
-                            : 'Playlist',
-                        imageUrl: playlist.categoryImage ?? '',
-                        categoryId: playlist.categoryId ?? '',
-                        songs: playlist.songs,
+                  if (!mounted || !context.mounted || result == null) return;
+                  if (result is AudioModel) {
+                    showModalBottomSheet(
+                      context: context,
+                      isScrollControlled: true,
+                      useRootNavigator: true,
+                      backgroundColor: Colors.transparent,
+                      builder: (context) => BottomSheetPlayer(
+                        currentSong: result,
                       ),
-                    ),
-                  );
+                    );
+                  } else if (result is ArtistCategory) {
+                    nav.push(
+                      MaterialPageRoute(
+                        builder: (_) => PlaylistScreen(
+                          title: result.categoryName ?? 'Scanned Playlist',
+                          subtitle: result.songs.isNotEmpty
+                              ? '${result.songs.length} Songs'
+                              : 'Playlist',
+                          imageUrl: result.categoryImage ?? '',
+                          categoryId: result.categoryId ?? '',
+                          songs: result.songs,
+                        ),
+                      ),
+                    );
+                  }
                 },
                 borderRadius: BorderRadius.circular(16),
                 child: Container(
