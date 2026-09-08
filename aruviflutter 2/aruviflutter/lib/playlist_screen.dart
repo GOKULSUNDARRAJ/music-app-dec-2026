@@ -834,6 +834,7 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
                         constraints: const BoxConstraints(),
                         icon: const Icon(Icons.more_vert, color: Colors.white, size: 24),
                         onPressed: () {
+                          AruviCodeUtils.lastGeneratedSong = null;
                           showModalBottomSheet(
                             context: context,
                             backgroundColor: Colors.transparent,

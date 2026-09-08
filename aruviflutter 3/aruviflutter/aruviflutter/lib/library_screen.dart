@@ -12,7 +12,6 @@ import 'playlist_screen.dart';
 import 'recently_played_playlists_screen.dart';
 import 'models/artist_category.dart';
 import 'models/audio_model.dart';
-import 'bottom_sheet_player.dart';
 import 'services/audio_service.dart';
 import 'settings_screen.dart';
 import 'scanner_screen.dart';
@@ -201,13 +200,29 @@ class _LibraryScreenState extends State<LibraryScreen> {
                   );
                   if (!mounted || !context.mounted || result == null) return;
                   if (result is AudioModel) {
-                    showModalBottomSheet(
-                      context: context,
-                      isScrollControlled: true,
-                      useRootNavigator: true,
-                      backgroundColor: Colors.transparent,
-                      builder: (context) => BottomSheetPlayer(
-                        currentSong: result,
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Row(
+                          children: [
+                            const Icon(Icons.music_note, color: Color(0xFFEB1C24), size: 20),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                'Playing ${result.audioName ?? "Song"}',
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ],
+                        ),
+                        backgroundColor: const Color(0xFF282828),
+                        behavior: SnackBarBehavior.floating,
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                        duration: const Duration(seconds: 2),
                       ),
                     );
                   } else if (result is ArtistCategory) {

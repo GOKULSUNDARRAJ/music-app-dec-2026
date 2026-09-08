@@ -1,4 +1,6 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../models/audio_model.dart';
 import '../services/audio_service.dart';
 import '../services/download_service.dart';
@@ -265,6 +267,14 @@ class _SongOptionsSheetState extends State<SongOptionsSheet> {
                     final codeId = (rawId.startsWith('song_') || rawId.startsWith('cat_'))
                         ? rawId
                         : 'song_$rawId';
+                    AruviCodeUtils.lastGeneratedId = codeId;
+                    AruviCodeUtils.lastGeneratedSong = widget.song;
+                    SharedPreferences.getInstance().then((prefs) {
+                      prefs.setString('last_aruvi_code_id', codeId);
+                      try {
+                        prefs.setString('last_aruvi_song_json', json.encode(widget.song.toJson()));
+                      } catch (_) {}
+                    });
                     showModalBottomSheet(
                       context: context,
                       backgroundColor: Colors.transparent,

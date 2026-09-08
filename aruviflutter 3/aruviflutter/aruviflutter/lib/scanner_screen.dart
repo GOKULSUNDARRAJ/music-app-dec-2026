@@ -9,7 +9,6 @@ import 'dart:typed_data';
 import 'playlist_screen.dart';
 import 'models/artist_category.dart';
 import 'models/audio_model.dart';
-import 'bottom_sheet_player.dart';
 import 'services/database_service.dart';
 import 'services/audio_service.dart';
 import 'aruvi_code_generator_sheet.dart' show AruviCodeUtils;
@@ -42,6 +41,7 @@ class _ScannerScreenState extends State<ScannerScreen>
   final Map<String, ArtistCategory> _playlistMap = {};
   final Map<String, String> _songToCategoryMap = {};
   final Map<String, AudioModel> _songMap = {};
+  String? _cachedLastGeneratedId;
 
   @override
   void initState() {
@@ -132,6 +132,36 @@ class _ScannerScreenState extends State<ScannerScreen>
     debugPrint('🔵 [Scanner] _loadData() started');
     try {
       final prefs = await SharedPreferences.getInstance();
+      _cachedLastGeneratedId = prefs.getString('last_aruvi_code_id');
+      final lastSongJson = prefs.getString('last_aruvi_song_json');
+      if (lastSongJson != null && lastSongJson.isNotEmpty) {
+        try {
+          final s = AudioModel.fromJson(json.decode(lastSongJson));
+          final sId = (s.songId ?? '').toLowerCase();
+          if (sId.isNotEmpty) {
+            final songKey = sId.startsWith('song_') ? sId : 'song_$sId';
+            _songMap[songKey] = s;
+            if (s.categoryId != null && s.categoryId!.isNotEmpty) {
+              final catKey = s.categoryId!.toLowerCase();
+              _songToCategoryMap[songKey] = catKey.startsWith('cat_') ? catKey : 'cat_$catKey';
+            }
+          }
+        } catch (_) {}
+      }
+
+      if (AruviCodeUtils.lastGeneratedSong != null) {
+        final s = AruviCodeUtils.lastGeneratedSong!;
+        final sId = (s.songId ?? '').toLowerCase();
+        if (sId.isNotEmpty) {
+          final songKey = sId.startsWith('song_') ? sId : 'song_$sId';
+          _songMap[songKey] = s;
+          if (s.categoryId != null && s.categoryId!.isNotEmpty) {
+            final catKey = s.categoryId!.toLowerCase();
+            _songToCategoryMap[songKey] = catKey.startsWith('cat_') ? catKey : 'cat_$catKey';
+          }
+        }
+      }
+
       final token = prefs.getString('access_token') ?? '';
       final auth = token.startsWith('Bearer ') ? token : 'Bearer $token';
       debugPrint('🔵 [Scanner] token present: ${token.isNotEmpty}');
@@ -531,22 +561,30 @@ class _ScannerScreenState extends State<ScannerScreen>
 
   // ── Match levels against known IDs (checks forward + reversed) ──
   String? _findMatch(List<int> levels) {
-    String? bestMatch;
-    int minError = 999;
     final reversedLevels = levels.reversed.toList();
 
-    // 1. Check all playlists / categories
-    for (final id in _playlistMap.keys) {
-      final errFwd = AruviCodeUtils.matchError(id, levels);
-      final errRev = AruviCodeUtils.matchError(id, reversedLevels);
-      final err = errFwd < errRev ? errFwd : errRev;
-      if (err < minError) {
-        minError = err;
-        bestMatch = id;
+    // 0. High priority: check last generated / viewed ID first to avoid collisions
+    final candidateLastId = AruviCodeUtils.lastGeneratedId ?? _cachedLastGeneratedId;
+    if (candidateLastId != null && candidateLastId.isNotEmpty) {
+      final errFwdNew = AruviCodeUtils.matchError(candidateLastId, levels);
+      final errRevNew = AruviCodeUtils.matchError(candidateLastId, reversedLevels);
+      final errNew = errFwdNew < errRevNew ? errFwdNew : errRevNew;
+
+      final errFwdLeg = AruviCodeUtils.matchLegacyError(candidateLastId, levels);
+      final errRevLeg = AruviCodeUtils.matchLegacyError(candidateLastId, reversedLevels);
+      final errLeg = errFwdLeg < errRevLeg ? errFwdLeg : errRevLeg;
+
+      final bestLastErr = errNew < errLeg ? errNew : errLeg;
+      if (bestLastErr <= 14) {
+        debugPrint('🎯 [Scanner] Instant match with candidateLastId: $candidateLastId (score: $bestLastErr)');
+        return candidateLastId;
       }
     }
 
-    // 2. Check all individual songs
+    String? bestMatch;
+    int minError = 999;
+
+    // 1. Check all individual songs with NEW formula first
     final allSongKeys = <String>{..._songToCategoryMap.keys, ..._songMap.keys};
     for (final id in allSongKeys) {
       final errFwd = AruviCodeUtils.matchError(id, levels);
@@ -558,10 +596,49 @@ class _ScannerScreenState extends State<ScannerScreen>
       }
     }
 
-    if (minError <= 15) {
-      debugPrint('🏆 [Scanner] Best match: $bestMatch with score: $minError');
+    // 2. Check all playlists with NEW formula
+    for (final id in _playlistMap.keys) {
+      final errFwd = AruviCodeUtils.matchError(id, levels);
+      final errRev = AruviCodeUtils.matchError(id, reversedLevels);
+      final err = errFwd < errRev ? errFwd : errRev;
+      if (err < minError) {
+        minError = err;
+        bestMatch = id;
+      }
+    }
+
+    if (minError <= 12) {
+      debugPrint('🏆 [Scanner] Best match (new formula): $bestMatch with score: $minError');
       return bestMatch;
     }
+
+    // 3. Fallback: Check songs with LEGACY formula
+    for (final id in allSongKeys) {
+      final errFwd = AruviCodeUtils.matchLegacyError(id, levels);
+      final errRev = AruviCodeUtils.matchLegacyError(id, reversedLevels);
+      final err = errFwd < errRev ? errFwd : errRev;
+      if (err < minError) {
+        minError = err;
+        bestMatch = id;
+      }
+    }
+
+    // 4. Fallback: Check playlists with LEGACY formula
+    for (final id in _playlistMap.keys) {
+      final errFwd = AruviCodeUtils.matchLegacyError(id, levels);
+      final errRev = AruviCodeUtils.matchLegacyError(id, reversedLevels);
+      final err = errFwd < errRev ? errFwd : errRev;
+      if (err < minError) {
+        minError = err;
+        bestMatch = id;
+      }
+    }
+
+    if (minError <= 12) {
+      debugPrint('🏆 [Scanner] Best match (legacy formula): $bestMatch with score: $minError');
+      return bestMatch;
+    }
+
     return null;
   }
 
@@ -583,6 +660,15 @@ class _ScannerScreenState extends State<ScannerScreen>
 
       if (_songMap.containsKey(matchedId)) {
         targetSong = _songMap[matchedId];
+      }
+
+      if (targetSong == null && AruviCodeUtils.lastGeneratedSong != null) {
+        final lastSong = AruviCodeUtils.lastGeneratedSong!;
+        final rawId = lastSong.songId ?? lastSong.categoryId ?? '';
+        final cleanRaw = (rawId.startsWith('song_') || rawId.startsWith('cat_')) ? rawId : 'song_$rawId';
+        if (cleanRaw == matchedId || matchedId == AruviCodeUtils.lastGeneratedId) {
+          targetSong = lastSong;
+        }
       }
 
       if (playlist != null && playlist.songs.isNotEmpty) {
@@ -643,14 +729,6 @@ class _ScannerScreenState extends State<ScannerScreen>
           return;
         }
 
-        // Fallback if scanner cannot pop: show BottomSheetPlayer directly
-        showModalBottomSheet(
-          context: context,
-          isScrollControlled: true,
-          useRootNavigator: true,
-          backgroundColor: Colors.transparent,
-          builder: (_) => BottomSheetPlayer(currentSong: targetSong!),
-        );
         return;
       }
 

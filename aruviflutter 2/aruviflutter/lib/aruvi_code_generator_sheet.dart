@@ -1,14 +1,60 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'models/audio_model.dart';
 
 // ──────────────────────────────────────────────
-// Wave code generator: same algorithm as Android SpotifyCodeView
+// Wave code generator: high-entropy MurmurHash3 barcode generator
+// with backward compatibility for legacy Aruvi codes
 // ──────────────────────────────────────────────
 class AruviCodeUtils {
   static const int barCount = 23;
 
-  /// Produces the 23-level array for a given ID (same formula as Android).
+  /// Holds the ID and song model of the most recently viewed or generated Aruvi Code
+  static String? lastGeneratedId;
+  static AudioModel? lastGeneratedSong;
+
+  /// High-entropy 32-bit MurmurHash3 implementation.
+  /// Eliminates the modulo-8 collision collapse of javaHashCode.
+  static int _murmur3(String key, int seed) {
+    int h = seed & 0xFFFFFFFF;
+    for (int i = 0; i < key.length; i++) {
+      int k = key.codeUnitAt(i) & 0xFFFFFFFF;
+      k = (k * 0xcc9e2d51) & 0xFFFFFFFF;
+      k = (((k << 15) & 0xFFFFFFFF) | (k >> 17)) & 0xFFFFFFFF;
+      k = (k * 0x1b873593) & 0xFFFFFFFF;
+
+      h = (h ^ k) & 0xFFFFFFFF;
+      h = (((h << 13) & 0xFFFFFFFF) | (h >> 19)) & 0xFFFFFFFF;
+      h = ((h * 5) + 0xe6546b64) & 0xFFFFFFFF;
+    }
+    h = (h ^ key.length) & 0xFFFFFFFF;
+    h = (h ^ (h >> 16)) & 0xFFFFFFFF;
+    h = (h * 0x85ebca6b) & 0xFFFFFFFF;
+    h = (h ^ (h >> 13)) & 0xFFFFFFFF;
+    h = (h * 0xc2b2ae35) & 0xFFFFFFFF;
+    h = (h ^ (h >> 16)) & 0xFFFFFFFF;
+    return h & 0x7FFFFFFF;
+  }
+
+  /// Produces the 23-level array for a given ID using high-entropy MurmurHash3.
+  /// Guard bars at 0 and 22 are set to 3. Inner 21 bars range [0..7].
   static List<int> getLevels(String id) {
+    final levels = List<int>.filled(barCount, 0);
+    for (int i = 0; i < barCount; i++) {
+      if (i == 0 || i == barCount - 1) {
+        levels[i] = 3; // guard bars
+      } else {
+        final h = _murmur3(id, i * 7919 + 104729);
+        levels[i] = h % 8;
+      }
+    }
+    return levels;
+  }
+
+  /// Legacy 23-level generator matching earlier app versions.
+  /// Retained for backward-compatibility with previously saved/printed codes.
+  static List<int> getLegacyLevels(String id) {
     final int seed = javaHashCode(id);
     final levels = List<int>.filled(barCount, 0);
     for (int i = 0; i < barCount; i++) {
@@ -21,8 +67,7 @@ class AruviCodeUtils {
     return levels;
   }
 
-  /// Exact replica of Java's String.hashCode() to ensure compatibility 
-  /// with Aruvi Codes generated on the Android platform.
+  /// Exact replica of Java's String.hashCode()
   static int javaHashCode(String s) {
     int hash = 0;
     for (int i = 0; i < s.length; i++) {
@@ -34,9 +79,19 @@ class AruviCodeUtils {
     return hash;
   }
 
-  /// Returns the error score between a scanned pattern and a candidate ID.
+  /// Returns the error score between a scanned pattern and a candidate ID (using new formula).
   static int matchError(String id, List<int> scanned) {
     final expected = getLevels(id);
+    int total = 0;
+    for (int i = 0; i < barCount; i++) {
+      total += (expected[i] - scanned[i]).abs();
+    }
+    return total;
+  }
+
+  /// Returns the error score between a scanned pattern and a candidate ID (using legacy formula).
+  static int matchLegacyError(String id, List<int> scanned) {
+    final expected = getLegacyLevels(id);
     int total = 0;
     for (int i = 0; i < barCount; i++) {
       total += (expected[i] - scanned[i]).abs();
@@ -182,6 +237,11 @@ class AruviCodeGeneratorSheet extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    AruviCodeUtils.lastGeneratedId = categoryId;
+    SharedPreferences.getInstance().then((prefs) {
+      prefs.setString('last_aruvi_code_id', categoryId);
+    });
+
     return Container(
       color: const Color(0xFF151515),
       child: SafeArea(
