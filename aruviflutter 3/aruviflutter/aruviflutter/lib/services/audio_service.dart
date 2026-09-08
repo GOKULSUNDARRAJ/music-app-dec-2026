@@ -229,6 +229,7 @@ class AudioService extends ChangeNotifier {
       id: song.songId?.toString() ?? song.audioName ?? 'unknown',
       album: song.categoryName ?? 'Unknown Album',
       title: song.audioName ?? 'Unknown Title',
+      artist: song.displaySubtitle,
       artUri: song.imageUrl != null ? Uri.parse(song.imageUrl!) : null,
       duration: songDuration,
     );

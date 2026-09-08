@@ -169,9 +169,18 @@ exports.getPlaylist = async (req, res, next) => {
       audioName: song.audioName,
       audioUrl: song.audioUrl,
       imageUrl: song.imageUrl,
+      category: song.category?.categoryName || 'Single Track',
       categoryName: song.category?.categoryName || 'Single Track',
       categoryId: song.category ? formatEntityId('cat', song.category.id) : 'cat_000',
-      isLiked: true // since they liked it, though strictly it might be liked by the OTHER user.
+      isLiked: true, // since they liked it, though strictly it might be liked by the OTHER user.
+      lyrics: song.lyrics || null,
+      actorName: song.actorName || null,
+      heroineName: song.heroineName || null,
+      singerName: song.singerName || null,
+      movieName: song.movieName || null,
+      musicDirector: song.musicDirector || null,
+      releaseYear: song.releaseYear || null,
+      genre: song.genre || null
     }));
 
     return res.status(200).json({

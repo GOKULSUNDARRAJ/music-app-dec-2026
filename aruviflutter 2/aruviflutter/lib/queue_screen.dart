@@ -43,61 +43,61 @@ class QueueScreen extends StatelessWidget {
           const Divider(color: Colors.white24, height: 1),
           Expanded(
             child: AnimatedBuilder(
-        animation: AudioService(),
-        builder: (context, child) {
-          final audioService = AudioService();
-          final currentSong = audioService.currentSong;
-          final queue = audioService.queue;
-          final upcoming = audioService.upcomingPlaylist;
-          final playlistName = audioService.currentPlaylistName ?? 'Playlist';
+              animation: AudioService(),
+              builder: (context, child) {
+                final audioService = AudioService();
+                final currentSong = audioService.currentSong;
+                final queue = audioService.queue;
+                final upcoming = audioService.upcomingPlaylist;
+                final playlistName = audioService.currentPlaylistName ?? 'Playlist';
 
-          return SingleChildScrollView(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                if (currentSong != null) ...[
-                  const Text(
-                    'Now Playing',
-                    style: TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.bold),
-                  ),
-                  const SizedBox(height: 16),
-                  _buildSongTile(context, currentSong, isPlaying: true),
-                  const SizedBox(height: 32),
-                ],
+                return SingleChildScrollView(
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (currentSong != null) ...[
+                        const Text(
+                          'Now Playing',
+                          style: TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.bold),
+                        ),
+                        const SizedBox(height: 16),
+                        _buildSongTile(context, currentSong, isPlaying: true),
+                        const SizedBox(height: 32),
+                      ],
 
-                if (queue.isNotEmpty) ...[
-                  const Text(
-                    'Next in queue',
-                    style: TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.bold),
-                  ),
-                  const SizedBox(height: 16),
-                  ...queue.map((song) => _buildSongTile(context, song)).toList(),
-                  const SizedBox(height: 32),
-                ],
+                      if (queue.isNotEmpty) ...[
+                        const Text(
+                          'Next in queue',
+                          style: TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.bold),
+                        ),
+                        const SizedBox(height: 16),
+                        ...queue.asMap().entries.map((entry) => _buildSongTile(context, entry.value, index: entry.key, isQueueItem: true)).toList(),
+                        const SizedBox(height: 32),
+                      ],
 
-                if (upcoming.isNotEmpty) ...[
-                  Text(
-                    'Next from: $playlistName',
-                    style: TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.bold),
+                      if (upcoming.isNotEmpty) ...[
+                        Text(
+                          'Next from: $playlistName',
+                          style: TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.bold),
+                        ),
+                        const SizedBox(height: 16),
+                        ...upcoming.asMap().entries.map((entry) => _buildSongTile(context, entry.value, index: entry.key)).toList(),
+                        const SizedBox(height: 32),
+                      ],
+                    ],
                   ),
-                  const SizedBox(height: 16),
-                  ...upcoming.map((song) => _buildSongTile(context, song)).toList(),
-                  const SizedBox(height: 32),
-                ],
-              ],
+                );
+              },
             ),
-          );
-        },
-      ),
-    ),
+          ),
         ],
       ),
     );
   }
 
-  Widget _buildSongTile(BuildContext context, AudioModel song, {bool isPlaying = false}) {
-    return Padding(
+  Widget _buildSongTile(BuildContext context, AudioModel song, {int index = 0, bool isPlaying = false, bool isQueueItem = false}) {
+    Widget tile = Padding(
       padding: const EdgeInsets.only(bottom: 16),
       child: Row(
         children: [
@@ -121,7 +121,7 @@ class QueueScreen extends StatelessWidget {
                 Text(
                   song.audioName ?? 'Unknown Title',
                   style: TextStyle(
-                    color: isPlaying ? const Color(0xFF1DB954) : Colors.white, // Spotify green for playing
+                    color: isPlaying ? const Color(0xFF1DB954) : Colors.white,
                     fontSize: 16,
                     fontWeight: isPlaying ? FontWeight.bold : FontWeight.normal,
                   ),
@@ -130,7 +130,7 @@ class QueueScreen extends StatelessWidget {
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  song.categoryName ?? 'Unknown Artist',
+                  song.displaySubtitle,
                   style: const TextStyle(color: Colors.white54, fontSize: 14),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
@@ -152,14 +152,64 @@ class QueueScreen extends StatelessWidget {
         ],
       ),
     );
+
+    if (isPlaying) return tile;
+
+    return Dismissible(
+      key: Key('swipe_queue_screen_${isQueueItem ? 'q' : 'u'}_${index}_${song.songId ?? song.hashCode}'),
+      direction: isQueueItem ? DismissDirection.horizontal : DismissDirection.startToEnd,
+      dismissThresholds: const {
+        DismissDirection.startToEnd: 0.25,
+        DismissDirection.endToStart: 0.25,
+      },
+      background: Container(
+        color: const Color(0xFF1DB954),
+        alignment: Alignment.centerLeft,
+        padding: const EdgeInsets.only(left: 20.0),
+        child: const Icon(Icons.playlist_add, color: Colors.white, size: 30),
+      ),
+      secondaryBackground: isQueueItem ? Container(
+        color: Colors.red,
+        alignment: Alignment.centerRight,
+        padding: const EdgeInsets.only(right: 20.0),
+        child: const Icon(Icons.remove_circle_outline, color: Colors.white, size: 30),
+      ) : const SizedBox(),
+      confirmDismiss: (direction) async {
+        if (direction == DismissDirection.startToEnd) {
+          AudioService().addToQueue(song);
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Added to Queue', style: TextStyle(color: Colors.black)),
+              duration: Duration(seconds: 3),
+              backgroundColor: Colors.white,
+              behavior: SnackBarBehavior.floating,
+              margin: EdgeInsets.only(bottom: 75.0, left: 16.0, right: 16.0),
+            ),
+          );
+        } else if (direction == DismissDirection.endToStart && isQueueItem) {
+          AudioService().removeFromQueue(song);
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Removed from Queue', style: TextStyle(color: Colors.black)),
+              duration: Duration(seconds: 2),
+              backgroundColor: Colors.white,
+              behavior: SnackBarBehavior.floating,
+              margin: EdgeInsets.only(bottom: 75.0, left: 16.0, right: 16.0),
+            ),
+          );
+        }
+        return false;
+      },
+      child: tile,
+    );
   }
 
   Widget _buildPlaceholder() {
     return Container(
       width: 50,
       height: 50,
-      color: Colors.grey.shade800,
-      child: const Icon(Icons.music_note, color: Colors.white24),
+      color: Colors.white12,
+      child: const Icon(Icons.music_note, color: Colors.white54),
     );
   }
 }

@@ -20,6 +20,7 @@ import 'widgets/safe_network_image.dart';
 import 'playlist_search_screen.dart';
 import 'aruvi_code_generator_sheet.dart';
 import 'select_songs_screen.dart';
+import 'queue_screen.dart';
 
 class PlaylistScreen extends StatefulWidget {
   final String title;
@@ -114,7 +115,7 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
       if (token.isEmpty) return;
 
       final blendId = widget.categoryId.replaceAll('blend_', '');
-      final url = Uri.parse('https://music-app-api-1.onrender.com/api/user/blend/$blendId');
+      final url = Uri.parse('http://aruvi.thirai.net/api/user/blend/$blendId');
       
       final response = await http.get(url, headers: {
         'Authorization': 'Bearer $token',
@@ -201,7 +202,7 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
       final prefs = await SharedPreferences.getInstance();
       final token = prefs.getString('access_token') ?? '';
       final response = await http.get(
-        Uri.parse('https://music-app-api-1.onrender.com/api/home'),
+        Uri.parse('http://aruvi.thirai.net/api/home'),
         headers: {'Authorization': token.startsWith('Bearer') ? token : 'Bearer $token'},
       );
       if (response.statusCode == 200) {
@@ -370,7 +371,7 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
       if (token.isNotEmpty) {
         final authHeader = token.startsWith('Bearer ') ? token : 'Bearer $token';
         await http.post(
-          Uri.parse('https://music-app-api-1.onrender.com/api/user/recordRecentPlay'),
+          Uri.parse('http://aruvi.thirai.net/api/user/recordRecentPlay'),
           headers: {
             'Authorization': authHeader,
             'Content-Type': 'application/json'
@@ -987,7 +988,44 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
               return ReorderableDelayedDragStartListener(
                 key: ValueKey(song.songId ?? index.toString()),
                 index: index,
-                child: ListTile(
+                child: Dismissible(
+                  key: Key('swipe_queue_${song.songId ?? index}'),
+                  direction: DismissDirection.startToEnd,
+                  dismissThresholds: const {
+                    DismissDirection.startToEnd: 0.25,
+                  },
+                  background: Container(
+                    color: const Color(0xFF1DB954),
+                    alignment: Alignment.centerLeft,
+                    padding: const EdgeInsets.only(left: 20.0),
+                    child: const Icon(Icons.playlist_add, color: Colors.white, size: 30),
+                  ),
+                  confirmDismiss: (direction) async {
+                    AudioService().addToQueue(song);
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: const Text('Added to Queue', style: TextStyle(color: Colors.black)),
+                        duration: const Duration(seconds: 3),
+                        backgroundColor: Colors.white,
+                        behavior: SnackBarBehavior.floating,
+                        margin: const EdgeInsets.only(bottom: 75.0, left: 16.0, right: 16.0),
+                        action: SnackBarAction(
+                          label: 'Open',
+                          textColor: const Color(0xFF1DB954),
+                          onPressed: () {
+                            showModalBottomSheet(
+                              context: context,
+                              backgroundColor: Colors.transparent,
+                              isScrollControlled: true,
+                              builder: (context) => const QueueScreen(),
+                            );
+                          },
+                        ),
+                      ),
+                    );
+                    return false;
+                  },
+                  child: ListTile(
                   contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
                   leading: Container(
                         width: 50,
@@ -1054,7 +1092,7 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
                   subtitle: Padding(
                         padding: const EdgeInsets.only(top: 4.0),
                         child: Text(
-                          song.categoryName ?? 'Unknown Artist',
+                          song.displaySubtitle,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
@@ -1087,6 +1125,7 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
                       onTap: () {
                     AudioService().playSongs(_songs, initialIndex: index, playlistName: widget.title);
                   },
+                ),
                 ),
               );
             },

@@ -173,9 +173,18 @@ exports.getPlaylistList = async (req, res, next) => {
                 audioName: s.audioName,
                 audioUrl: s.audioUrl ? (s.audioUrl.startsWith('http') ? s.audioUrl : `${baseUrl}${s.audioUrl}`) : '',
                 category: item.category.categoryName,
+                categoryName: item.category.categoryName,
                 imageUrl: s.imageUrl ? (s.imageUrl.startsWith('http') ? s.imageUrl : `${baseUrl}${s.imageUrl}`) : '',
                 categoryId: catId,
-                isLiked: likedSongIds.has(sId)
+                isLiked: likedSongIds.has(sId),
+                lyrics: s.lyrics || null,
+                actorName: s.actorName || null,
+                heroineName: s.heroineName || null,
+                singerName: s.singerName || null,
+                movieName: s.movieName || null,
+                musicDirector: s.musicDirector || null,
+                releaseYear: s.releaseYear || null,
+                genre: s.genre || null
               };
             })
           });
@@ -193,9 +202,18 @@ exports.getPlaylistList = async (req, res, next) => {
               audioName: item.song.audioName,
               audioUrl: item.song.audioUrl ? (item.song.audioUrl.startsWith('http') ? item.song.audioUrl : `${baseUrl}${item.song.audioUrl}`) : '',
               category: "Playlist Song",
+              categoryName: "Playlist Song",
               imageUrl: item.song.imageUrl ? (item.song.imageUrl.startsWith('http') ? item.song.imageUrl : `${baseUrl}${item.song.imageUrl}`) : '',
               categoryId: catId,
-              isLiked: likedSongIds.has(sId)
+              isLiked: likedSongIds.has(sId),
+              lyrics: item.song.lyrics || null,
+              actorName: item.song.actorName || null,
+              heroineName: item.song.heroineName || null,
+              singerName: item.song.singerName || null,
+              movieName: item.song.movieName || null,
+              musicDirector: item.song.musicDirector || null,
+              releaseYear: item.song.releaseYear || null,
+              genre: item.song.genre || null
             }]
           });
         }
@@ -292,9 +310,18 @@ exports.getPlaylistCategories = async (req, res, next) => {
                 audioName: s.audioName,
                 audioUrl: s.audioUrl ? (s.audioUrl.startsWith('http') ? s.audioUrl : `${baseUrl}${s.audioUrl}`) : '',
                 category: item.category.categoryName,
+                categoryName: item.category.categoryName,
                 imageUrl: s.imageUrl ? (s.imageUrl.startsWith('http') ? s.imageUrl : `${baseUrl}${s.imageUrl}`) : '',
                 categoryId: catId,
-                isLiked: likedSongIds.has(sId)
+                isLiked: likedSongIds.has(sId),
+                lyrics: s.lyrics || null,
+                actorName: s.actorName || null,
+                heroineName: s.heroineName || null,
+                singerName: s.singerName || null,
+                movieName: s.movieName || null,
+                musicDirector: s.musicDirector || null,
+                releaseYear: s.releaseYear || null,
+                genre: s.genre || null
               };
             })
           });
@@ -312,9 +339,18 @@ exports.getPlaylistCategories = async (req, res, next) => {
               audioName: item.song.audioName,
               audioUrl: item.song.audioUrl ? (item.song.audioUrl.startsWith('http') ? item.song.audioUrl : `${baseUrl}${item.song.audioUrl}`) : '',
               category: "Playlist Song",
+              categoryName: "Playlist Song",
               imageUrl: item.song.imageUrl ? (item.song.imageUrl.startsWith('http') ? item.song.imageUrl : `${baseUrl}${item.song.imageUrl}`) : '',
               categoryId: catId,
-              isLiked: likedSongIds.has(sId)
+              isLiked: likedSongIds.has(sId),
+              lyrics: item.song.lyrics || null,
+              actorName: item.song.actorName || null,
+              heroineName: item.song.heroineName || null,
+              singerName: item.song.singerName || null,
+              movieName: item.song.movieName || null,
+              musicDirector: item.song.musicDirector || null,
+              releaseYear: item.song.releaseYear || null,
+              genre: item.song.genre || null
             }]
           });
         }
@@ -429,9 +465,18 @@ exports.getPlaylistItems = async (req, res, next) => {
               audioName: s.audioName,
               audioUrl: s.audioUrl ? (s.audioUrl.startsWith('http') ? s.audioUrl : `${baseUrl}${s.audioUrl}`) : '',
               category: item.category.categoryName,
+              categoryName: item.category.categoryName,
               imageUrl: s.imageUrl ? (s.imageUrl.startsWith('http') ? s.imageUrl : `${baseUrl}${s.imageUrl}`) : '',
               categoryId: catId,
-              isLiked: likedSongIds.has(sId)
+              isLiked: likedSongIds.has(sId),
+              lyrics: s.lyrics || null,
+              actorName: s.actorName || null,
+              heroineName: s.heroineName || null,
+              singerName: s.singerName || null,
+              movieName: s.movieName || null,
+              musicDirector: s.musicDirector || null,
+              releaseYear: s.releaseYear || null,
+              genre: s.genre || null
             };
           })
         });
@@ -452,9 +497,18 @@ exports.getPlaylistItems = async (req, res, next) => {
             audioName: item.song.audioName,
             audioUrl: item.song.audioUrl ? (item.song.audioUrl.startsWith('http') ? item.song.audioUrl : `${baseUrl}${item.song.audioUrl}`) : '',
             category: "Playlist Song",
+            categoryName: "Playlist Song",
             imageUrl: item.song.imageUrl ? (item.song.imageUrl.startsWith('http') ? item.song.imageUrl : `${baseUrl}${item.song.imageUrl}`) : '',
             categoryId: catId,
-            isLiked: likedSongIds.has(sId)
+            isLiked: likedSongIds.has(sId),
+            lyrics: item.song.lyrics || null,
+            actorName: item.song.actorName || null,
+            heroineName: item.song.heroineName || null,
+            singerName: item.song.singerName || null,
+            movieName: item.song.movieName || null,
+            musicDirector: item.song.musicDirector || null,
+            releaseYear: item.song.releaseYear || null,
+            genre: item.song.genre || null
           }]
         });
       }

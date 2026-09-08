@@ -193,7 +193,11 @@ class _BottomSheetPlayerState extends State<BottomSheetPlayer> {
                         ),
                         const SizedBox(height: 8),
                         Text(
-                          audioService.isAdPlaying ? 'Advertisement' : (AudioService().currentPlaylistName ?? widget.currentSong.categoryName ?? 'Unknown Artist'),
+                          audioService.isAdPlaying
+                              ? 'Advertisement'
+                              : (widget.currentSong.displaySubtitle != 'Unknown Artist'
+                                  ? widget.currentSong.displaySubtitle
+                                  : (AudioService().currentPlaylistName ?? 'Unknown Artist')),
                           style: const TextStyle(color: Colors.white70, fontSize: 18),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,

@@ -130,7 +130,7 @@ class QueueScreen extends StatelessWidget {
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  song.categoryName ?? 'Unknown Artist',
+                  song.displaySubtitle,
                   style: const TextStyle(color: Colors.white54, fontSize: 14),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,

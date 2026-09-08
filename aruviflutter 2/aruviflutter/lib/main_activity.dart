@@ -34,6 +34,7 @@ class _MainActivityState extends State<MainActivity> {
   
   // Navigation State
   int _currentIndex = 0;
+  final List<int> _tabHistory = [0]; // Tracks visited tabs for back navigation
   List<dynamic> _bottomNavItems = [
     {"bottommenuName": "Home"},
     {"bottommenuName": "Search"},
@@ -95,7 +96,7 @@ class _MainActivityState extends State<MainActivity> {
       if (token.isNotEmpty) {
         final authHeader = token.startsWith('Bearer ') ? token : 'Bearer $token';
         final response = await http.post(
-          Uri.parse('https://music-app-api-1.onrender.com/api/secure/appMenuList'),
+          Uri.parse('http://aruvi.thirai.net/api/secure/appMenuList'),
           headers: {'Authorization': authHeader},
         ).timeout(const Duration(seconds: 5));
 
@@ -345,7 +346,16 @@ class _MainActivityState extends State<MainActivity> {
         if (currentNavigator != null && currentNavigator.canPop()) {
           currentNavigator.pop();
         } else {
-          SystemNavigator.pop();
+          // If we can't pop within the tab, go back to previous tab
+          if (_tabHistory.length > 1) {
+            setState(() {
+              _tabHistory.removeLast();
+              _currentIndex = _tabHistory.last;
+            });
+          } else {
+            // No more tabs in history, exit the app
+            SystemNavigator.pop();
+          }
         }
       },
       child: AnimatedBuilder(
@@ -357,6 +367,11 @@ class _MainActivityState extends State<MainActivity> {
                 key: _scaffoldKey,
         backgroundColor: const Color(0xFF181A20), // darkGray
         drawer: const CustomDrawer(),
+        onDrawerChanged: (isOpened) {
+          if (isOpened) {
+            FocusManager.instance.primaryFocus?.unfocus();
+          }
+        },
       body: Stack(
         children: [
           // 1. Fragment Container (takes full height)
@@ -384,28 +399,6 @@ class _MainActivityState extends State<MainActivity> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                // Offline Banner
-                AnimatedSize(
-                  duration: const Duration(milliseconds: 300),
-                  curve: Curves.easeInOut,
-                  child: _isOffline 
-                    ? Container(
-                        margin: const EdgeInsets.only(left: 10, right: 10, bottom: 8, top: 4),
-                        padding: const EdgeInsets.symmetric(vertical: 8),
-                        width: double.infinity,
-                        child: const Text(
-                          'Aruvi is set to Offline',
-                          textAlign: TextAlign.center,
-                          style: TextStyle(
-                            color: Color(0xFFEB1C24),
-                            fontSize: 13,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                      )
-                    : const SizedBox.shrink(),
-                ),
-                
                 // Mini Player
                 AnimatedBuilder(
                   animation: AudioService(),
@@ -419,12 +412,15 @@ class _MainActivityState extends State<MainActivity> {
                     }
 
                     return MiniPlayer(
+                      isOffline: _isOffline,
                       songTitle: audioService.isAdPlaying 
                           ? (audioService.currentAd?.adTitle ?? 'Advertisement') 
                           : (audioService.currentSong?.audioName ?? 'Unknown'),
                       artistName: audioService.isAdPlaying 
                           ? 'Advertisement' 
-                          : (audioService.currentPlaylistName ?? audioService.currentSong?.categoryName ?? 'Unknown'),
+                          : ((audioService.currentSong?.displaySubtitle != null && audioService.currentSong!.displaySubtitle != 'Unknown Artist')
+                              ? audioService.currentSong!.displaySubtitle
+                              : (audioService.currentPlaylistName ?? audioService.currentSong?.categoryName ?? 'Unknown')),
                       imageUrl: audioService.isAdPlaying 
                           ? audioService.currentAd?.imageUrl 
                           : audioService.currentSong?.imageUrl,
@@ -499,6 +495,8 @@ class _MainActivityState extends State<MainActivity> {
             _navigatorKeys[index].currentState?.popUntil((route) => route.isFirst);
           } else {
             setState(() {
+              _tabHistory.remove(index);
+              _tabHistory.add(index);
               _currentIndex = index;
             });
           }

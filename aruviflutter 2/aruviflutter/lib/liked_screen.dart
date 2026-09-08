@@ -77,7 +77,7 @@ class _LikedScreenState extends State<LikedScreen> {
         final category = playlists[i];
         if (category.categoryId != null && category.categoryId!.startsWith('blend_')) {
           final blendId = category.categoryId!.replaceAll('blend_', '');
-          final url = Uri.parse('https://music-app-api-1.onrender.com/api/user/blend/$blendId');
+          final url = Uri.parse('http://aruvi.thirai.net/api/user/blend/$blendId');
           
           final response = await http.get(url, headers: {'Authorization': 'Bearer $token'});
           if (response.statusCode == 200) {
@@ -237,7 +237,7 @@ class _LikedScreenState extends State<LikedScreen> {
         },
       ),
       subtitle: Text(
-        song.categoryName ?? '',
+        song.displaySubtitle,
         style: const TextStyle(color: Colors.white54, fontSize: 13),
         maxLines: 1,
         overflow: TextOverflow.ellipsis,

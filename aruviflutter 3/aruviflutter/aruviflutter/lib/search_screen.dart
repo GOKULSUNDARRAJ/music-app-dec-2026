@@ -129,7 +129,7 @@ class _SearchScreenState extends State<SearchScreen> {
       final List<Map<String, dynamic>> songList = songs.map((s) => {
         'songId': (s.songId ?? '').toString(),
         'title': s.audioName ?? 'Unknown Title',
-        'subtitle': s.categoryName ?? '',
+        'subtitle': s.displaySubtitle,
       }).toList();
 
       final List<Map<String, dynamic>> playlistList = playlists.map((p) => {
@@ -316,7 +316,7 @@ class _SearchScreenState extends State<SearchScreen> {
         overflow: TextOverflow.ellipsis,
       ),
       subtitle: Text(
-        "Song • ${song.categoryName ?? 'Unknown Artist'}",
+        "Song • ${song.displaySubtitle}",
         style: TextStyle(
           color: Colors.white.withValues(alpha: 0.5),
           fontSize: 14,

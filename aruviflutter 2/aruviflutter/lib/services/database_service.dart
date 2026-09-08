@@ -25,7 +25,7 @@ class DatabaseService {
 
     return await openDatabase(
       path,
-      version: 6,
+      version: 7,
       onCreate: _createDB,
       onUpgrade: _upgradeDB,
     );
@@ -80,6 +80,14 @@ class DatabaseService {
       // or just set all existing non-single to playlist to be safe.
       await db.execute('UPDATE downloads SET isPlaylist = 1 WHERE isSingle = 0');
     }
+    if (oldVersion < 7) {
+      await db.execute('''
+        CREATE TABLE api_cache (
+          endpoint TEXT PRIMARY KEY,
+          response_json TEXT
+        )
+      ''');
+    }
   }
 
   Future<void> _createDB(Database db, int version) async {
@@ -133,6 +141,12 @@ class DatabaseService {
         likedAt INTEGER
       )
     ''');
+    await db.execute('''
+      CREATE TABLE api_cache (
+        endpoint TEXT PRIMARY KEY,
+        response_json TEXT
+      )
+    ''');
   }
 
   Future<void> insertDownload(AudioModel song, String localPath, {bool isSingle = false, bool isPlaylist = false}) async {
@@ -150,7 +164,9 @@ class DatabaseService {
         'songId': song.songId,
         'audioName': song.audioName,
         'audioUrl': song.audioUrl,
-        'categoryName': song.categoryName,
+        'categoryName': (song.categoryName != null && song.categoryName!.trim().isNotEmpty && song.categoryName != 'Unknown Artist')
+            ? song.categoryName
+            : song.displaySubtitle,
         'categoryId': song.categoryId,
         'imageUrl': song.imageUrl,
         'downloadPath': localPath,
@@ -486,7 +502,7 @@ class DatabaseService {
       final authHeader = token.startsWith('Bearer ') ? token : 'Bearer $token';
 
       final response = await http.get(
-        Uri.parse('https://music-app-api-1.onrender.com/api/user/getRecentPlays'),
+        Uri.parse('http://aruvi.thirai.net/api/user/getRecentPlays'),
         headers: {'Authorization': authHeader},
       );
 
@@ -547,7 +563,7 @@ class DatabaseService {
       final token = prefs.getString('access_token');
       if (token == null) return;
 
-      final url = Uri.parse('https://music-app-api-1.onrender.com/api/likes/song/toggle');
+      final url = Uri.parse('http://aruvi.thirai.net/api/likes/song/toggle');
       await http.post(
         url,
         headers: {
@@ -590,7 +606,7 @@ class DatabaseService {
       final prefs = await SharedPreferences.getInstance();
       final token = prefs.getString('access_token');
 
-      final url = Uri.parse('https://music-app-api-1.onrender.com/api/search?q=$query&page=$page&limit=$limit');
+      final url = Uri.parse('http://aruvi.thirai.net/api/search?q=$query&page=$page&limit=$limit');
       
       final headers = {
         'Content-Type': 'application/json',
@@ -630,7 +646,7 @@ class DatabaseService {
       final prefs = await SharedPreferences.getInstance();
       final token = prefs.getString('access_token');
 
-      final url = Uri.parse('https://music-app-api-1.onrender.com/api/search/category/$categoryId/songs');
+      final url = Uri.parse('http://aruvi.thirai.net/api/search/category/$categoryId/songs');
       
       final headers = {
         'Content-Type': 'application/json',
@@ -654,5 +670,33 @@ class DatabaseService {
       print('Error fetching category songs: $e');
       return [];
     }
+  }
+
+  // --- API Cache Methods ---
+
+  Future<void> saveApiCache(String endpoint, String jsonResponse) async {
+    final db = await database;
+    await db.insert(
+      'api_cache',
+      {
+        'endpoint': endpoint,
+        'response_json': jsonResponse,
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<String?> getApiCache(String endpoint) async {
+    final db = await database;
+    final List<Map<String, dynamic>> maps = await db.query(
+      'api_cache',
+      where: 'endpoint = ?',
+      whereArgs: [endpoint],
+    );
+
+    if (maps.isNotEmpty) {
+      return maps.first['response_json'] as String?;
+    }
+    return null;
   }
 }

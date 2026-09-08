@@ -126,7 +126,7 @@ class _PlaylistSearchScreenState extends State<PlaylistSearchScreen> {
                     overflow: TextOverflow.ellipsis,
                   ),
                   subtitle: Text(
-                    song.categoryName ?? 'Unknown Artist',
+                    song.displaySubtitle,
                     style: TextStyle(
                       color: Colors.white.withOpacity(0.5),
                       fontSize: 14,

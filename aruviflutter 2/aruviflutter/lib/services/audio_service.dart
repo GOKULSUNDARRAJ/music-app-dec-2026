@@ -8,6 +8,8 @@ import 'package:audio_service/audio_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:path_provider/path_provider.dart';
 import 'dart:io';
+import 'dart:convert';
+import 'package:google_mobile_ads/google_mobile_ads.dart';
 import '../models/audio_model.dart';
 import '../models/ad_model.dart';
 import 'database_service.dart';
@@ -57,11 +59,17 @@ class AudioService extends ChangeNotifier {
   AdModel? get currentAd => _currentAd;
   VideoPlayerController? get adVideoController => _adPlayer;
 
+  InterstitialAd? _googleInterstitialAd;
+  bool _isGoogleAdLoading = false;
+
   AudioModel? get currentSong => _currentIndex >= 0 && _currentIndex < _playlist.length ? _playlist[_currentIndex] : null;
   String? get currentPlaylistName => _currentPlaylistName;
   bool get isPlaying => isAdPlaying ? (_adPlayer?.value.isPlaying ?? false) : _player.playing;
   Duration get position => isAdPlaying ? (_adPlayer?.value.position ?? Duration.zero) : _player.position;
   Duration get duration => isAdPlaying ? (_adPlayer?.value.duration ?? Duration.zero) : (_player.duration ?? Duration.zero);
+  
+  String? adErrorMessage; // Add error message to display in UI
+
   Duration get bufferedPosition => isAdPlaying ? (_adPlayer != null && _adPlayer!.value.buffered.isNotEmpty ? _adPlayer!.value.buffered.last.end : Duration.zero) : _player.bufferedPosition;
 
   // Sleep Timer State
@@ -78,6 +86,17 @@ class AudioService extends ChangeNotifier {
   Duration get clipStartPosition => _clipStartPosition;
   Duration get clipDuration => _clipDuration;
 
+  // Repeat Mode
+  LoopMode _loopMode = LoopMode.off;
+  LoopMode get loopMode => _loopMode;
+  bool get isRepeatOne => _loopMode == LoopMode.one;
+
+  Future<void> toggleRepeatOne() async {
+    _loopMode = _loopMode == LoopMode.off ? LoopMode.one : LoopMode.off;
+    await _player.setLoopMode(_loopMode);
+    notifyListeners();
+  }
+
   Future<void> setClipDuration(Duration duration) async {
     _clipDuration = duration;
     notifyListeners();
@@ -92,6 +111,12 @@ class AudioService extends ChangeNotifier {
         _clipDuration = Duration(seconds: savedClipDuration);
         notifyListeners();
       }
+    });
+
+    _player.playbackEventStream.listen((event) {}, onError: (Object e, StackTrace stackTrace) {
+      debugPrint('Audio stream error occurred: $e');
+      _player.pause();
+      notifyListeners();
     });
 
     _player.playerStateStream.listen((state) {
@@ -183,11 +208,30 @@ class AudioService extends ChangeNotifier {
   }
 
   AudioSource _createAudioSource(AudioModel song, {String? localPath}) {
+    Duration? songDuration;
+    if (song.durationInMillis != null && song.durationInMillis! > 0) {
+      songDuration = Duration(milliseconds: song.durationInMillis!);
+    } else if (song.duration != null && song.duration!.isNotEmpty) {
+      final parts = song.duration!.split(':');
+      if (parts.length == 2) {
+        final minutes = int.tryParse(parts[0]) ?? 0;
+        final seconds = int.tryParse(parts[1]) ?? 0;
+        songDuration = Duration(minutes: minutes, seconds: seconds);
+      } else if (parts.length == 3) {
+        final hours = int.tryParse(parts[0]) ?? 0;
+        final minutes = int.tryParse(parts[1]) ?? 0;
+        final seconds = int.tryParse(parts[2]) ?? 0;
+        songDuration = Duration(hours: hours, minutes: minutes, seconds: seconds);
+      }
+    }
+
     final mediaItem = MediaItem(
       id: song.songId?.toString() ?? song.audioName ?? 'unknown',
       album: song.categoryName ?? 'Unknown Album',
       title: song.audioName ?? 'Unknown Title',
+      artist: song.displaySubtitle,
       artUri: song.imageUrl != null ? Uri.parse(song.imageUrl!) : null,
+      duration: songDuration,
     );
 
     if (localPath != null) {
@@ -243,6 +287,7 @@ class AudioService extends ChangeNotifier {
           _queuedCount = 0;
           // Set source but don't play, preserving the last known position
           await _player.setAudioSource(_audioSource!, initialIndex: _currentIndex, initialPosition: Duration(seconds: savedPositionSeconds));
+          await _player.pause(); // Explicitly force pause to prevent auto-play on app launch
           notifyListeners();
 
           // Fetch fresh lyrics for the current song in the background
@@ -335,6 +380,7 @@ class AudioService extends ChangeNotifier {
       }
     } catch (e) {
       debugPrint("Error loading audio source: $e");
+      await _player.pause();
     }
     notifyListeners();
   }
@@ -372,11 +418,39 @@ class AudioService extends ChangeNotifier {
     _saveState();
   }
 
+  Future<void> removeFromQueue(AudioModel song) async {
+    final startIndex = _currentIndex + 1;
+    final endIndex = startIndex + _queuedCount;
+    
+    for (int i = startIndex; i < endIndex; i++) {
+      if (_playlist[i].songId == song.songId) {
+        _playlist.removeAt(i);
+        if (_audioSource != null) {
+          await _audioSource!.removeAt(i);
+        }
+        _queuedCount--;
+        notifyListeners();
+        _saveState();
+        return;
+      }
+    }
+  }
+
   Future<void> play() async {
     if (isAdPlaying) {
-      await _adPlayer?.play();
+      try {
+        await _adPlayer?.play();
+      } catch (e) {
+        debugPrint("Error playing ad: $e");
+        await _adPlayer?.pause();
+      }
     } else {
-      await _player.play();
+      try {
+        await _player.play();
+      } catch (e) {
+        debugPrint("Error playing audio: $e");
+        await _player.pause();
+      }
     }
   }
 
@@ -388,6 +462,14 @@ class AudioService extends ChangeNotifier {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setInt('last_position', _player.position.inSeconds);
     }
+  }
+
+  Future<void> stop() async {
+    if (isAdPlaying) {
+      await _adPlayer?.pause();
+      isAdPlaying = false;
+    }
+    await _player.stop();
   }
   
   Future<void> togglePlayPause() async {
@@ -481,12 +563,35 @@ class AudioService extends ChangeNotifier {
   Future<void> _prefetchAd() async {
     if (_isAdPrefetching || _adPrefetchedAndReady) return;
     _isAdPrefetching = true;
+    
+    // 1. Try to prefetch Google Interstitial Ad first
+    if (_googleInterstitialAd == null && !_isGoogleAdLoading) {
+      _isGoogleAdLoading = true;
+      InterstitialAd.load(
+        // Using Google's Official Test Ad ID to guarantee it loads!
+        adUnitId: 'ca-app-pub-3940256099942544/1033173712', 
+        request: const AdRequest(),
+        adLoadCallback: InterstitialAdLoadCallback(
+          onAdLoaded: (ad) {
+            _googleInterstitialAd = ad;
+            _isGoogleAdLoading = false;
+            debugPrint('Google Interstitial Ad pre-loaded successfully.');
+          },
+          onAdFailedToLoad: (LoadAdError error) {
+            debugPrint('Google Interstitial Ad failed to load: $error');
+            _isGoogleAdLoading = false;
+          },
+        ),
+      );
+    }
+
+    // 2. Prefetch custom backend ad as fallback
     try {
       final prefs = await SharedPreferences.getInstance();
-      final token = prefs.getString('auth_token') ?? '';
+      final token = prefs.getString('access_token') ?? '';
       
       final response = await http.get(
-        Uri.parse('https://music-app-api-1.onrender.com/api/ad/random'),
+        Uri.parse('http://aruvi.thirai.net/api/ad/random'),
         headers: { 'Authorization': 'Bearer $token' },
       );
       if (response.statusCode == 200) {
@@ -494,9 +599,30 @@ class AudioService extends ChangeNotifier {
         if (data['status'] == true && data['hasAd'] == true && data['response'] != null) {
           _prefetchedAd = AdModel.fromJson(data['response']);
           if (_prefetchedAd!.mediaUrl.isNotEmpty) {
-            _prefetchedAdController = VideoPlayerController.networkUrl(Uri.parse(_prefetchedAd!.mediaUrl));
-            await _prefetchedAdController!.initialize();
-            _adPrefetchedAndReady = true;
+            try {
+              final tempDir = await getTemporaryDirectory();
+              // Create a unique file name so old ones can be overwritten or ignored
+              final file = File('${tempDir.path}/ad_cache_${DateTime.now().millisecondsSinceEpoch}.mp4');
+              
+              final request = http.Request('GET', Uri.parse(_prefetchedAd!.mediaUrl));
+              final streamedResponse = await request.send().timeout(const Duration(seconds: 15));
+              
+              final fileStream = file.openWrite();
+              await streamedResponse.stream.pipe(fileStream);
+              await fileStream.flush();
+              await fileStream.close();
+              
+              _prefetchedAdController = VideoPlayerController.file(file);
+              await _prefetchedAdController!.initialize().timeout(const Duration(seconds: 8));
+              _adPrefetchedAndReady = true;
+              debugPrint('Ad successfully cached locally at: ${file.path}');
+            } catch (e) {
+              debugPrint('Error caching ad video locally: $e');
+              // Fallback to network stream if local download fails
+              _prefetchedAdController = VideoPlayerController.networkUrl(Uri.parse(_prefetchedAd!.mediaUrl));
+              await _prefetchedAdController!.initialize().timeout(const Duration(seconds: 8));
+              _adPrefetchedAndReady = true;
+            }
           }
         }
       }
@@ -518,8 +644,37 @@ class AudioService extends ChangeNotifier {
     try {
       await _player.pause();
       
+      // 1. Check if Google Ad is ready
+      if (_googleInterstitialAd != null) {
+        adErrorMessage = null;
+        isAdPlaying = true;
+        notifyListeners();
+        
+        _googleInterstitialAd!.fullScreenContentCallback = FullScreenContentCallback(
+          onAdDismissedFullScreenContent: (InterstitialAd ad) {
+            ad.dispose();
+            _googleInterstitialAd = null;
+            _closeAd();
+          },
+          onAdFailedToShowFullScreenContent: (InterstitialAd ad, AdError error) {
+            debugPrint('Google Ad failed to show: $error');
+            ad.dispose();
+            _googleInterstitialAd = null;
+            _closeAd();
+          },
+        );
+        
+        await _googleInterstitialAd!.show();
+        _isCheckingForAd = false;
+        
+        // Pre-load the next ad in the background
+        _googleInterstitialAd = null;
+        _prefetchAd();
+        return;
+      }
+      
+      // 2. Fast path: use prefetched custom ad
       if (_adPrefetchedAndReady && _prefetchedAdController != null && _prefetchedAdController!.value.isInitialized) {
-        // Fast path: use prefetched ad
         _currentAd = _prefetchedAd;
         _adPlayer?.dispose();
         _adPlayer = _prefetchedAdController;
@@ -534,10 +689,22 @@ class AudioService extends ChangeNotifier {
         
         try {
           _adPlayer!.addListener(() {
-            if (isAdPlaying && _adPlayer!.value.isInitialized && _adPlayer!.value.position >= _adPlayer!.value.duration && _adPlayer!.value.duration.inMilliseconds > 0) {
-              _closeAd();
+            try {
+              final player = _adPlayer;
+              if (player == null) return;
+              if (player.value.hasError) {
+                adErrorMessage = 'Video Error: ${player.value.errorDescription ?? 'Codec not supported by device'}';
+                debugPrint('Ad player error: ${player.value.errorDescription}');
+                Future.microtask(() => _closeAd());
+                return;
+              }
+              if (isAdPlaying && player.value.isInitialized && player.value.position >= player.value.duration && player.value.duration.inMilliseconds > 0) {
+                Future.microtask(() => _closeAd());
+              }
+              notifyListeners();
+            } catch (e) {
+              debugPrint('Ad listener error: $e');
             }
-            notifyListeners();
           });
           await _adPlayer!.play();
         } catch (e) {
@@ -550,10 +717,10 @@ class AudioService extends ChangeNotifier {
       
       // Fallback: fetch ad if prefetching failed or didn't trigger
       final prefs = await SharedPreferences.getInstance();
-      final token = prefs.getString('auth_token') ?? '';
+      final token = prefs.getString('access_token') ?? '';
       
       final response = await http.get(
-        Uri.parse('https://music-app-api-1.onrender.com/api/ad/random'),
+        Uri.parse('http://aruvi.thirai.net/api/ad/random'),
         headers: {
           'Authorization': 'Bearer $token',
         },
@@ -570,17 +737,30 @@ class AudioService extends ChangeNotifier {
             try {
               _adPlayer?.dispose();
               _adPlayer = VideoPlayerController.networkUrl(Uri.parse(_currentAd!.mediaUrl));
-              await _adPlayer!.initialize();
+              await _adPlayer!.initialize().timeout(const Duration(seconds: 4));
               _adPlayer!.addListener(() {
-                if (isAdPlaying && _adPlayer!.value.isInitialized && _adPlayer!.value.position >= _adPlayer!.value.duration && _adPlayer!.value.duration.inMilliseconds > 0) {
-                  _closeAd();
+                try {
+                  final player = _adPlayer;
+                  if (player == null) return;
+                  if (player.value.hasError) {
+                    adErrorMessage = 'Video Error: ${player.value.errorDescription ?? 'Codec not supported by device'}';
+                    debugPrint('Ad player error: ${player.value.errorDescription}');
+                    Future.microtask(() => _closeAd());
+                    return;
+                  }
+                  if (isAdPlaying && player.value.isInitialized && player.value.position >= player.value.duration && player.value.duration.inMilliseconds > 0) {
+                    Future.microtask(() => _closeAd());
+                  }
+                  notifyListeners();
+                } catch (e) {
+                  debugPrint('Ad listener error: $e');
                 }
-                notifyListeners();
               });
               await _adPlayer!.play();
               _isCheckingForAd = false;
               return;
             } catch (e) {
+              adErrorMessage = 'Ad playback failed: $e';
               debugPrint('Ad playback failed: $e');
               _closeAd();
               _isCheckingForAd = false;

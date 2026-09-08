@@ -268,7 +268,7 @@ class _SelectSongsScreenState extends State<SelectSongsScreen> {
                                   overflow: TextOverflow.ellipsis,
                                 ),
                                 subtitle: Text(
-                                  song.categoryName ?? '',
+                                  song.displaySubtitle,
                                   style: const TextStyle(color: Colors.white54, fontSize: 13),
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,

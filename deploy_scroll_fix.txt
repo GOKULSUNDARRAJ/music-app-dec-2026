@@ -1,0 +1,9 @@
+open ubuntu@51.68.212.74
+lcd "E:\All my properties\Music app api"
+put -nopreservetime frontend\dist /home/ubuntu/upload/
+call sudo rm -rf /var/www/aruvi.thirai.net/frontend/*
+call sudo cp -r /home/ubuntu/upload/dist/* /var/www/aruvi.thirai.net/frontend/
+call sudo mkdir -p /var/www/aruvi.thirai.net/frontend/dist
+call sudo cp -r /home/ubuntu/upload/dist/* /var/www/aruvi.thirai.net/frontend/dist/
+call sudo rm -rf /home/ubuntu/upload/dist
+exit

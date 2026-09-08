@@ -164,7 +164,9 @@ class DatabaseService {
         'songId': song.songId,
         'audioName': song.audioName,
         'audioUrl': song.audioUrl,
-        'categoryName': song.categoryName,
+        'categoryName': (song.categoryName != null && song.categoryName!.trim().isNotEmpty && song.categoryName != 'Unknown Artist')
+            ? song.categoryName
+            : song.displaySubtitle,
         'categoryId': song.categoryId,
         'imageUrl': song.imageUrl,
         'downloadPath': localPath,

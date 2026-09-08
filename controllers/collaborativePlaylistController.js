@@ -161,9 +161,18 @@ exports.getSongs = async (req, res, next) => {
         audioName: song.audioName,
         audioUrl: song.audioUrl,
         imageUrl: song.imageUrl,
+        category: song.category?.categoryName || 'Single Track',
         categoryName: song.category?.categoryName || 'Single Track',
         addedById: s.addedById,
-        addedByUserName: s.addedBy?.userName || 'Unknown User'
+        addedByUserName: s.addedBy?.userName || 'Unknown User',
+        lyrics: song.lyrics || null,
+        actorName: song.actorName || null,
+        heroineName: song.heroineName || null,
+        singerName: song.singerName || null,
+        movieName: song.movieName || null,
+        musicDirector: song.musicDirector || null,
+        releaseYear: song.releaseYear || null,
+        genre: song.genre || null
       };
     }).filter(s => s != null);
 

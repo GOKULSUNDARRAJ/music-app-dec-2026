@@ -197,7 +197,7 @@ class _DownloadedScreenState extends State<DownloadedScreen> {
         },
       ),
       subtitle: Text(
-        song.categoryName ?? '',
+        song.displaySubtitle,
         style: const TextStyle(color: Colors.white54, fontSize: 13),
         maxLines: 1,
         overflow: TextOverflow.ellipsis,

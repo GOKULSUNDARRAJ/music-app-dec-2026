@@ -119,9 +119,18 @@ exports.getFollowedArtists = async (req, res, next) => {
             audioUrl: s.audioUrl,
             imageUrl: s.imageUrl,
             category: artist.categoryName,
+            categoryName: artist.categoryName,
             categoryId: catId,
             isLiked: likedSongIds.has(sId),
-            liked: likedSongIds.has(sId)
+            liked: likedSongIds.has(sId),
+            lyrics: s.lyrics || null,
+            actorName: s.actorName || null,
+            heroineName: s.heroineName || null,
+            singerName: s.singerName || null,
+            movieName: s.movieName || null,
+            musicDirector: s.musicDirector || null,
+            releaseYear: s.releaseYear || null,
+            genre: s.genre || null
           };
         }),
         songs_count: (artist.songs || []).length

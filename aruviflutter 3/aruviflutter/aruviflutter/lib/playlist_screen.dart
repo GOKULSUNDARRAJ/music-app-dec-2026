@@ -1092,7 +1092,7 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
                   subtitle: Padding(
                         padding: const EdgeInsets.only(top: 4.0),
                         child: Text(
-                          song.categoryName ?? 'Unknown Artist',
+                          song.displaySubtitle,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(

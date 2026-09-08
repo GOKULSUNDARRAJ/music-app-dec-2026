@@ -632,7 +632,17 @@ exports.getLikedItems = async (req, res, next) => {
           audioName: s.audioName,
           audioUrl: s.audioUrl,
           imageUrl: s.imageUrl,
-          categoryId: formatEntityId('cat', s.categoryId)
+          category: l.category.categoryName,
+          categoryName: l.category.categoryName,
+          categoryId: formatEntityId('cat', s.categoryId),
+          lyrics: s.lyrics || null,
+          actorName: s.actorName || null,
+          heroineName: s.heroineName || null,
+          singerName: s.singerName || null,
+          movieName: s.movieName || null,
+          musicDirector: s.musicDirector || null,
+          releaseYear: s.releaseYear || null,
+          genre: s.genre || null
         }))
       }));
 
@@ -643,7 +653,17 @@ exports.getLikedItems = async (req, res, next) => {
         audioName: l.song.audioName,
         audioUrl: l.song.audioUrl,
         imageUrl: l.song.imageUrl,
-        categoryId: formatEntityId('cat', l.song.categoryId)
+        category: l.song.category ? l.song.category.categoryName : 'Unknown',
+        categoryName: l.song.category ? l.song.category.categoryName : 'Unknown',
+        categoryId: formatEntityId('cat', l.song.categoryId),
+        lyrics: l.song.lyrics || null,
+        actorName: l.song.actorName || null,
+        heroineName: l.song.heroineName || null,
+        singerName: l.song.singerName || null,
+        movieName: l.song.movieName || null,
+        musicDirector: l.song.musicDirector || null,
+        releaseYear: l.song.releaseYear || null,
+        genre: l.song.genre || null
       }));
 
     return res.json({
@@ -711,9 +731,19 @@ exports.getLikedPlaylist = async (req, res, next) => {
           audioName: s.audioName,
           audioUrl: s.audioUrl,
           imageUrl: s.imageUrl,
+          category: l.category.categoryName,
+          categoryName: l.category.categoryName,
           categoryId: formatEntityId('cat', s.categoryId),
           isLiked: true,
-          liked: true
+          liked: true,
+          lyrics: s.lyrics || null,
+          actorName: s.actorName || null,
+          heroineName: s.heroineName || null,
+          singerName: s.singerName || null,
+          movieName: s.movieName || null,
+          musicDirector: s.musicDirector || null,
+          releaseYear: s.releaseYear || null,
+          genre: s.genre || null
         }))
       }));
 

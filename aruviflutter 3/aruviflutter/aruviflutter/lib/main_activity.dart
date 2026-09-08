@@ -418,7 +418,9 @@ class _MainActivityState extends State<MainActivity> {
                           : (audioService.currentSong?.audioName ?? 'Unknown'),
                       artistName: audioService.isAdPlaying 
                           ? 'Advertisement' 
-                          : (audioService.currentPlaylistName ?? audioService.currentSong?.categoryName ?? 'Unknown'),
+                          : ((audioService.currentSong?.displaySubtitle != null && audioService.currentSong!.displaySubtitle != 'Unknown Artist')
+                              ? audioService.currentSong!.displaySubtitle
+                              : (audioService.currentPlaylistName ?? audioService.currentSong?.categoryName ?? 'Unknown')),
                       imageUrl: audioService.isAdPlaying 
                           ? audioService.currentAd?.imageUrl 
                           : audioService.currentSong?.imageUrl,

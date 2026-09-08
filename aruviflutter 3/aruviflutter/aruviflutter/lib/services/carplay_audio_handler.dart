@@ -393,6 +393,7 @@ class CarPlayAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandle
         id: song.songId ?? '',
         album: song.categoryName ?? 'Unknown Album',
         title: song.audioName ?? 'Unknown Title',
+        artist: song.displaySubtitle,
         artUri: song.imageUrl != null ? Uri.parse(song.imageUrl!) : null,
         duration: songDuration,
         extras: {'url': song.audioUrl},
@@ -537,6 +538,7 @@ class CarPlayAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandle
         return recentSongs.map((song) => MediaItem(
           id: 'play_recent_${song.songId}',
           title: song.audioName ?? 'Unknown Title',
+          artist: song.displaySubtitle,
           album: song.categoryName ?? 'Recent',
           artUri: song.imageUrl != null ? Uri.parse(song.imageUrl!) : null,
           playable: true,
@@ -547,6 +549,7 @@ class CarPlayAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandle
         return favoriteSongs.map((song) => MediaItem(
           id: 'play_favorite_${song.songId}',
           title: song.audioName ?? 'Unknown Title',
+          artist: song.displaySubtitle,
           album: song.categoryName ?? 'Favorites',
           artUri: song.imageUrl != null ? Uri.parse(song.imageUrl!) : null,
           playable: true, // User taps to play
@@ -566,6 +569,7 @@ class CarPlayAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandle
         return songs.map((song) => MediaItem(
           id: 'play_pl_${song.songId}',
           title: song.audioName ?? 'Unknown Title',
+          artist: song.displaySubtitle,
           album: song.categoryName,
           artUri: song.imageUrl != null ? Uri.parse(song.imageUrl!) : null,
           playable: true,

@@ -45,9 +45,9 @@ class _SelectSongsScreenState extends State<SelectSongsScreen> {
 
       // Fetch all endpoints
       final responses = await Future.wait([
-        http.get(Uri.parse('https://music-app-api-1.onrender.com/api/home'), headers: headers),
-        http.get(Uri.parse('https://music-app-api-1.onrender.com/api/artist'), headers: headers),
-        http.get(Uri.parse('https://music-app-api-1.onrender.com/api/devotional'), headers: headers),
+        http.get(Uri.parse('http://aruvi.thirai.net/api/home'), headers: headers),
+        http.get(Uri.parse('http://aruvi.thirai.net/api/artist'), headers: headers),
+        http.get(Uri.parse('http://aruvi.thirai.net/api/devotional'), headers: headers),
       ]);
 
       final Map<String, AudioModel> uniqueSongs = {};
@@ -131,7 +131,7 @@ class _SelectSongsScreenState extends State<SelectSongsScreen> {
         final prefs = await SharedPreferences.getInstance();
         final token = prefs.getString('access_token');
         if (token != null) {
-          final url = Uri.parse('https://music-app-api-1.onrender.com/api/user/collaborative-playlist/${widget.playlistId}/song');
+          final url = Uri.parse('http://aruvi.thirai.net/api/user/collaborative-playlist/${widget.playlistId}/song');
           // Add sequentially to avoid overwhelming the server or getting rate limited
           for (var song in selectedSongs) {
             try {
@@ -268,7 +268,7 @@ class _SelectSongsScreenState extends State<SelectSongsScreen> {
                                   overflow: TextOverflow.ellipsis,
                                 ),
                                 subtitle: Text(
-                                  song.categoryName ?? '',
+                                  song.displaySubtitle,
                                   style: const TextStyle(color: Colors.white54, fontSize: 13),
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,

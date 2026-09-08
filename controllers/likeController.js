@@ -132,9 +132,18 @@ exports.getLikedCategories = async (req, res, next) => {
           audioName: s.audioName,
           audioUrl: s.audioUrl,
           category: category.categoryName,
+          categoryName: category.categoryName,
           imageUrl: s.imageUrl,
           categoryId: formatEntityId('cat', s.categoryId),
-          isLiked: false
+          isLiked: false,
+          lyrics: s.lyrics || null,
+          actorName: s.actorName || null,
+          heroineName: s.heroineName || null,
+          singerName: s.singerName || null,
+          movieName: s.movieName || null,
+          musicDirector: s.musicDirector || null,
+          releaseYear: s.releaseYear || null,
+          genre: s.genre || null
         }))
       });
     }

@@ -70,10 +70,19 @@ exports.search = async (req, res, next) => {
       audioName: song.audioName,
       audioUrl: normalizeUrl(song.audioUrl),
       imageUrl: normalizeUrl(song.imageUrl),
+      category: song.category?.categoryName || 'Single Track',
       categoryName: song.category?.categoryName || 'Single Track',
       categoryId: song.category ? formatEntityId('cat', song.category.id) : 'cat_000',
       sectionTitle: song.category?.section?.sectionTitle || 'Various',
-      isLiked: userLikedSongs.has(song.id)
+      isLiked: userLikedSongs.has(song.id),
+      lyrics: song.lyrics || null,
+      actorName: song.actorName || null,
+      heroineName: song.heroineName || null,
+      singerName: song.singerName || null,
+      movieName: song.movieName || null,
+      musicDirector: song.musicDirector || null,
+      releaseYear: song.releaseYear || null,
+      genre: song.genre || null
     }));
 
     // 2. Search Playlists (Categories)
@@ -102,9 +111,18 @@ exports.search = async (req, res, next) => {
         audioName: song.audioName,
         audioUrl: normalizeUrl(song.audioUrl),
         category: playlist.categoryName,
+        categoryName: playlist.categoryName,
         imageUrl: normalizeUrl(song.imageUrl),
         categoryId: formatEntityId('cat', playlist.id),
-        isLiked: userLikedSongs.has(song.id)
+        isLiked: userLikedSongs.has(song.id),
+        lyrics: song.lyrics || null,
+        actorName: song.actorName || null,
+        heroineName: song.heroineName || null,
+        singerName: song.singerName || null,
+        movieName: song.movieName || null,
+        musicDirector: song.musicDirector || null,
+        releaseYear: song.releaseYear || null,
+        genre: song.genre || null
       }))
     }));
 
@@ -162,11 +180,19 @@ exports.getCategorySongs = async (req, res, next) => {
       songId: formatEntityId('song', song.id),
       audioName: song.audioName,
       audioUrl: normalizeUrl(song.audioUrl),
+      category: category.categoryName,
       categoryName: category.categoryName,
       imageUrl: normalizeUrl(song.imageUrl),
       categoryId: formatEntityId('cat', song.categoryId),
       isLiked: userLikedSongs.has(song.id),
-      lyrics: song.lyrics || null
+      lyrics: song.lyrics || null,
+      actorName: song.actorName || null,
+      heroineName: song.heroineName || null,
+      singerName: song.singerName || null,
+      movieName: song.movieName || null,
+      musicDirector: song.musicDirector || null,
+      releaseYear: song.releaseYear || null,
+      genre: song.genre || null
     }));
 
     return res.status(200).json({

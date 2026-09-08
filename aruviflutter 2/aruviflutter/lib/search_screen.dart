@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'dart:async';
+import 'package:flutter/services.dart';
 import 'services/database_service.dart';
 import 'services/audio_service.dart';
 import 'models/audio_model.dart';
@@ -121,6 +122,31 @@ class _SearchScreenState extends State<SearchScreen> {
     }
   }
 
+  static const _carplayChannel = MethodChannel('com.saalai.salaimusicapp/carplay');
+
+  Future<void> _notifyCarPlayOfSearchResults(String query, List<AudioModel> songs, List<ArtistCategory> playlists) async {
+    try {
+      final List<Map<String, dynamic>> songList = songs.map((s) => {
+        'songId': (s.songId ?? '').toString(),
+        'title': s.audioName ?? 'Unknown Title',
+        'subtitle': s.displaySubtitle,
+      }).toList();
+
+      final List<Map<String, dynamic>> playlistList = playlists.map((p) => {
+        'playlistId': (p.categoryId ?? '').toString(),
+        'title': p.categoryName ?? 'Playlist',
+      }).toList();
+
+      await _carplayChannel.invokeMethod('updateActiveSearch', {
+        'query': query,
+        'songs': songList,
+        'playlists': playlistList,
+      });
+    } catch (e) {
+      debugPrint('Error notifying CarPlay of search results: $e');
+    }
+  }
+
   void _onSearchChanged(String query) {
     if (_debounce?.isActive ?? false) _debounce!.cancel();
     _debounce = Timer(const Duration(milliseconds: 500), () {
@@ -136,6 +162,7 @@ class _SearchScreenState extends State<SearchScreen> {
             _playlists = [];
             _hasMore = false;
           });
+          _notifyCarPlayOfSearchResults('', [], []);
         }
       }
     });
@@ -160,6 +187,7 @@ class _SearchScreenState extends State<SearchScreen> {
         _hasMore = result['hasMore'] as bool;
         _isLoading = false;
       });
+      _notifyCarPlayOfSearchResults(query, _songs, _playlists);
     }
   }
 
@@ -178,6 +206,7 @@ class _SearchScreenState extends State<SearchScreen> {
         _hasMore = result['hasMore'] as bool;
         _isLoading = false;
       });
+      _notifyCarPlayOfSearchResults(_currentQuery, _songs, _playlists);
     }
   }
 
@@ -287,7 +316,7 @@ class _SearchScreenState extends State<SearchScreen> {
         overflow: TextOverflow.ellipsis,
       ),
       subtitle: Text(
-        "Song • ${song.categoryName ?? 'Unknown Artist'}",
+        "Song • ${song.displaySubtitle}",
         style: TextStyle(
           color: Colors.white.withValues(alpha: 0.5),
           fontSize: 14,

@@ -193,7 +193,11 @@ class _BottomSheetPlayerState extends State<BottomSheetPlayer> {
                         ),
                         const SizedBox(height: 8),
                         Text(
-                          audioService.isAdPlaying ? 'Advertisement' : (AudioService().currentPlaylistName ?? widget.currentSong.categoryName ?? 'Unknown Artist'),
+                          audioService.isAdPlaying
+                              ? 'Advertisement'
+                              : (widget.currentSong.displaySubtitle != 'Unknown Artist'
+                                  ? widget.currentSong.displaySubtitle
+                                  : (AudioService().currentPlaylistName ?? 'Unknown Artist')),
                           style: const TextStyle(color: Colors.white70, fontSize: 18),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
@@ -366,11 +370,20 @@ class _BottomSheetPlayerState extends State<BottomSheetPlayer> {
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
                   IconButton(
+                    icon: Icon(
+                      audioService.isRepeatOne ? Icons.repeat_one : Icons.repeat,
+                      color: audioService.isRepeatOne ? const Color(0xFFEB1C24) : Colors.white,
+                      size: 28,
+                    ),
+                    onPressed: () => audioService.toggleRepeatOne(),
+                  ),
+                  const SizedBox(width: 8),
+                  IconButton(
                     icon: Icon(Icons.skip_previous, color: audioService.isAdPlaying ? Colors.white30 : Colors.white, size: 36),
                     onPressed: audioService.isAdPlaying ? null : () => audioService.skipToPrevious(),
                     padding: const EdgeInsets.all(12),
                   ),
-                  const SizedBox(width: 24),
+                  const SizedBox(width: 8),
                   Container(
                     width: 74,
                     height: 74,
@@ -387,13 +400,13 @@ class _BottomSheetPlayerState extends State<BottomSheetPlayer> {
                       onPressed: () => audioService.togglePlayPause(),
                     ),
                   ),
-                  const SizedBox(width: 24),
+                  const SizedBox(width: 8),
                   IconButton(
                     icon: Icon(Icons.skip_next, color: audioService.isAdPlaying ? Colors.white30 : Colors.white, size: 36),
                     onPressed: audioService.isAdPlaying ? null : () => audioService.skipToNext(),
                     padding: const EdgeInsets.all(12),
                   ),
-                  const SizedBox(width: 24),
+                  const SizedBox(width: 8),
                   IconButton(
                     icon: const Icon(Icons.queue_music, color: Colors.white, size: 28),
                     onPressed: () {
@@ -441,11 +454,19 @@ class _BottomSheetPlayerState extends State<BottomSheetPlayer> {
             child: ClipRRect(
               borderRadius: BorderRadius.circular(16),
               child: audioService.isAdPlaying && audioService.currentAd != null
-                  ? (audioService.currentAd!.adType == 'video' && audioService.adVideoController != null && audioService.adVideoController!.value.isInitialized
-                      ? AspectRatio(
-                          aspectRatio: audioService.adVideoController!.value.aspectRatio,
-                          child: VideoPlayer(audioService.adVideoController!),
-                        )
+                  ? (audioService.currentAd!.adType == 'video' && audioService.adVideoController != null 
+                      ? (audioService.adVideoController!.value.isInitialized
+                          ? AspectRatio(
+                              aspectRatio: audioService.adVideoController!.value.aspectRatio > 0 ? audioService.adVideoController!.value.aspectRatio : 16 / 9,
+                              child: Stack(
+                                children: [
+                                  Positioned.fill(child: VideoPlayer(audioService.adVideoController!)),
+                                  if (audioService.adVideoController!.value.isBuffering)
+                                    const Center(child: CircularProgressIndicator(color: Colors.white)),
+                                ],
+                              ),
+                            )
+                          : const Center(child: CircularProgressIndicator(color: Colors.white)))
                       : (audioService.currentAd!.imageUrl.isNotEmpty
                           ? CachedNetworkImage(
                               imageUrl: audioService.currentAd!.imageUrl,
