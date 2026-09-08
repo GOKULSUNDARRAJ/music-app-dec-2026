@@ -1,10 +1,12 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:share_plus/share_plus.dart';
 import '../models/audio_model.dart';
 import '../services/audio_service.dart';
 import '../services/download_service.dart';
 import '../services/database_service.dart';
+import '../services/deep_link_service.dart';
 import '../queue_screen.dart';
 import '../aruvi_code_generator_sheet.dart';
 import 'add_to_playlist_sheet.dart';
@@ -285,6 +287,23 @@ class _SongOptionsSheetState extends State<SongOptionsSheet> {
                         title: widget.song.audioName ?? 'Unknown Song',
                         subtitle: widget.song.displaySubtitle,
                         imageUrl: widget.song.imageUrl,
+                      ),
+                    );
+                  },
+                ),
+                _buildOptionTile(
+                  Icons.share,
+                  'Share Song',
+                  () {
+                    Navigator.pop(context);
+                    final songLink = DeepLinkService.buildSongLink(widget.song);
+                    final songTitle = widget.song.audioName ?? 'Song';
+                    final artistText = widget.song.displaySubtitle.isNotEmpty && widget.song.displaySubtitle != 'Unknown Artist'
+                        ? ' by ${widget.song.displaySubtitle}'
+                        : '';
+                    SharePlus.instance.share(
+                      ShareParams(
+                        text: 'Listen to "$songTitle"$artistText on Aruvi:\n$songLink',
                       ),
                     );
                   },

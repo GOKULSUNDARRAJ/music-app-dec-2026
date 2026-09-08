@@ -15,11 +15,31 @@ import android.provider.Settings
 import android.media.AudioManager
 import android.media.AudioDeviceInfo
 import android.media.MediaScannerConnection
+import android.os.Bundle
 
 class MainActivity : AudioServiceActivity() {
     private val CHANNEL = "com.saalai.salaimusicapp/bluetooth"
+    private val DEEP_LINK_CHANNEL = "com.saalai.salaimusicapp/deeplink"
+    private var initialDeepLink: String? = null
     private val scannedDevices = mutableSetOf<Map<String, String>>()
     private var isReceiverRegistered = false
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        intent?.dataString?.let {
+            initialDeepLink = it
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        intent.dataString?.let { uri ->
+            flutterEngine?.dartExecutor?.binaryMessenger?.let { messenger ->
+                MethodChannel(messenger, DEEP_LINK_CHANNEL).invokeMethod("onDeepLink", uri)
+            }
+        }
+    }
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -84,6 +104,18 @@ class MainActivity : AudioServiceActivity() {
                 }
             } else {
                 result.notImplemented()
+            }
+        }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, DEEP_LINK_CHANNEL).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "getInitialLink" -> {
+                    result.success(initialDeepLink)
+                    initialDeepLink = null
+                }
+                else -> {
+                    result.notImplemented()
+                }
             }
         }
     }

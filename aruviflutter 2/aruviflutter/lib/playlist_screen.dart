@@ -21,6 +21,8 @@ import 'playlist_search_screen.dart';
 import 'aruvi_code_generator_sheet.dart';
 import 'select_songs_screen.dart';
 import 'queue_screen.dart';
+import 'package:share_plus/share_plus.dart';
+import 'services/deep_link_service.dart';
 
 class PlaylistScreen extends StatefulWidget {
   final String title;
@@ -550,6 +552,19 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
     );
   }
 
+  void _sharePlaylist() {
+    final playlistLink = DeepLinkService.buildPlaylistLink(
+      categoryId: widget.categoryId,
+      title: widget.title,
+      imageUrl: widget.imageUrl,
+    );
+    SharePlus.instance.share(
+      ShareParams(
+        text: 'Check out the playlist "${widget.title}" on Aruvi:\n$playlistLink',
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final double statusBarHeight = MediaQuery.of(context).padding.top;
@@ -821,7 +836,7 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
                         }
                       ),
 
-                      _buildIconButton(Icons.reply, () {}),
+                      _buildIconButton(Icons.reply, _sharePlaylist),
                       if (widget.subtitle.toLowerCase() != 'artist' && !widget.isArtist) ...[
                         _buildIconButton(
                           _isLoadingPlaylistStatus ? Icons.add : (_isAddedToPlaylist ? Icons.check : Icons.add),

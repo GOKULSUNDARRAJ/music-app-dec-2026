@@ -19,6 +19,7 @@ import 'create_playlist_screen.dart';
 import 'select_songs_screen.dart';
 import 'custom_playlists_screen.dart';
 import 'services/database_service.dart';
+import 'services/deep_link_service.dart';
 import 'blend_screen.dart';
 import 'collaborative_playlists_screen.dart';
 
@@ -60,6 +61,7 @@ class _MainActivityState extends State<MainActivity> {
     super.initState();
     _initConnectivity();
     _fetchNavigationMenu();
+    DeepLinkService().setAppReady(true);
   }
 
   void _initConnectivity() {
@@ -143,6 +145,7 @@ class _MainActivityState extends State<MainActivity> {
   @override
   void dispose() {
     _connectivitySubscription.cancel();
+    DeepLinkService().setAppReady(false);
     super.dispose();
   }
 

@@ -46,6 +46,44 @@
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
+
+            <!-- Deep linking: Custom URI scheme aruvi:// -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="aruvi" />
+            </intent-filter>
+
+            <!-- Deep linking: https://aruvi.thirai.net/song and /playlist -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="https"
+                    android:host="aruvi.thirai.net"
+                    android:pathPrefix="/song" />
+                <data
+                    android:scheme="https"
+                    android:host="aruvi.thirai.net"
+                    android:pathPrefix="/playlist" />
+            </intent-filter>
+
+            <!-- Deep linking: http://aruvi.thirai.net/song and /playlist -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="http"
+                    android:host="aruvi.thirai.net"
+                    android:pathPrefix="/song" />
+                <data
+                    android:scheme="http"
+                    android:host="aruvi.thirai.net"
+                    android:pathPrefix="/playlist" />
+            </intent-filter>
         </activity>
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->

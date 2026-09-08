@@ -6,6 +6,10 @@ import 'package:firebase_core/firebase_core.dart';
 import 'package:google_mobile_ads/google_mobile_ads.dart';
 import 'splash_screen.dart';
 
+import 'services/deep_link_service.dart';
+
+final GlobalKey<NavigatorState> appNavigatorKey = GlobalKey<NavigatorState>();
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await MobileAds.instance.initialize();
@@ -18,6 +22,7 @@ Future<void> main() async {
       androidNotificationOngoing: true,
     ),
   );
+  DeepLinkService().init(appNavigatorKey);
   runApp(const MyApp());
 }
 
@@ -27,6 +32,7 @@ class MyApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
+      navigatorKey: appNavigatorKey,
       title: 'Aruvi Flutter',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
