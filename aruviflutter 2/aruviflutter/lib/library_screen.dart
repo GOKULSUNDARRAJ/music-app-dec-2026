@@ -220,7 +220,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                     shape: BoxShape.circle,
                     border: Border.all(color: Colors.white, width: 1.5),
                   ),
-                  child: const Icon(Icons.support_agent, color: Colors.white, size: 20),
+                  child: const Icon(Icons.camera_alt_outlined, color: Colors.white, size: 18),
                 ),
               ),
             ),
