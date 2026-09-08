@@ -5,7 +5,6 @@ import 'services/database_service.dart';
 import 'services/audio_service.dart';
 import 'models/audio_model.dart';
 import 'models/artist_category.dart';
-import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'widgets/safe_network_image.dart';
 import 'widgets/song_options_sheet.dart';
@@ -31,6 +30,19 @@ class _SearchScreenState extends State<SearchScreen> {
   
   List<AudioModel> _songs = [];
   List<ArtistCategory> _playlists = [];
+  List<dynamic> _combinedResults = [];
+
+  static int _compareAlphabetically(dynamic a, dynamic b) {
+    final String nameA = (a is AudioModel ? (a.audioName ?? '') : (a as ArtistCategory).categoryName ?? '').trim();
+    final String nameB = (b is AudioModel ? (b.audioName ?? '') : (b as ArtistCategory).categoryName ?? '').trim();
+
+    final cleanA = nameA.replaceAll(RegExp(r'^[^a-zA-Z0-9]+'), '').toLowerCase();
+    final cleanB = nameB.replaceAll(RegExp(r'^[^a-zA-Z0-9]+'), '').toLowerCase();
+
+    final cmp = cleanA.compareTo(cleanB);
+    if (cmp != 0) return cmp;
+    return nameA.toLowerCase().compareTo(nameB.toLowerCase());
+  }
   
   // Recent Searches
   List<String> _recentSearches = [];
@@ -160,6 +172,7 @@ class _SearchScreenState extends State<SearchScreen> {
           setState(() {
             _songs = [];
             _playlists = [];
+            _combinedResults = [];
             _hasMore = false;
           });
           _notifyCarPlayOfSearchResults('', [], []);
@@ -174,6 +187,7 @@ class _SearchScreenState extends State<SearchScreen> {
       _currentPage = 1;
       _songs = [];
       _playlists = [];
+      _combinedResults = [];
     });
 
     _saveRecentSearch(query);
@@ -181,9 +195,15 @@ class _SearchScreenState extends State<SearchScreen> {
     final result = await DatabaseService().searchApi(query, page: _currentPage);
 
     if (mounted) {
+      final songs = result['songs'] as List<AudioModel>;
+      final playlists = result['playlists'] as List<ArtistCategory>;
+      final combined = <dynamic>[...songs, ...playlists];
+      combined.sort(_compareAlphabetically);
+
       setState(() {
-        _songs = result['songs'] as List<AudioModel>;
-        _playlists = result['playlists'] as List<ArtistCategory>;
+        _songs = songs;
+        _playlists = playlists;
+        _combinedResults = combined;
         _hasMore = result['hasMore'] as bool;
         _isLoading = false;
       });
@@ -200,9 +220,16 @@ class _SearchScreenState extends State<SearchScreen> {
     final result = await DatabaseService().searchApi(_currentQuery, page: _currentPage);
 
     if (mounted) {
+      final newSongs = result['songs'] as List<AudioModel>;
+      final newPlaylists = result['playlists'] as List<ArtistCategory>;
+      _songs.addAll(newSongs);
+      _playlists.addAll(newPlaylists);
+
+      final combined = <dynamic>[..._combinedResults, ...newSongs, ...newPlaylists];
+      combined.sort(_compareAlphabetically);
+
       setState(() {
-        _songs.addAll(result['songs'] as List<AudioModel>);
-        _playlists.addAll(result['playlists'] as List<ArtistCategory>);
+        _combinedResults = combined;
         _hasMore = result['hasMore'] as bool;
         _isLoading = false;
       });
@@ -255,32 +282,32 @@ class _SearchScreenState extends State<SearchScreen> {
     }
 
     if (_isLoading && _currentPage == 1) {
-      return const Center(child: CircularProgressIndicator(color: Colors.red));
+      return const Center(child: CircularProgressIndicator(color: Color(0xFFEB1C24)));
     }
 
-    final totalItems = _songs.length + _playlists.length;
-
-    if (totalItems == 0) {
+    if (_combinedResults.isEmpty) {
       return _buildEmptyState("No results found");
     }
 
     return ListView.builder(
       controller: _scrollController,
       padding: const EdgeInsets.only(bottom: 100),
-      itemCount: totalItems + (_hasMore ? 1 : 0),
+      itemCount: _combinedResults.length + (_hasMore ? 1 : 0),
       itemBuilder: (context, index) {
-        if (index == totalItems) {
+        if (index == _combinedResults.length) {
           return const Padding(
             padding: EdgeInsets.all(16.0),
-            child: Center(child: CircularProgressIndicator(color: Colors.red)),
+            child: Center(child: CircularProgressIndicator(color: Color(0xFFEB1C24))),
           );
         }
 
-        if (index < _songs.length) {
-          return _buildSongTile(_songs[index], index);
-        } else {
-          return _buildPlaylistTile(_playlists[index - _songs.length]);
+        final item = _combinedResults[index];
+        if (item is AudioModel) {
+          return _buildSongTile(item, index);
+        } else if (item is ArtistCategory) {
+          return _buildPlaylistTile(item);
         }
+        return const SizedBox.shrink();
       },
     );
   }
@@ -391,7 +418,7 @@ class _SearchScreenState extends State<SearchScreen> {
                 )
               : Container(
                   color: const Color(0xFF2B2B2B),
-                  child: const Icon(Icons.album, color: Colors.white54),
+                  child: const Icon(Icons.album, color: Color(0xFFEB1C24)),
                 ),
         ),
       ),
@@ -405,14 +432,26 @@ class _SearchScreenState extends State<SearchScreen> {
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
       ),
-      subtitle: Text(
-        "Playlist",
-        style: TextStyle(
-          color: Colors.white.withValues(alpha: 0.5),
-          fontSize: 14,
-        ),
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
+      subtitle: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Text(
+            "Playlist",
+            style: TextStyle(
+              color: Color(0xFFEB1C24),
+              fontSize: 14,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          if (playlist.songs.isNotEmpty)
+            Text(
+              " • ${playlist.songs.length} songs",
+              style: TextStyle(
+                color: Colors.white.withValues(alpha: 0.5),
+                fontSize: 14,
+              ),
+            ),
+        ],
       ),
       onTap: () {
         Navigator.push(

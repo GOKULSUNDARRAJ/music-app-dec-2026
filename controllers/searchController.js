@@ -46,6 +46,7 @@ exports.search = async (req, res, next) => {
           ]
         }
       ],
+      order: [['audioName', 'ASC']],
       limit: limitNum,
       offset: offset
     });
@@ -98,6 +99,7 @@ exports.search = async (req, res, next) => {
           as: 'songs'
         }
       ],
+      order: [['categoryName', 'ASC']],
       limit: limitNum,
       offset: offset
     });
