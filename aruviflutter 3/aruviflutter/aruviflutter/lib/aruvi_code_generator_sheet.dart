@@ -283,8 +283,8 @@ class _AruviCodeGeneratorSheetState extends State<AruviCodeGeneratorSheet> {
     // Standard bottom nav is ~60px, mini player is ~70px.
     // If mini player is active, float above it cleanly.
     final double bottomMargin = hasMiniPlayer
-        ? (AudioService().isAdPlaying ? 170.0 : 140.0)
-        : 75.0;
+        ? (AudioService().isAdPlaying ? 105.0 : 75.0)
+        : 16.0;
 
     ScaffoldMessenger.of(context).hideCurrentSnackBar();
     ScaffoldMessenger.of(context).showSnackBar(
