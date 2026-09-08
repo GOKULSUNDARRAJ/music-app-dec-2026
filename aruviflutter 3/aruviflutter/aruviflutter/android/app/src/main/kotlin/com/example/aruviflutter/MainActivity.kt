@@ -14,6 +14,7 @@ import android.content.IntentFilter
 import android.provider.Settings
 import android.media.AudioManager
 import android.media.AudioDeviceInfo
+import android.media.MediaScannerConnection
 
 class MainActivity : AudioServiceActivity() {
     private val CHANNEL = "com.saalai.salaimusicapp/bluetooth"
@@ -65,6 +66,23 @@ class MainActivity : AudioServiceActivity() {
                 else -> {
                     result.notImplemented()
                 }
+        }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.saalai.salaimusicapp/media").setMethodCallHandler { call, result ->
+            if (call.method == "scanFile") {
+                val path = call.argument<String>("path")
+                if (path != null) {
+                    MediaScannerConnection.scanFile(
+                        applicationContext,
+                        arrayOf(path),
+                        arrayOf("image/png")
+                    ) { _, _ -> }
+                    result.success(true)
+                } else {
+                    result.error("INVALID_PATH", "Path was null", null)
+                }
+            } else {
+                result.notImplemented()
             }
         }
     }

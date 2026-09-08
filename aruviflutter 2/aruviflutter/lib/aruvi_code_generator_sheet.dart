@@ -1,5 +1,10 @@
 import 'dart:io';
+import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'models/audio_model.dart';
 
@@ -221,7 +226,7 @@ class _AruviWaveIconPainter extends CustomPainter {
 // ──────────────────────────────────────────────
 // Bottom sheet UI
 // ──────────────────────────────────────────────
-class AruviCodeGeneratorSheet extends StatelessWidget {
+class AruviCodeGeneratorSheet extends StatefulWidget {
   final String categoryId;
   final String title;
   final String? subtitle;
@@ -236,12 +241,199 @@ class AruviCodeGeneratorSheet extends StatelessWidget {
   });
 
   @override
-  Widget build(BuildContext context) {
-    AruviCodeUtils.lastGeneratedId = categoryId;
-    SharedPreferences.getInstance().then((prefs) {
-      prefs.setString('last_aruvi_code_id', categoryId);
-    });
+  State<AruviCodeGeneratorSheet> createState() => _AruviCodeGeneratorSheetState();
+}
 
+class _AruviCodeGeneratorSheetState extends State<AruviCodeGeneratorSheet> {
+  final GlobalKey _cardKey = GlobalKey();
+  bool _isSaving = false;
+  bool _isSharing = false;
+
+  @override
+  void initState() {
+    super.initState();
+    AruviCodeUtils.lastGeneratedId = widget.categoryId;
+    SharedPreferences.getInstance().then((prefs) {
+      prefs.setString('last_aruvi_code_id', widget.categoryId);
+    });
+  }
+
+  Future<Uint8List?> _capturePng() async {
+    try {
+      final boundary = _cardKey.currentContext?.findRenderObject() as RenderRepaintBoundary?;
+      if (boundary == null) return null;
+      final ui.Image image = await boundary.toImage(pixelRatio: 3.0);
+      final ByteData? byteData = await image.toByteData(format: ui.ImageByteFormat.png);
+      return byteData?.buffer.asUint8List();
+    } catch (e) {
+      debugPrint('Error capturing card PNG: $e');
+      return null;
+    }
+  }
+
+  Future<void> _saveImage() async {
+    if (_isSaving) return;
+    setState(() => _isSaving = true);
+
+    try {
+      final bytes = await _capturePng();
+      if (bytes == null) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Failed to capture card image'),
+              backgroundColor: Color(0xFF282828),
+              behavior: SnackBarBehavior.floating,
+            ),
+          );
+        }
+        return;
+      }
+
+      final sanitizedTitle = widget.title
+          .replaceAll(RegExp(r'[^\w\s-]'), '')
+          .trim()
+          .replaceAll(RegExp(r'\s+'), '_');
+      final fileName = 'Aruvi_${sanitizedTitle.isEmpty ? "Code" : sanitizedTitle}_${DateTime.now().millisecondsSinceEpoch}.png';
+
+      String? savedPath;
+
+      if (Platform.isAndroid) {
+        // Try Pictures/Aruvi first
+        final picturesDir = Directory('/storage/emulated/0/Pictures/Aruvi');
+        if (!await picturesDir.exists()) {
+          try {
+            await picturesDir.create(recursive: true);
+          } catch (_) {}
+        }
+        if (await picturesDir.exists()) {
+          final file = File('${picturesDir.path}/$fileName');
+          await file.writeAsBytes(bytes);
+          savedPath = file.path;
+        }
+
+        // Fallback to Download folder
+        if (savedPath == null) {
+          final downloadDir = Directory('/storage/emulated/0/Download');
+          if (await downloadDir.exists()) {
+            final file = File('${downloadDir.path}/$fileName');
+            await file.writeAsBytes(bytes);
+            savedPath = file.path;
+          }
+        }
+      }
+
+      // Fallback to app external / documents directory
+      if (savedPath == null) {
+        final extDirs = await getExternalStorageDirectories(type: StorageDirectory.pictures);
+        final baseDir = (extDirs != null && extDirs.isNotEmpty)
+            ? extDirs.first
+            : await getApplicationDocumentsDirectory();
+        final file = File('${baseDir.path}/$fileName');
+        await file.writeAsBytes(bytes);
+        savedPath = file.path;
+      }
+
+      // Notify Android MediaScanner so image appears in Gallery/Photos instantly
+      if (Platform.isAndroid) {
+        try {
+          const channel = MethodChannel('com.saalai.salaimusicapp/media');
+          await channel.invokeMethod('scanFile', {'path': savedPath});
+        } catch (_) {}
+      }
+
+      if (mounted) {
+        final folderName = savedPath.contains('Pictures')
+            ? 'Pictures/Aruvi'
+            : (savedPath.contains('Download') ? 'Downloads' : 'Gallery');
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Row(
+              children: [
+                const Icon(Icons.check_circle, color: Colors.green, size: 20),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    'Saved to $folderName',
+                    style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                  ),
+                ),
+              ],
+            ),
+            backgroundColor: const Color(0xFF282828),
+            behavior: SnackBarBehavior.floating,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+            duration: const Duration(seconds: 3),
+          ),
+        );
+      }
+    } catch (e) {
+      debugPrint('Save image error: $e');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Error saving image: $e'),
+            backgroundColor: Colors.red[800],
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isSaving = false);
+    }
+  }
+
+  Future<void> _shareImage() async {
+    if (_isSharing) return;
+    setState(() => _isSharing = true);
+
+    try {
+      final bytes = await _capturePng();
+      if (bytes == null) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Failed to capture card image for sharing'),
+              backgroundColor: Color(0xFF282828),
+              behavior: SnackBarBehavior.floating,
+            ),
+          );
+        }
+        return;
+      }
+
+      final tempDir = await getTemporaryDirectory();
+      final sanitizedTitle = widget.title
+          .replaceAll(RegExp(r'[^\w\s-]'), '')
+          .trim()
+          .replaceAll(RegExp(r'\s+'), '_');
+      final file = File('${tempDir.path}/Aruvi_${sanitizedTitle.isEmpty ? "Code" : sanitizedTitle}.png');
+      await file.writeAsBytes(bytes);
+
+      await SharePlus.instance.share(
+        ShareParams(
+          files: [XFile(file.path)],
+          text: 'Scan this Aruvi Code to listen to "${widget.title}" on Aruvi!',
+        ),
+      );
+    } catch (e) {
+      debugPrint('Share image error: $e');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Error sharing image: $e'),
+            backgroundColor: Colors.red[800],
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isSharing = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
     return Container(
       color: const Color(0xFF151515),
       child: SafeArea(
@@ -271,7 +463,7 @@ class AruviCodeGeneratorSheet extends StatelessWidget {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Text(
-                          title,
+                          widget.title,
                           style: const TextStyle(
                             color: Colors.white,
                             fontSize: 22,
@@ -280,11 +472,11 @@ class AruviCodeGeneratorSheet extends StatelessWidget {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),
-                        if (subtitle != null && subtitle!.trim().isNotEmpty)
+                        if (widget.subtitle != null && widget.subtitle!.trim().isNotEmpty)
                           Padding(
                             padding: const EdgeInsets.only(top: 4.0),
                             child: Text(
-                              subtitle!,
+                              widget.subtitle!,
                               style: const TextStyle(
                                 color: Colors.white70,
                                 fontSize: 14,
@@ -317,85 +509,88 @@ class AruviCodeGeneratorSheet extends StatelessWidget {
                 child: Center(
                   child: AspectRatio(
                     aspectRatio: 0.8,
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(24),
-                      child: Stack(
-                        children: [
-                          // Album art
-                          Positioned.fill(
-                            child: (imageUrl != null && imageUrl!.isNotEmpty)
-                                ? (imageUrl!.startsWith('http')
-                                    ? Image.network(
-                                        imageUrl!,
-                                        fit: BoxFit.cover,
-                                        errorBuilder: (_, __, ___) => Container(
-                                          color: Colors.grey[850],
-                                          child: const Icon(Icons.music_note, color: Colors.white24, size: 64),
-                                        ),
-                                      )
-                                    : Image.file(
-                                        File(imageUrl!),
-                                        fit: BoxFit.cover,
-                                        errorBuilder: (_, __, ___) => Container(
-                                          color: Colors.grey[850],
-                                          child: const Icon(Icons.music_note, color: Colors.white24, size: 64),
-                                        ),
-                                      ))
-                                : Container(
-                                    color: Colors.grey[850],
-                                    child: const Icon(Icons.music_note, color: Colors.white24, size: 64),
-                                  ),
-                          ),
+                    child: RepaintBoundary(
+                      key: _cardKey,
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(24),
+                        child: Stack(
+                          children: [
+                            // Album art
+                            Positioned.fill(
+                              child: (widget.imageUrl != null && widget.imageUrl!.isNotEmpty)
+                                  ? (widget.imageUrl!.startsWith('http')
+                                      ? Image.network(
+                                          widget.imageUrl!,
+                                          fit: BoxFit.cover,
+                                          errorBuilder: (_, __, ___) => Container(
+                                            color: Colors.grey[850],
+                                            child: const Icon(Icons.music_note, color: Colors.white24, size: 64),
+                                          ),
+                                        )
+                                      : Image.file(
+                                          File(widget.imageUrl!),
+                                          fit: BoxFit.cover,
+                                          errorBuilder: (_, __, ___) => Container(
+                                            color: Colors.grey[850],
+                                            child: const Icon(Icons.music_note, color: Colors.white24, size: 64),
+                                          ),
+                                        ))
+                                  : Container(
+                                      color: Colors.grey[850],
+                                      child: const Icon(Icons.music_note, color: Colors.white24, size: 64),
+                                    ),
+                            ),
 
-                          // Red wave banner at bottom
-                          Positioned(
-                            bottom: 0,
-                            left: 0,
-                            right: 0,
-                            height: 80,
-                            child: Container(
-                              color: const Color(0xFFEB1C24),
-                              padding: const EdgeInsets.symmetric(horizontal: 16),
-                              child: Row(
-                                children: [
-                                  // Round Aruvi brand logo
-                                  Container(
-                                    width: 36,
-                                    height: 36,
-                                    decoration: const BoxDecoration(
-                                      shape: BoxShape.circle,
-                                      color: Colors.white,
-                                    ),
-                                    child: ClipOval(
-                                      child: Image.asset(
-                                        'assets/images/aruvi_round_logo.png',
-                                        width: 36,
-                                        height: 36,
-                                        fit: BoxFit.cover,
-                                        errorBuilder: (_, __, ___) => const Icon(
-                                          Icons.waves,
-                                          color: Color(0xFFEB1C24),
-                                          size: 22,
+                            // Red wave banner at bottom
+                            Positioned(
+                              bottom: 0,
+                              left: 0,
+                              right: 0,
+                              height: 80,
+                              child: Container(
+                                color: const Color(0xFFEB1C24),
+                                padding: const EdgeInsets.symmetric(horizontal: 16),
+                                child: Row(
+                                  children: [
+                                    // Round Aruvi brand logo
+                                    Container(
+                                      width: 36,
+                                      height: 36,
+                                      decoration: const BoxDecoration(
+                                        shape: BoxShape.circle,
+                                        color: Colors.white,
+                                      ),
+                                      child: ClipOval(
+                                        child: Image.asset(
+                                          'assets/images/aruvi_round_logo.png',
+                                          width: 36,
+                                          height: 36,
+                                          fit: BoxFit.cover,
+                                          errorBuilder: (_, __, ___) => const Icon(
+                                            Icons.waves,
+                                            color: Color(0xFFEB1C24),
+                                            size: 22,
+                                          ),
                                         ),
                                       ),
                                     ),
-                                  ),
-                                  const SizedBox(width: 12),
-                                  // Wave barcode
-                                  Expanded(
-                                    child: CustomPaint(
-                                      size: const Size(double.infinity, 50),
-                                      painter: WaveBarcodePainter(
-                                        categoryId: categoryId,
-                                        barColor: Colors.black,
+                                    const SizedBox(width: 12),
+                                    // Wave barcode
+                                    Expanded(
+                                      child: CustomPaint(
+                                        size: const Size(double.infinity, 50),
+                                        painter: WaveBarcodePainter(
+                                          categoryId: widget.categoryId,
+                                          barColor: Colors.black,
+                                        ),
                                       ),
                                     ),
-                                  ),
-                                ],
+                                  ],
+                                ),
                               ),
                             ),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
                     ),
                   ),
@@ -409,13 +604,18 @@ class AruviCodeGeneratorSheet extends StatelessWidget {
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
                   ElevatedButton.icon(
-                    onPressed: () {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('Save Image coming soon!')),
-                      );
-                    },
-                    icon: const Icon(Icons.download, color: Colors.white, size: 18),
-                    label: const Text('Save Image', style: TextStyle(color: Colors.white)),
+                    onPressed: _isSaving ? null : _saveImage,
+                    icon: _isSaving
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                          )
+                        : const Icon(Icons.download, color: Colors.white, size: 18),
+                    label: Text(
+                      _isSaving ? 'Saving...' : 'Save Image',
+                      style: const TextStyle(color: Colors.white),
+                    ),
                     style: ElevatedButton.styleFrom(
                       backgroundColor: const Color(0xFFEB1C24),
                       padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
@@ -426,13 +626,18 @@ class AruviCodeGeneratorSheet extends StatelessWidget {
                   ),
                   const SizedBox(width: 16),
                   ElevatedButton.icon(
-                    onPressed: () {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('Share coming soon!')),
-                      );
-                    },
-                    icon: const Icon(Icons.reply, color: Colors.white, size: 18),
-                    label: const Text('Share', style: TextStyle(color: Colors.white)),
+                    onPressed: _isSharing ? null : _shareImage,
+                    icon: _isSharing
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                          )
+                        : const Icon(Icons.reply, color: Colors.white, size: 18),
+                    label: Text(
+                      _isSharing ? 'Sharing...' : 'Share',
+                      style: const TextStyle(color: Colors.white),
+                    ),
                     style: ElevatedButton.styleFrom(
                       backgroundColor: Colors.grey[800],
                       padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
