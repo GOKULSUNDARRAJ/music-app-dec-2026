@@ -204,3 +204,78 @@ exports.getCategorySongs = async (req, res, next) => {
     return res.status(500).json({ status: false, error: 'Internal Server Error' });
   }
 };
+
+exports.getSongById = async (req, res, next) => {
+  try {
+    const songIdStr = req.params.songId;
+    if (!songIdStr) {
+      return res.status(400).json({ status: false, message: 'Song ID is required' });
+    }
+
+    const idParts = songIdStr.split('_');
+    const songId = idParts.length > 1 ? parseInt(idParts[1], 10) : parseInt(songIdStr, 10);
+
+    if (isNaN(songId)) {
+      return res.status(400).json({ status: false, message: 'Invalid Song ID format' });
+    }
+
+    const song = await Song.findByPk(songId, {
+      include: [
+        {
+          model: Category,
+          as: 'category',
+          include: [
+            {
+              model: Section,
+              as: 'section'
+            }
+          ]
+        }
+      ]
+    });
+
+    if (!song) {
+      return res.status(404).json({ status: false, message: 'Song not found' });
+    }
+
+    let isLiked = false;
+    if (req.userId) {
+      const like = await Like.findOne({ where: { userId: req.userId, songId: song.id } });
+      isLiked = !!like;
+    }
+
+    const baseUrl = process.env.BASE_URL || `${req.protocol}://${req.get('host')}`;
+    const normalizeUrl = (url) => {
+      if (!url) return '';
+      if (url.startsWith('/uploads/')) return `${baseUrl}${url}`;
+      if (url.includes('localhost:')) return url.replace(/http:\/\/localhost:\d+/, baseUrl);
+      if (!url.startsWith('http')) return `${baseUrl}${url.startsWith('/') ? '' : '/'}${url}`;
+      return url;
+    };
+
+    return res.status(200).json({
+      status: true,
+      song: {
+        songId: formatEntityId('song', song.id),
+        audioName: song.audioName,
+        audioUrl: normalizeUrl(song.audioUrl),
+        category: song.category?.categoryName || 'Single Track',
+        categoryName: song.category?.categoryName || 'Single Track',
+        categoryId: song.category ? formatEntityId('cat', song.category.id) : 'cat_000',
+        imageUrl: normalizeUrl(song.imageUrl),
+        isLiked,
+        lyrics: song.lyrics || null,
+        actorName: song.actorName || null,
+        heroineName: song.heroineName || null,
+        singerName: song.singerName || null,
+        movieName: song.movieName || null,
+        musicDirector: song.musicDirector || null,
+        releaseYear: song.releaseYear || null,
+        genre: song.genre || null
+      }
+    });
+  } catch (err) {
+    console.error('Error fetching song by id:', err);
+    return res.status(500).json({ status: false, error: 'Internal Server Error' });
+  }
+};

@@ -58,6 +58,14 @@ class DeepLinkService {
     }
   }
 
+  static bool _matchId(String? id1, String? id2) {
+    if (id1 == null || id2 == null || id1.isEmpty || id2.isEmpty) return false;
+    if (id1.toLowerCase() == id2.toLowerCase()) return true;
+    final c1 = id1.replaceAll(RegExp(r'^(song_|cat_)'), '');
+    final c2 = id2.replaceAll(RegExp(r'^(song_|cat_)'), '');
+    return c1.toLowerCase() == c2.toLowerCase();
+  }
+
   /// Construct a shareable deep link for a song
   static String buildSongLink(AudioModel song) {
     final base = 'https://aruvi.thirai.net/song';
@@ -65,10 +73,6 @@ class DeepLinkService {
       'id': song.songId ?? '',
       if (song.audioName != null && song.audioName!.isNotEmpty) 'name': song.audioName!,
       if (song.displaySubtitle.isNotEmpty && song.displaySubtitle != 'Unknown Artist') 'artist': song.displaySubtitle,
-      if (song.categoryId != null && song.categoryId!.isNotEmpty) 'cat': song.categoryId!,
-      if (song.categoryName != null && song.categoryName!.isNotEmpty) 'catName': song.categoryName!,
-      if (song.imageUrl != null && song.imageUrl!.isNotEmpty) 'image': song.imageUrl!,
-      if (song.audioUrl != null && song.audioUrl!.isNotEmpty) 'audio': song.audioUrl!,
     };
     return Uri.parse(base).replace(queryParameters: query).toString();
   }
@@ -83,7 +87,6 @@ class DeepLinkService {
     final query = <String, String>{
       'id': categoryId,
       'title': title,
-      if (imageUrl != null && imageUrl.isNotEmpty) 'image': imageUrl,
     };
     return Uri.parse(base).replace(queryParameters: query).toString();
   }
@@ -156,12 +159,21 @@ class DeepLinkService {
       );
     }
 
-    // 2. Search local cache (recently played, liked songs)
+    // 2. Fetch directly from backend API by song ID
+    if (targetSong == null && songId.isNotEmpty) {
+      try {
+        targetSong = await DatabaseService().getSongById(songId);
+      } catch (e) {
+        debugPrint('⚠️ [DeepLink] getSongById API failed: $e');
+      }
+    }
+
+    // 3. Search local cache (recently played, liked songs)
     if (targetSong == null && songId.isNotEmpty) {
       try {
         final recent = await DatabaseService().getRecentlyPlayedSongs();
         for (final s in recent) {
-          if (s.songId == songId || (s.audioName != null && s.audioName == name)) {
+          if (_matchId(s.songId, songId) || (s.audioName != null && s.audioName == name)) {
             targetSong = s;
             break;
           }
@@ -171,7 +183,7 @@ class DeepLinkService {
         try {
           final liked = await DatabaseService().getLikedSongs();
           for (final s in liked) {
-            if (s.songId == songId || (s.audioName != null && s.audioName == name)) {
+            if (_matchId(s.songId, songId) || (s.audioName != null && s.audioName == name)) {
               targetSong = s;
               break;
             }
@@ -180,14 +192,14 @@ class DeepLinkService {
       }
     }
 
-    // 3. Search via API if still not found
+    // 4. Search via API if still not found
     if (targetSong == null && (name != null || songId.isNotEmpty)) {
       try {
         final searchQuery = name ?? songId;
         final results = await DatabaseService().searchApi(searchQuery);
         final songs = results['songs'] as List<AudioModel>? ?? [];
         for (final s in songs) {
-          if (s.songId == songId || (name != null && s.audioName?.toLowerCase() == name.toLowerCase())) {
+          if (_matchId(s.songId, songId) || (name != null && s.audioName?.toLowerCase() == name.toLowerCase())) {
             targetSong = s;
             break;
           }
@@ -198,12 +210,12 @@ class DeepLinkService {
       } catch (_) {}
     }
 
-    // 4. Fallback search via category songs if categoryId is available
+    // 5. Fallback search via category songs if categoryId is available
     if (targetSong == null && catId != null && catId.isNotEmpty) {
       try {
         final catSongs = await DatabaseService().getCategorySongs(catId);
         for (final s in catSongs) {
-          if (s.songId == songId || (name != null && s.audioName == name)) {
+          if (_matchId(s.songId, songId) || (name != null && s.audioName == name)) {
             targetSong = s;
             break;
           }
@@ -244,6 +256,10 @@ class DeepLinkService {
     List<AudioModel> songs = [];
     try {
       songs = await DatabaseService().getCategorySongs(playlistId);
+      if (songs.isEmpty) {
+        final cleanId = playlistId.replaceAll('cat_', '');
+        songs = await DatabaseService().getCategorySongs(cleanId);
+      }
     } catch (e) {
       debugPrint('❌ [DeepLink] Error fetching playlist songs: $e');
     }

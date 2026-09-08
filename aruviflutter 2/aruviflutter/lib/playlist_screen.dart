@@ -13,9 +13,7 @@ import 'models/playlist_section.dart';
 import 'services/audio_service.dart';
 import 'services/download_service.dart';
 import 'services/database_service.dart';
-import 'bottom_sheet_player.dart';
 import 'widgets/song_options_sheet.dart';
-import 'widgets/add_to_playlist_sheet.dart';
 import 'widgets/safe_network_image.dart';
 import 'playlist_search_screen.dart';
 import 'aruvi_code_generator_sheet.dart';
@@ -57,7 +55,6 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
   bool _isAddedToPlaylist = false;
   bool _isLoadingPlaylistStatus = true;
   bool _showFloatingPlayButton = false;
-  bool _isLoadingFollow = false;
   
   late List<AudioModel> _songs;
 

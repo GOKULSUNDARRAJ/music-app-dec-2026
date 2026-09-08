@@ -2,7 +2,7 @@ require('dotenv').config();
 const express = require('express');
 const path = require('path');
 const cors = require('cors');
-const { sequelize } = require('./models');
+const { sequelize, Song, Category } = require('./models');
 const homeRoutes = require('./routes/homeRoutes');
 const adminRoutes = require('./routes/adminRoutes');
 const userRoutes = require('./routes/userRoutes');
@@ -25,8 +25,355 @@ app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 app.use('/uploads', express.static('uploads'));
 
+// Deep Linking Constants
+const PLAY_STORE_URL = 'https://play.google.com/store/apps/details?id=com.example.aruviflutter';
+const APP_PACKAGE = 'com.example.aruviflutter';
+const APP_SHA256 = 'D6:CE:DD:4E:B7:71:EF:B9:10:87:66:4B:90:2E:3C:F6:42:0D:01:24:1E:73:73:B4:D2:E6:FE:4E:7F:AF:28:9D';
 
-// Routes
+function escapeHtml(str) {
+  if (!str) return '';
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#039;');
+}
+
+function buildLandingHtml({ title, subtitle, imageUrl, audioUrl, schemeUrl, intentUrl }) {
+  const safeTitle = escapeHtml(title);
+  const safeSubtitle = escapeHtml(subtitle);
+  const safeImage = escapeHtml(imageUrl);
+  const safeAudio = escapeHtml(audioUrl);
+  const safeScheme = escapeHtml(schemeUrl);
+  const safeIntent = escapeHtml(intentUrl);
+  const safePlayStore = escapeHtml(PLAY_STORE_URL);
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>${safeTitle} | Aruvi Music</title>
+  <meta name="theme-color" content="#EB1C24">
+
+  <!-- Open Graph / WhatsApp Preview Meta Tags -->
+  <meta property="og:site_name" content="Aruvi Music">
+  <meta property="og:type" content="music.song">
+  <meta property="og:title" content="${safeTitle} - Aruvi Music">
+  <meta property="og:description" content="Listen to ${safeTitle}${safeSubtitle ? ' by ' + safeSubtitle : ''} on Aruvi">
+  <meta property="og:image" content="${safeImage}">
+  <meta property="og:image:width" content="500">
+  <meta property="og:image:height" content="500">
+
+  <!-- Twitter Meta Tags -->
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="${safeTitle} - Aruvi Music">
+  <meta name="twitter:description" content="Listen to ${safeTitle}${safeSubtitle ? ' by ' + safeSubtitle : ''} on Aruvi">
+  <meta name="twitter:image" content="${safeImage}">
+
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+    body {
+      background: radial-gradient(circle at 50% 10%, #2f0709 0%, #0d0d0d 65%, #050505 100%);
+      color: #fff;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 24px 16px;
+      text-align: center;
+    }
+    .header {
+      margin-bottom: 24px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .logo-text {
+      font-size: 26px;
+      font-weight: 800;
+      letter-spacing: -0.5px;
+      color: #EB1C24;
+      text-transform: uppercase;
+    }
+    .card {
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      border-radius: 20px;
+      padding: 28px 24px;
+      max-width: 380px;
+      width: 100%;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.6);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+    .cover-art {
+      width: 200px;
+      height: 200px;
+      border-radius: 14px;
+      object-fit: cover;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.7);
+      margin-bottom: 20px;
+      background: #1e1e1e;
+    }
+    .title {
+      font-size: 20px;
+      font-weight: 700;
+      color: #fff;
+      margin-bottom: 6px;
+      line-height: 1.3;
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .subtitle {
+      font-size: 15px;
+      color: #a0a0a0;
+      margin-bottom: 24px;
+      line-height: 1.3;
+    }
+    .btn-container {
+      width: 100%;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .btn-primary {
+      display: block;
+      width: 100%;
+      padding: 14px 20px;
+      background: #EB1C24;
+      color: #fff;
+      font-size: 16px;
+      font-weight: 700;
+      border-radius: 50px;
+      text-decoration: none;
+      border: none;
+      cursor: pointer;
+      box-shadow: 0 6px 20px rgba(235, 28, 36, 0.4);
+      transition: transform 0.15s ease, background 0.15s ease;
+    }
+    .btn-primary:active {
+      transform: scale(0.97);
+      background: #c5141b;
+    }
+    .btn-secondary {
+      display: block;
+      width: 100%;
+      padding: 12px 20px;
+      background: rgba(255, 255, 255, 0.08);
+      color: #fff;
+      font-size: 14px;
+      font-weight: 600;
+      border-radius: 50px;
+      text-decoration: none;
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      cursor: pointer;
+      transition: background 0.15s ease;
+    }
+    .btn-secondary:active {
+      background: rgba(255, 255, 255, 0.15);
+    }
+    .preview-audio {
+      width: 100%;
+      margin-top: 18px;
+      height: 38px;
+      border-radius: 19px;
+      outline: none;
+    }
+    .footer {
+      margin-top: 24px;
+      font-size: 12px;
+      color: #666;
+    }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <span class="logo-text">ARUVI</span>
+  </div>
+
+  <div class="card">
+    <img src="${safeImage}" alt="${safeTitle}" class="cover-art" onerror="this.src='https://aruvi.thirai.net/uploads/default_song.jpg'">
+    <h1 class="title">${safeTitle}</h1>
+    <p class="subtitle">${safeSubtitle}</p>
+
+    <div class="btn-container">
+      <button class="btn-primary" onclick="openApp()">Open in Aruvi App</button>
+      <a href="${safePlayStore}" class="btn-secondary">Get it on Google Play</a>
+    </div>
+
+    ${safeAudio ? `<audio controls src="${safeAudio}" class="preview-audio" preload="none"></audio>` : ''}
+  </div>
+
+  <div class="footer">
+    If the app does not open automatically, tap "Get it on Google Play".
+  </div>
+
+  <script>
+    var schemeUrl = "${safeScheme}";
+    var intentUrl = "${safeIntent}";
+    var playStoreUrl = "${safePlayStore}";
+
+    function openApp() {
+      var startTime = Date.now();
+      // Attempt Android Intent first (handles auto-fallback to Play Store if supported)
+      window.location.href = intentUrl;
+
+      // Backup check: If the app is NOT installed, user will remain on this page.
+      // Redirect to Google Play Store after 1500ms!
+      setTimeout(function() {
+        if (!document.hidden && (Date.now() - startTime < 2500)) {
+          window.location.href = playStoreUrl;
+        }
+      }, 1500);
+    }
+
+    // Automatically trigger app open on mobile browsers
+    if (/Android|iPhone|iPad|iPod/i.test(navigator.userAgent)) {
+      window.addEventListener('DOMContentLoaded', function() {
+        setTimeout(openApp, 400);
+      });
+    }
+  </script>
+</body>
+</html>`;
+}
+
+// Digital Asset Links for Android 12+ App Links autoVerify
+app.get('/.well-known/assetlinks.json', (req, res) => {
+  res.setHeader('Content-Type', 'application/json');
+  res.json([
+    {
+      "relation": ["delegate_permission/common.handle_all_urls"],
+      "target": {
+        "namespace": "android_app",
+        "package_name": APP_PACKAGE,
+        "sha256_cert_fingerprints": [APP_SHA256]
+      }
+    }
+  ]);
+});
+
+// Deep Link Landing Page: /song and /song/:id
+app.get(['/song', '/song/:id'], async (req, res) => {
+  try {
+    const rawId = req.params.id || req.query.id || '';
+    let title = req.query.name || 'Aruvi Song';
+    let subtitle = req.query.artist || 'Aruvi Music';
+    let imageUrl = req.query.image || '';
+    let audioUrl = req.query.audio || '';
+
+    if (rawId) {
+      const numId = parseInt(String(rawId).replace('song_', ''), 10);
+      if (!isNaN(numId)) {
+        try {
+          const dbSong = await Song.findByPk(numId, {
+            include: [{ model: Category, as: 'category' }]
+          });
+          if (dbSong) {
+            title = dbSong.audioName || title;
+            subtitle = dbSong.singerName || dbSong.category?.categoryName || subtitle;
+            if (dbSong.imageUrl) imageUrl = dbSong.imageUrl;
+            if (dbSong.audioUrl) audioUrl = dbSong.audioUrl;
+          }
+        } catch (_) {}
+      }
+    }
+
+    const baseUrl = process.env.BASE_URL || `${req.protocol}://${req.get('host')}`;
+    const normalizeUrl = (url) => {
+      if (!url) return '';
+      if (url.startsWith('/uploads/')) return `${baseUrl}${url}`;
+      if (url.includes('localhost:')) return url.replace(/http:\/\/localhost:\d+/, baseUrl);
+      if (!url.startsWith('http')) return `${baseUrl}${url.startsWith('/') ? '' : '/'}${url}`;
+      return url;
+    };
+
+    imageUrl = normalizeUrl(imageUrl) || `${baseUrl}/uploads/default_song.jpg`;
+    audioUrl = normalizeUrl(audioUrl);
+
+    const cleanSongId = rawId.startsWith('song_') ? rawId : `song_${rawId}`;
+    const schemeUrl = `aruvi://song?id=${encodeURIComponent(cleanSongId)}&name=${encodeURIComponent(title)}`;
+    const intentUrl = `intent://song?id=${encodeURIComponent(cleanSongId)}&name=${encodeURIComponent(title)}#Intent;scheme=aruvi;package=${APP_PACKAGE};S.browser_fallback_url=${encodeURIComponent(PLAY_STORE_URL)};end`;
+
+    const html = buildLandingHtml({
+      title,
+      subtitle,
+      imageUrl,
+      audioUrl,
+      schemeUrl,
+      intentUrl
+    });
+
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    return res.status(200).send(html);
+  } catch (err) {
+    console.error('Error serving song landing page:', err);
+    return res.redirect(PLAY_STORE_URL);
+  }
+});
+
+// Deep Link Landing Page: /playlist and /playlist/:id
+app.get(['/playlist', '/playlist/:id'], async (req, res) => {
+  try {
+    const rawId = req.params.id || req.query.id || '';
+    let title = req.query.title || 'Aruvi Playlist';
+    let subtitle = 'Playlist on Aruvi Music';
+    let imageUrl = req.query.image || '';
+
+    if (rawId) {
+      const numId = parseInt(String(rawId).replace('cat_', ''), 10);
+      if (!isNaN(numId)) {
+        try {
+          const dbCat = await Category.findByPk(numId);
+          if (dbCat) {
+            title = dbCat.categoryName || title;
+            if (dbCat.categoryImage) imageUrl = dbCat.categoryImage;
+          }
+        } catch (_) {}
+      }
+    }
+
+    const baseUrl = process.env.BASE_URL || `${req.protocol}://${req.get('host')}`;
+    const normalizeUrl = (url) => {
+      if (!url) return '';
+      if (url.startsWith('/uploads/')) return `${baseUrl}${url}`;
+      if (url.includes('localhost:')) return url.replace(/http:\/\/localhost:\d+/, baseUrl);
+      if (!url.startsWith('http')) return `${baseUrl}${url.startsWith('/') ? '' : '/'}${url}`;
+      return url;
+    };
+
+    imageUrl = normalizeUrl(imageUrl) || `${baseUrl}/uploads/default_playlist.jpg`;
+
+    const cleanCatId = rawId.startsWith('cat_') ? rawId : `cat_${rawId}`;
+    const schemeUrl = `aruvi://playlist?id=${encodeURIComponent(cleanCatId)}&title=${encodeURIComponent(title)}`;
+    const intentUrl = `intent://playlist?id=${encodeURIComponent(cleanCatId)}&title=${encodeURIComponent(title)}#Intent;scheme=aruvi;package=${APP_PACKAGE};S.browser_fallback_url=${encodeURIComponent(PLAY_STORE_URL)};end`;
+
+    const html = buildLandingHtml({
+      title,
+      subtitle,
+      imageUrl,
+      audioUrl: '',
+      schemeUrl,
+      intentUrl
+    });
+
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    return res.status(200).send(html);
+  } catch (err) {
+    console.error('Error serving playlist landing page:', err);
+    return res.redirect(PLAY_STORE_URL);
+  }
+});
+
+// API Routes
 app.get('/api', (req, res) => {
   res.status(200).json({ 
     status: 'success', 
@@ -53,7 +400,6 @@ app.use('/api/ad', adRoutes);
 app.use('/api', userRoutes);
 app.use('/api', likeRoutes);
 app.use('/api', playlistRoutes);
-
 
 // Serve Static Frontend
 app.use(express.static(path.join(__dirname, 'frontend/dist')));
