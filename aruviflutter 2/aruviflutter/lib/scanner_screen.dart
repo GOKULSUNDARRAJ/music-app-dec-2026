@@ -17,7 +17,8 @@ import 'aruvi_code_generator_sheet.dart' show AruviCodeUtils;
 // Screen
 // ─────────────────────────────────────────────────────────────────
 class ScannerScreen extends StatefulWidget {
-  const ScannerScreen({super.key});
+  final void Function(ArtistCategory playlist)? onPlaylistScanned;
+  const ScannerScreen({super.key, this.onPlaylistScanned});
 
   @override
   State<ScannerScreen> createState() => _ScannerScreenState();
@@ -30,10 +31,8 @@ class _ScannerScreenState extends State<ScannerScreen>
   bool _isProcessing = false;
   bool _isAnalyzing = false; // throttle: only one frame at a time
   bool _isCameraBusy = false;
-  String _statusText = 'Align the Aruvi Code inside the frame';
 
   late final AnimationController _scanAnimController;
-  late final Animation<double> _scanAnimation;
 
   final Map<String, ArtistCategory> _playlistMap = {};
   final Map<String, String> _songToCategoryMap = {};
@@ -46,10 +45,6 @@ class _ScannerScreenState extends State<ScannerScreen>
       vsync: this,
       duration: const Duration(milliseconds: 2200),
     )..repeat(reverse: true);
-    _scanAnimation = CurvedAnimation(
-      parent: _scanAnimController,
-      curve: Curves.easeInOut,
-    );
     _loadData().then((_) {
       if (mounted) _initCamera();
     });
@@ -204,7 +199,13 @@ class _ScannerScreenState extends State<ScannerScreen>
       if (cameras.isEmpty) {
         debugPrint('❌ [Scanner] No cameras found!');
         if (mounted) {
-          setState(() => _statusText = 'No camera found on this device');
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('No camera found on this device'),
+              behavior: SnackBarBehavior.floating,
+              backgroundColor: Color(0xFF282828),
+            ),
+          );
         }
         return;
       }
@@ -261,7 +262,6 @@ class _ScannerScreenState extends State<ScannerScreen>
       _controller = newController;
       setState(() {
         _isInitialized = true;
-        _statusText = 'Align the Aruvi Code inside the frame';
       });
 
       debugPrint('🔵 [Scanner] Starting image stream...');
@@ -271,7 +271,13 @@ class _ScannerScreenState extends State<ScannerScreen>
       debugPrint('❌ [Scanner] Camera init error: $e');
       debugPrint(st.toString());
       if (mounted) {
-        setState(() => _statusText = 'Camera unavailable. You can still scan from Gallery.');
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Camera unavailable. You can still scan from photos.'),
+            behavior: SnackBarBehavior.floating,
+            backgroundColor: Color(0xFF282828),
+          ),
+        );
       }
     } finally {
       _isCameraBusy = false;
@@ -439,7 +445,6 @@ class _ScannerScreenState extends State<ScannerScreen>
         if (mounted) {
           setState(() {
             _isProcessing = true;
-            _statusText = 'Found! Loading...';
           });
           _handleMatchedId(matchedId);
         }
@@ -497,6 +502,15 @@ class _ScannerScreenState extends State<ScannerScreen>
 
     final playlist = _playlistMap[resolvedCatId];
     if (playlist != null && mounted) {
+      if (widget.onPlaylistScanned != null) {
+        Navigator.of(context).pop();
+        widget.onPlaylistScanned!(playlist);
+        return;
+      }
+      if (Navigator.of(context).canPop()) {
+        Navigator.of(context).pop(playlist);
+        return;
+      }
       Navigator.pushReplacement(
         context,
         MaterialPageRoute(
@@ -513,11 +527,14 @@ class _ScannerScreenState extends State<ScannerScreen>
       );
     } else if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Playlist not found. Try again.')),
+        const SnackBar(
+          content: Text('Playlist not found. Try again.'),
+          backgroundColor: Color(0xFF282828),
+          behavior: SnackBarBehavior.floating,
+        ),
       );
       setState(() {
         _isProcessing = false;
-        _statusText = 'Align the Aruvi Code inside the frame';
       });
       if (!_scanAnimController.isAnimating) {
         _scanAnimController.repeat(reverse: true);
@@ -535,7 +552,6 @@ class _ScannerScreenState extends State<ScannerScreen>
 
       setState(() {
         _isProcessing = true;
-        _statusText = 'Analyzing image...';
       });
       _scanAnimController.stop();
       await _safeStopImageStream();
@@ -569,13 +585,18 @@ class _ScannerScreenState extends State<ScannerScreen>
     if (!mounted) return;
     setState(() {
       _isProcessing = false;
-      _statusText = 'Align the Aruvi Code inside the frame';
     });
     if (!_scanAnimController.isAnimating) {
       _scanAnimController.repeat(reverse: true);
     }
     _safeStartImageStream();
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(msg),
+        backgroundColor: const Color(0xFF282828),
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
   }
 
   /// RGBA bitmap analysis — port of ScannerFragment.analyzeBitmap()
@@ -683,6 +704,18 @@ class _ScannerScreenState extends State<ScannerScreen>
 
   @override
   Widget build(BuildContext context) {
+    final mediaQuery = MediaQuery.of(context);
+    final screenW = mediaQuery.size.width;
+    final topSafe = mediaQuery.padding.top;
+    final bottomSafe = mediaQuery.padding.bottom;
+
+    // Cutout frame dimensions matching Spotify's design
+    final cutoutW = (screenW * 0.80).clamp(260.0, 360.0);
+    final cutoutH = cutoutW * 1.25;
+    final cutoutX = (screenW - cutoutW) / 2;
+    final cutoutY = topSafe + 56.0;
+    final cutoutRect = Rect.fromLTWH(cutoutX, cutoutY, cutoutW, cutoutH);
+
     return Scaffold(
       backgroundColor: Colors.black,
       body: Stack(
@@ -707,125 +740,96 @@ class _ScannerScreenState extends State<ScannerScreen>
             )
           else
             const Center(
-              child: CircularProgressIndicator(color: Color(0xFFEB1C24)),
+              child: CircularProgressIndicator(color: Colors.white),
             ),
 
-          // ── Dark overlay with clear cutout & laser scan line ───
+          // ── Dark overlay with clear cutout & crisp white border ──
           CustomPaint(
             size: Size.infinite,
-            painter: ScannerOverlayPainter(
-              scanAnimation: _scanAnimation,
-              isScanning: !_isProcessing,
-            ),
+            painter: ScannerOverlayPainter(cutoutRect: cutoutRect),
           ),
 
-          // ── Pinned Top Bar ─────────────────────────────────────
+          // ── Close button (X) top left ──────────────────────────
           Positioned(
             top: 0,
             left: 0,
-            right: 0,
             child: SafeArea(
               bottom: false,
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                decoration: const BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [
-                      Colors.black87,
-                      Colors.transparent,
-                    ],
-                  ),
-                ),
-                child: Row(
-                  children: [
-                    GestureDetector(
-                      onTap: () => Navigator.pop(context),
-                      child: Container(
-                        padding: const EdgeInsets.all(8),
-                        decoration: BoxDecoration(
-                          color: Colors.black54,
-                          borderRadius: BorderRadius.circular(20),
-                        ),
-                        child: const Icon(Icons.arrow_back, color: Colors.white, size: 22),
-                      ),
-                    ),
-                    const SizedBox(width: 14),
-                    const Text(
-                      'Scan Aruvi Code',
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 18,
-                        fontWeight: FontWeight.bold,
-                        letterSpacing: 0.3,
-                      ),
-                    ),
-                  ],
+              child: Padding(
+                padding: const EdgeInsets.only(left: 8.0, top: 4.0),
+                child: IconButton(
+                  icon: const Icon(Icons.close, color: Colors.white, size: 28),
+                  onPressed: () => Navigator.of(context).pop(),
                 ),
               ),
             ),
           ),
 
-          // ── Bottom status + gallery button ─────────────────────
+          // ── Bottom section: Dots, Heading & Select from photos ──
           Positioned(
-            bottom: 30,
-            left: 20,
-            right: 20,
+            top: cutoutRect.bottom + 22,
+            left: 24,
+            right: 24,
+            bottom: bottomSafe + 24,
             child: Column(
-              mainAxisSize: MainAxisSize.min,
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                  decoration: BoxDecoration(
-                    color: Colors.black54,
-                    borderRadius: BorderRadius.circular(20),
-                  ),
-                  child: Text(
-                    _statusText,
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 13,
-                      fontWeight: FontWeight.w500,
+                Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    // ── Spotify-style wave dots indicator ─────────────
+                    AnimatedBuilder(
+                      animation: _scanAnimController,
+                      builder: (context, child) {
+                        return Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: List.generate(6, (i) {
+                            final phase = i / 6.0;
+                            final v = (_scanAnimController.value + phase) % 1.0;
+                            final opacity = (0.35 + 0.65 * (1.0 - (v - 0.5).abs() * 2)).clamp(0.3, 1.0);
+                            return Container(
+                              margin: const EdgeInsets.symmetric(horizontal: 2.5),
+                              width: 3.5,
+                              height: 3.5,
+                              decoration: BoxDecoration(
+                                color: Colors.white.withValues(alpha: opacity),
+                                shape: BoxShape.circle,
+                              ),
+                            );
+                          }),
+                        );
+                      },
                     ),
-                  ),
+                    const SizedBox(height: 28),
+
+                    // ── Bold instruction heading ──────────────────────
+                    const Text(
+                      'Point your camera at an Aruvi\nCode',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 22,
+                        fontWeight: FontWeight.bold,
+                        letterSpacing: -0.3,
+                        height: 1.25,
+                      ),
+                    ),
+                  ],
                 ),
-                const SizedBox(height: 16),
+
+                // ── Select from photos text button ────────────────────
                 GestureDetector(
                   onTap: _isProcessing ? null : _pickImageAndScan,
-                  child: AnimatedOpacity(
-                    opacity: _isProcessing ? 0.5 : 1.0,
-                    duration: const Duration(milliseconds: 200),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 26, vertical: 13),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFEB1C24),
-                        borderRadius: BorderRadius.circular(30),
-                        boxShadow: const [
-                          BoxShadow(
-                            color: Color(0x66EB1C24),
-                            blurRadius: 12,
-                            offset: Offset(0, 4),
-                          ),
-                        ],
-                      ),
-                      child: const Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(Icons.photo_library_outlined, color: Colors.white, size: 20),
-                          SizedBox(width: 8),
-                          Text(
-                            'Scan from Gallery',
-                            style: TextStyle(
-                              color: Colors.white,
-                              fontWeight: FontWeight.bold,
-                              fontSize: 14,
-                              letterSpacing: 0.3,
-                            ),
-                          ),
-                        ],
+                  behavior: HitTestBehavior.opaque,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
+                    child: Text(
+                      'Select from photos',
+                      style: TextStyle(
+                        color: Colors.white.withValues(alpha: 0.9),
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                        letterSpacing: 0.2,
                       ),
                     ),
                   ),
@@ -842,11 +846,15 @@ class _ScannerScreenState extends State<ScannerScreen>
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    CircularProgressIndicator(color: Color(0xFFEB1C24)),
+                    CircularProgressIndicator(color: Colors.white),
                     SizedBox(height: 16),
                     Text(
                       'Loading Playlist...',
-                      style: TextStyle(color: Colors.white, fontSize: 16),
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ],
                 ),
@@ -859,31 +867,24 @@ class _ScannerScreenState extends State<ScannerScreen>
 }
 
 // ─────────────────────────────────────────────────────────────────
-// Overlay painter with Spotify-style frame and animated laser beam
+// Overlay painter with Spotify-style white rectangular frame
 // ─────────────────────────────────────────────────────────────────
 class ScannerOverlayPainter extends CustomPainter {
-  final Animation<double>? scanAnimation;
-  final bool isScanning;
+  final Rect cutoutRect;
 
   ScannerOverlayPainter({
-    this.scanAnimation,
-    this.isScanning = true,
-  }) : super(repaint: scanAnimation);
+    required this.cutoutRect,
+  });
 
   @override
   void paint(Canvas canvas, Size size) {
-    final double cutoutW = size.width * 0.82;
-    final double cutoutH = size.width * 0.40;
-    final double dx = (size.width - cutoutW) / 2;
-    final double dy = (size.height - cutoutH) / 2 - 40;
-    final rect = Rect.fromLTWH(dx, dy, cutoutW, cutoutH);
-    final rrect = RRect.fromRectAndRadius(rect, const Radius.circular(16));
+    final rrect = RRect.fromRectAndRadius(cutoutRect, const Radius.circular(4));
 
-    // 1. Dark overlay outside cutout
+    // 1. Dark overlay outside cutout (~72% black overlay)
     canvas.saveLayer(Rect.fromLTWH(0, 0, size.width, size.height), Paint());
 
     final overlayPaint = Paint()
-      ..color = const Color(0x9E000000)
+      ..color = const Color(0xB8000000)
       ..style = PaintingStyle.fill;
     canvas.drawRect(Rect.fromLTWH(0, 0, size.width, size.height), overlayPaint);
 
@@ -894,82 +895,16 @@ class ScannerOverlayPainter extends CustomPainter {
 
     canvas.restore();
 
-    // 2. Subtle frame border around cutout
-    final frameBorderPaint = Paint()
-      ..color = const Color(0x33FFFFFF)
+    // 2. Crisp solid white border around cutout (Spotify scanner style)
+    final whiteBorderPaint = Paint()
+      ..color = Colors.white
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.0;
-    canvas.drawRRect(rrect, frameBorderPaint);
-
-    // 3. Red corner brackets (Spotify code scanner style)
-    final cornerPaint = Paint()
-      ..color = const Color(0xFFEB1C24)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 3.5
-      ..strokeCap = StrokeCap.round;
-
-    const double corner = 28;
-    // Top-left
-    canvas.drawLine(Offset(dx, dy + corner), Offset(dx, dy), cornerPaint);
-    canvas.drawLine(Offset(dx, dy), Offset(dx + corner, dy), cornerPaint);
-
-    // Top-right
-    canvas.drawLine(Offset(rect.right - corner, dy), Offset(rect.right, dy), cornerPaint);
-    canvas.drawLine(Offset(rect.right, dy), Offset(rect.right, dy + corner), cornerPaint);
-
-    // Bottom-left
-    canvas.drawLine(Offset(dx, rect.bottom - corner), Offset(dx, rect.bottom), cornerPaint);
-    canvas.drawLine(Offset(dx, rect.bottom), Offset(dx + corner, rect.bottom), cornerPaint);
-
-    // Bottom-right
-    canvas.drawLine(Offset(rect.right - corner, rect.bottom), Offset(rect.right, rect.bottom), cornerPaint);
-    canvas.drawLine(Offset(rect.right, rect.bottom), Offset(rect.right, rect.bottom - corner), cornerPaint);
-
-    // 4. Subtle red laser scanning beam strictly inside cutout
-    if (isScanning && scanAnimation != null) {
-      final double progress = scanAnimation!.value;
-      final double lineY = dy + 8 + (cutoutH - 16) * progress;
-
-      canvas.save();
-      canvas.clipRRect(rrect);
-
-      // Red laser soft glow
-      final glowPaint = Paint()
-        ..shader = ui.Gradient.linear(
-          Offset(dx + 10, lineY),
-          Offset(rect.right - 10, lineY),
-          [
-            const Color(0x00EB1C24),
-            const Color(0x80EB1C24),
-            const Color(0x00EB1C24),
-          ],
-        )
-        ..strokeWidth = 6.0
-        ..style = PaintingStyle.stroke;
-      canvas.drawLine(Offset(dx + 10, lineY), Offset(rect.right - 10, lineY), glowPaint);
-
-      // Bright center laser line
-      final laserPaint = Paint()
-        ..shader = ui.Gradient.linear(
-          Offset(dx + 14, lineY),
-          Offset(rect.right - 14, lineY),
-          [
-            const Color(0x00FFFFFF),
-            const Color(0xFFFFFFFF),
-            const Color(0x00FFFFFF),
-          ],
-        )
-        ..strokeWidth = 1.5
-        ..style = PaintingStyle.stroke;
-      canvas.drawLine(Offset(dx + 14, lineY), Offset(rect.right - 14, lineY), laserPaint);
-
-      canvas.restore();
-    }
+      ..strokeWidth = 2.0;
+    canvas.drawRRect(rrect, whiteBorderPaint);
   }
 
   @override
   bool shouldRepaint(covariant ScannerOverlayPainter oldDelegate) {
-    return oldDelegate.isScanning != isScanning ||
-        oldDelegate.scanAnimation != scanAnimation;
+    return oldDelegate.cutoutRect != cutoutRect;
   }
 }

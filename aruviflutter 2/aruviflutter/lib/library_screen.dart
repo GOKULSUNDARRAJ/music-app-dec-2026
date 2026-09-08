@@ -8,7 +8,6 @@ import 'my_playlists_screen.dart';
 import 'downloaded_screen.dart';
 import 'custom_playlists_screen.dart';
 import 'followed_artists_screen.dart';
-import 'services/database_service.dart';
 import 'playlist_screen.dart';
 import 'recently_played_playlists_screen.dart';
 import 'models/artist_category.dart';
@@ -190,10 +189,27 @@ class _LibraryScreenState extends State<LibraryScreen> {
             padding: const EdgeInsets.only(right: 16.0),
             child: Center(
               child: InkWell(
-                onTap: () {
-                  Navigator.push(
-                    context,
-                    MaterialPageRoute(builder: (context) => const ScannerScreen()),
+                onTap: () async {
+                  final nav = Navigator.of(context);
+                  final playlist = await Navigator.of(context, rootNavigator: true).push<ArtistCategory>(
+                    MaterialPageRoute(
+                      fullscreenDialog: true,
+                      builder: (context) => const ScannerScreen(),
+                    ),
+                  );
+                  if (!mounted || playlist == null) return;
+                  nav.push(
+                    MaterialPageRoute(
+                      builder: (_) => PlaylistScreen(
+                        title: playlist.categoryName ?? 'Scanned Playlist',
+                        subtitle: playlist.songs.isNotEmpty
+                            ? '${playlist.songs.length} Songs'
+                            : 'Playlist',
+                        imageUrl: playlist.categoryImage ?? '',
+                        categoryId: playlist.categoryId ?? '',
+                        songs: playlist.songs,
+                      ),
+                    ),
                   );
                 },
                 borderRadius: BorderRadius.circular(16),
@@ -251,7 +267,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                 ),
               ),
             ),
-            ..._followedArtists.map((artist) => _buildArtistItem(artist)).toList(),
+            ..._followedArtists.map((artist) => _buildArtistItem(artist)),
           ],
         ],
       ),
