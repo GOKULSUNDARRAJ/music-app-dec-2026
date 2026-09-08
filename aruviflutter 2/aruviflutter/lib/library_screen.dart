@@ -200,6 +200,11 @@ class _LibraryScreenState extends State<LibraryScreen> {
                   );
                   if (!mounted || !context.mounted || result == null) return;
                   if (result is AudioModel) {
+                    final hasMiniPlayer = AudioService().currentSong != null;
+                    final double bottomMargin = hasMiniPlayer
+                        ? (AudioService().isAdPlaying ? 105.0 : 75.0)
+                        : 16.0;
+
                     ScaffoldMessenger.of(context).showSnackBar(
                       SnackBar(
                         content: Row(
@@ -222,6 +227,11 @@ class _LibraryScreenState extends State<LibraryScreen> {
                         backgroundColor: const Color(0xFF282828),
                         behavior: SnackBarBehavior.floating,
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                        margin: EdgeInsets.only(
+                          bottom: bottomMargin,
+                          left: 16.0,
+                          right: 16.0,
+                        ),
                         duration: const Duration(seconds: 2),
                       ),
                     );
