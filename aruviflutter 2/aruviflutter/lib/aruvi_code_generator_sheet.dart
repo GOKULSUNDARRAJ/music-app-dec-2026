@@ -358,14 +358,27 @@ class AruviCodeGeneratorSheet extends StatelessWidget {
                               padding: const EdgeInsets.symmetric(horizontal: 16),
                               child: Row(
                                 children: [
-                                  // Aruvi logo
-                                  Image.asset(
-                                    'assets/images/arivumusiclogo.png',
-                                    height: 30,
-                                    width: 30,
-                                    color: Colors.white,
-                                    errorBuilder: (_, __, ___) =>
-                                        const Icon(Icons.music_note, color: Colors.white, size: 30),
+                                  // Round Aruvi brand logo
+                                  Container(
+                                    width: 36,
+                                    height: 36,
+                                    decoration: const BoxDecoration(
+                                      shape: BoxShape.circle,
+                                      color: Colors.white,
+                                    ),
+                                    child: ClipOval(
+                                      child: Image.asset(
+                                        'assets/images/aruvi_round_logo.png',
+                                        width: 36,
+                                        height: 36,
+                                        fit: BoxFit.cover,
+                                        errorBuilder: (_, __, ___) => const Icon(
+                                          Icons.waves,
+                                          color: Color(0xFFEB1C24),
+                                          size: 22,
+                                        ),
+                                      ),
+                                    ),
                                   ),
                                   const SizedBox(width: 12),
                                   // Wave barcode
