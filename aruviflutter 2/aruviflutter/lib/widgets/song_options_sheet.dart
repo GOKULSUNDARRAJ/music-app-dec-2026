@@ -64,9 +64,26 @@ class _SongOptionsSheetState extends State<SongOptionsSheet> {
     );
   }
 
-  Widget _buildOptionTile(IconData icon, String title, VoidCallback onTap, {Color iconColor = Colors.white, Widget? trailing}) {
+  Widget _buildOptionTile(dynamic icon, String title, VoidCallback onTap, {Color iconColor = Colors.white, Widget? trailing}) {
+    Widget leadingWidget;
+    if (icon is IconData) {
+      leadingWidget = SizedBox(
+        width: 28,
+        height: 28,
+        child: Center(child: Icon(icon, color: iconColor, size: 28)),
+      );
+    } else if (icon is Widget) {
+      leadingWidget = SizedBox(
+        width: 28,
+        height: 28,
+        child: Center(child: icon),
+      );
+    } else {
+      leadingWidget = const SizedBox(width: 28, height: 28);
+    }
+
     return ListTile(
-      leading: Icon(icon, color: iconColor, size: 28),
+      leading: leadingWidget,
       title: Text(
         title,
         style: const TextStyle(color: Colors.white, fontSize: 16),
@@ -240,7 +257,7 @@ class _SongOptionsSheetState extends State<SongOptionsSheet> {
                       : null,
                 ),
                 _buildOptionTile(
-                  Icons.qr_code_2,
+                  const AruviWaveIcon(size: 26, color: Colors.white),
                   'Show Aruvi Code',
                   () {
                     Navigator.pop(context);

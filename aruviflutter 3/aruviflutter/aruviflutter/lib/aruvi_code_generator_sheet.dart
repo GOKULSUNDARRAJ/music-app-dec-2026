@@ -93,6 +93,77 @@ class WaveBarcodePainter extends CustomPainter {
 }
 
 // ──────────────────────────────────────────────
+// Wave code icon widget (matches Spotify soundwave / code icon)
+// ──────────────────────────────────────────────
+class AruviWaveIcon extends StatelessWidget {
+  final double size;
+  final Color color;
+
+  const AruviWaveIcon({
+    super.key,
+    this.size = 26,
+    this.color = Colors.white,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: size,
+      height: size,
+      child: CustomPaint(
+        painter: _AruviWaveIconPainter(color: color),
+      ),
+    );
+  }
+}
+
+class _AruviWaveIconPainter extends CustomPainter {
+  final Color color;
+
+  _AruviWaveIconPainter({required this.color});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = color
+      ..style = PaintingStyle.fill
+      ..isAntiAlias = true;
+
+    // 6 bars with relative heights matching Spotify's code icon:
+    // Bar 1: 42%, Bar 2: 92% (tallest), Bar 3: 58%, Bar 4: 35% (shortest), Bar 5: 72%, Bar 6: 42%
+    const barFactors = [0.42, 0.92, 0.58, 0.35, 0.72, 0.42];
+    final barCount = barFactors.length;
+
+    final barWidth = size.width * 0.095;
+    final totalBarsWidth = barCount * barWidth;
+    final remainingSpace = size.width - totalBarsWidth;
+    final spacing = remainingSpace / (barCount - 1);
+
+    final centerY = size.height / 2;
+
+    for (int i = 0; i < barCount; i++) {
+      final x = i * (barWidth + spacing) + barWidth / 2;
+      final barHeight = size.height * barFactors[i];
+
+      final rect = RRect.fromRectAndRadius(
+        Rect.fromCenter(
+          center: Offset(x, centerY),
+          width: barWidth,
+          height: barHeight,
+        ),
+        Radius.circular(barWidth / 2),
+      );
+
+      canvas.drawRRect(rect, paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _AruviWaveIconPainter oldDelegate) =>
+      oldDelegate.color != color;
+}
+
+// ──────────────────────────────────────────────
 // Bottom sheet UI
 // ──────────────────────────────────────────────
 class AruviCodeGeneratorSheet extends StatelessWidget {
