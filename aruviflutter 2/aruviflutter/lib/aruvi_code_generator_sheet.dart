@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
@@ -7,6 +8,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'models/audio_model.dart';
+import 'services/audio_service.dart';
 
 // ──────────────────────────────────────────────
 // Wave code generator: high-entropy MurmurHash3 barcode generator
@@ -248,6 +250,9 @@ class _AruviCodeGeneratorSheetState extends State<AruviCodeGeneratorSheet> {
   final GlobalKey _cardKey = GlobalKey();
   bool _isSaving = false;
   bool _isSharing = false;
+  String? _statusMessage;
+  bool _isErrorStatus = false;
+  Timer? _statusTimer;
 
   @override
   void initState() {
@@ -256,6 +261,57 @@ class _AruviCodeGeneratorSheetState extends State<AruviCodeGeneratorSheet> {
     SharedPreferences.getInstance().then((prefs) {
       prefs.setString('last_aruvi_code_id', widget.categoryId);
     });
+  }
+
+  @override
+  void dispose() {
+    _statusTimer?.cancel();
+    super.dispose();
+  }
+
+  void _scheduleStatusClear() {
+    _statusTimer?.cancel();
+    _statusTimer = Timer(const Duration(seconds: 4), () {
+      if (mounted) {
+        setState(() => _statusMessage = null);
+      }
+    });
+  }
+
+  void _showFloatingSnackBar(String message, {bool isError = false}) {
+    final hasMiniPlayer = AudioService().currentSong != null;
+    // Standard bottom nav is ~60px, mini player is ~70px.
+    // If mini player is active, float above it cleanly.
+    final double bottomMargin = hasMiniPlayer
+        ? (AudioService().isAdPlaying ? 170.0 : 140.0)
+        : 75.0;
+
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Row(
+          children: [
+            Icon(
+              isError ? Icons.error_outline : Icons.check_circle,
+              color: isError ? Colors.red : Colors.green,
+              size: 20,
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                message,
+                style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+              ),
+            ),
+          ],
+        ),
+        backgroundColor: const Color(0xFF282828),
+        behavior: SnackBarBehavior.floating,
+        margin: EdgeInsets.only(bottom: bottomMargin, left: 16, right: 16),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+        duration: const Duration(seconds: 3),
+      ),
+    );
   }
 
   Future<Uint8List?> _capturePng() async {
@@ -279,13 +335,12 @@ class _AruviCodeGeneratorSheetState extends State<AruviCodeGeneratorSheet> {
       final bytes = await _capturePng();
       if (bytes == null) {
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('Failed to capture card image'),
-              backgroundColor: Color(0xFF282828),
-              behavior: SnackBarBehavior.floating,
-            ),
-          );
+          setState(() {
+            _statusMessage = 'Failed to capture image';
+            _isErrorStatus = true;
+          });
+          _scheduleStatusClear();
+          _showFloatingSnackBar('Failed to capture card image', isError: true);
         }
         return;
       }
@@ -346,37 +401,26 @@ class _AruviCodeGeneratorSheetState extends State<AruviCodeGeneratorSheet> {
         final folderName = savedPath.contains('Pictures')
             ? 'Pictures/Aruvi'
             : (savedPath.contains('Download') ? 'Downloads' : 'Gallery');
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Row(
-              children: [
-                const Icon(Icons.check_circle, color: Colors.green, size: 20),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    'Saved to $folderName',
-                    style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
-                  ),
-                ),
-              ],
-            ),
-            backgroundColor: const Color(0xFF282828),
-            behavior: SnackBarBehavior.floating,
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-            duration: const Duration(seconds: 3),
-          ),
-        );
+
+        // 1. Show in bottom sheet also
+        setState(() {
+          _statusMessage = 'Saved to $folderName';
+          _isErrorStatus = false;
+        });
+        _scheduleStatusClear();
+
+        // 2. Show floating snackbar cleanly above the mini player
+        _showFloatingSnackBar('Saved to $folderName', isError: false);
       }
     } catch (e) {
       debugPrint('Save image error: $e');
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Error saving image: $e'),
-            backgroundColor: Colors.red[800],
-            behavior: SnackBarBehavior.floating,
-          ),
-        );
+        setState(() {
+          _statusMessage = 'Error saving image';
+          _isErrorStatus = true;
+        });
+        _scheduleStatusClear();
+        _showFloatingSnackBar('Error saving image: $e', isError: true);
       }
     } finally {
       if (mounted) setState(() => _isSaving = false);
@@ -391,13 +435,12 @@ class _AruviCodeGeneratorSheetState extends State<AruviCodeGeneratorSheet> {
       final bytes = await _capturePng();
       if (bytes == null) {
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('Failed to capture card image for sharing'),
-              backgroundColor: Color(0xFF282828),
-              behavior: SnackBarBehavior.floating,
-            ),
-          );
+          setState(() {
+            _statusMessage = 'Failed to capture image';
+            _isErrorStatus = true;
+          });
+          _scheduleStatusClear();
+          _showFloatingSnackBar('Failed to capture card image for sharing', isError: true);
         }
         return;
       }
@@ -419,13 +462,12 @@ class _AruviCodeGeneratorSheetState extends State<AruviCodeGeneratorSheet> {
     } catch (e) {
       debugPrint('Share image error: $e');
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Error sharing image: $e'),
-            backgroundColor: Colors.red[800],
-            behavior: SnackBarBehavior.floating,
-          ),
-        );
+        setState(() {
+          _statusMessage = 'Error sharing image';
+          _isErrorStatus = true;
+        });
+        _scheduleStatusClear();
+        _showFloatingSnackBar('Error sharing image: $e', isError: true);
       }
     } finally {
       if (mounted) setState(() => _isSharing = false);
@@ -597,7 +639,51 @@ class _AruviCodeGeneratorSheetState extends State<AruviCodeGeneratorSheet> {
                 ),
               ),
 
-              const SizedBox(height: 30),
+              // In-sheet status notification (shows inside bottom sheet also)
+              AnimatedSize(
+                duration: const Duration(milliseconds: 250),
+                curve: Curves.easeInOut,
+                child: _statusMessage != null
+                    ? Container(
+                        margin: const EdgeInsets.only(top: 14, bottom: 14),
+                        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF282828),
+                          borderRadius: BorderRadius.circular(25),
+                          border: Border.all(
+                            color: _isErrorStatus ? Colors.red.withValues(alpha: 0.5) : Colors.white24,
+                            width: 1,
+                          ),
+                          boxShadow: [
+                            BoxShadow(
+                              color: Colors.black.withValues(alpha: 0.4),
+                              blurRadius: 10,
+                              offset: const Offset(0, 4),
+                            ),
+                          ],
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              _isErrorStatus ? Icons.error_outline : Icons.check_circle,
+                              color: _isErrorStatus ? Colors.red : Colors.green,
+                              size: 20,
+                            ),
+                            const SizedBox(width: 10),
+                            Text(
+                              _statusMessage!,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontWeight: FontWeight.bold,
+                                fontSize: 14,
+                              ),
+                            ),
+                          ],
+                        ),
+                      )
+                    : const SizedBox(height: 30),
+              ),
 
               // Action buttons
               Row(
