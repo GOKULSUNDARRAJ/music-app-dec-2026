@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'package:flutter/material.dart';
 
 // ──────────────────────────────────────────────
@@ -97,14 +98,16 @@ class WaveBarcodePainter extends CustomPainter {
 class AruviCodeGeneratorSheet extends StatelessWidget {
   final String categoryId;
   final String title;
+  final String? subtitle;
   final String? imageUrl;
 
   const AruviCodeGeneratorSheet({
-    Key? key,
+    super.key,
     required this.categoryId,
     required this.title,
+    this.subtitle,
     this.imageUrl,
-  }) : super(key: key);
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -132,15 +135,34 @@ class AruviCodeGeneratorSheet extends StatelessWidget {
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   Expanded(
-                    child: Text(
-                      title,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 22,
-                        fontWeight: FontWeight.bold,
-                      ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          title,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 22,
+                            fontWeight: FontWeight.bold,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        if (subtitle != null && subtitle!.trim().isNotEmpty)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 4.0),
+                            child: Text(
+                              subtitle!,
+                              style: const TextStyle(
+                                color: Colors.white70,
+                                fontSize: 14,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                      ],
                     ),
                   ),
                   GestureDetector(
@@ -170,9 +192,28 @@ class AruviCodeGeneratorSheet extends StatelessWidget {
                         children: [
                           // Album art
                           Positioned.fill(
-                            child: imageUrl != null && imageUrl!.isNotEmpty
-                                ? Image.network(imageUrl!, fit: BoxFit.cover)
-                                : Container(color: Colors.grey[800]),
+                            child: (imageUrl != null && imageUrl!.isNotEmpty)
+                                ? (imageUrl!.startsWith('http')
+                                    ? Image.network(
+                                        imageUrl!,
+                                        fit: BoxFit.cover,
+                                        errorBuilder: (_, __, ___) => Container(
+                                          color: Colors.grey[850],
+                                          child: const Icon(Icons.music_note, color: Colors.white24, size: 64),
+                                        ),
+                                      )
+                                    : Image.file(
+                                        File(imageUrl!),
+                                        fit: BoxFit.cover,
+                                        errorBuilder: (_, __, ___) => Container(
+                                          color: Colors.grey[850],
+                                          child: const Icon(Icons.music_note, color: Colors.white24, size: 64),
+                                        ),
+                                      ))
+                                : Container(
+                                    color: Colors.grey[850],
+                                    child: const Icon(Icons.music_note, color: Colors.white24, size: 64),
+                                  ),
                           ),
 
                           // Red wave banner at bottom

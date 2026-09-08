@@ -4,6 +4,7 @@ import '../services/audio_service.dart';
 import '../services/download_service.dart';
 import '../services/database_service.dart';
 import '../queue_screen.dart';
+import '../aruvi_code_generator_sheet.dart';
 import 'add_to_playlist_sheet.dart';
 
 class SongOptionsSheet extends StatefulWidget {
@@ -87,19 +88,37 @@ class _SongOptionsSheetState extends State<SongOptionsSheet> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-          // Header without Cover Art
+          // Header
           Padding(
-            padding: const EdgeInsets.only(top: 30, left: 20, right: 20, bottom: 20),
-            child: Text(
-              widget.song.audioName ?? 'Unknown Song',
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 20,
-                fontWeight: FontWeight.bold,
-              ),
-              textAlign: TextAlign.center,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
+            padding: const EdgeInsets.only(top: 24, left: 20, right: 20, bottom: 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  widget.song.audioName ?? 'Unknown Song',
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 20,
+                    fontWeight: FontWeight.bold,
+                  ),
+                  textAlign: TextAlign.center,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                if (widget.song.displaySubtitle != 'Unknown Artist') ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    widget.song.displaySubtitle,
+                    style: const TextStyle(
+                      color: Colors.white54,
+                      fontSize: 14,
+                    ),
+                    textAlign: TextAlign.center,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ],
+              ],
             ),
           ),
           
@@ -219,6 +238,29 @@ class _SongOptionsSheetState extends State<SongOptionsSheet> {
                           child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)
                         )
                       : null,
+                ),
+                _buildOptionTile(
+                  Icons.qr_code_2,
+                  'Show Aruvi Code',
+                  () {
+                    Navigator.pop(context);
+                    final rawId = widget.song.songId ?? widget.song.categoryId ?? '0';
+                    final codeId = (rawId.startsWith('song_') || rawId.startsWith('cat_'))
+                        ? rawId
+                        : 'song_$rawId';
+                    showModalBottomSheet(
+                      context: context,
+                      backgroundColor: Colors.transparent,
+                      isScrollControlled: true,
+                      useRootNavigator: true,
+                      builder: (context) => AruviCodeGeneratorSheet(
+                        categoryId: codeId,
+                        title: widget.song.audioName ?? 'Unknown Song',
+                        subtitle: widget.song.displaySubtitle,
+                        imageUrl: widget.song.imageUrl,
+                      ),
+                    );
+                  },
                 ),
               ],
             ),

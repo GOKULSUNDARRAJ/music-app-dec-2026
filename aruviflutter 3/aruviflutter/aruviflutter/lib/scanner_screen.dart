@@ -8,6 +8,7 @@ import 'dart:ui' as ui;
 import 'dart:typed_data';
 import 'playlist_screen.dart';
 import 'models/artist_category.dart';
+import 'services/audio_service.dart';
 import 'aruvi_code_generator_sheet.dart' show AruviCodeUtils;
 
 
@@ -502,6 +503,21 @@ class _ScannerScreenState extends State<ScannerScreen>
 
     final playlist = _playlistMap[resolvedCatId];
     if (playlist != null && mounted) {
+      if (matchedId.startsWith('song_') && playlist.songs.isNotEmpty) {
+        final foundIndex = playlist.songs.indexWhere((s) {
+          final sId = (s.songId ?? '').toLowerCase();
+          final cleanSId = sId.startsWith('song_') ? sId : 'song_$sId';
+          return cleanSId == matchedId;
+        });
+        if (foundIndex != -1) {
+          AudioService().playSongs(
+            playlist.songs,
+            initialIndex: foundIndex,
+            playlistName: playlist.categoryName ?? 'Scanned',
+          );
+        }
+      }
+
       if (widget.onPlaylistScanned != null) {
         Navigator.of(context).pop();
         widget.onPlaylistScanned!(playlist);
