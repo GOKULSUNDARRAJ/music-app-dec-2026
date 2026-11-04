@@ -428,10 +428,16 @@ class CarPlayAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandle
               _closeControl,
               MediaControl.skipToNext,
             ],
-      systemActions: const {
+            systemActions: const {
         MediaAction.seek,
         MediaAction.seekForward,
         MediaAction.seekBackward,
+        MediaAction.play,
+        MediaAction.pause,
+        MediaAction.playPause,
+        MediaAction.stop,
+        MediaAction.skipToNext,
+        MediaAction.skipToPrevious,
       },
       androidCompactActionIndices: const [0, 1, 3],
       processingState: isAdPlaying

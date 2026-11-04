@@ -6,6 +6,8 @@ import 'recently_played_playlists_screen.dart';
 import 'settings_screen.dart';
 import 'privacy_policy_screen.dart';
 import 'services/audio_service.dart';
+import 'link_tv_screen.dart';
+import 'linked_devices_screen.dart';
 
 class CustomDrawer extends StatefulWidget {
   const CustomDrawer({super.key});
@@ -146,6 +148,22 @@ class _CustomDrawerState extends State<CustomDrawer> {
               icon: Icons.campaign_outlined, // Megaphone
               title: 'Your Updates',
               onTap: () {},
+            ),
+            _buildDrawerItem(
+              icon: Icons.tv_rounded,
+              title: 'Link TV Device',
+              onTap: () {
+                Navigator.pop(context);
+                Navigator.push(context, MaterialPageRoute(builder: (_) => const LinkTvScreen()));
+              },
+            ),
+            _buildDrawerItem(
+              icon: Icons.devices_outlined,
+              title: 'Linked TV Devices',
+              onTap: () {
+                Navigator.pop(context);
+                Navigator.push(context, MaterialPageRoute(builder: (_) => const LinkedDevicesScreen()));
+              },
             ),
             _buildDrawerItem(
               icon: Icons.settings_outlined,

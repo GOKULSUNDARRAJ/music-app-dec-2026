@@ -3,8 +3,8 @@ import 'package:cached_network_image/cached_network_image.dart';
 
 /// A safe network image widget that:
 /// - Uses CachedNetworkImage to avoid repeated downloads
+/// - Renders immediately from memory/disk cache with zero fade/spinner delay
 /// - Gracefully handles AVIF/WebP decode failures on Android < 12
-/// - Shows a placeholder while loading and a fallback icon on error
 class SafeNetworkImage extends StatelessWidget {
   final String? url;
   final double? width;
@@ -27,6 +27,25 @@ class SafeNetworkImage extends StatelessWidget {
     this.memCacheHeight,
   }) : super(key: key);
 
+  static String normalizeUrl(String? rawUrl) {
+    if (rawUrl == null || rawUrl.trim().isEmpty) return '';
+    String cleanUrl = rawUrl.trim();
+    if (cleanUrl.startsWith('/uploads/')) {
+      cleanUrl = 'http://aruvi.thirai.net$cleanUrl';
+    } else if (cleanUrl.startsWith('uploads/')) {
+      cleanUrl = 'http://aruvi.thirai.net/$cleanUrl';
+    } else if (cleanUrl.contains('192.168.0.188:3000')) {
+      cleanUrl = cleanUrl
+          .replaceAll('http://192.168.0.188:3000', 'http://aruvi.thirai.net')
+          .replaceAll('https://192.168.0.188:3000', 'http://aruvi.thirai.net');
+    } else if (cleanUrl.contains('localhost:3000')) {
+      cleanUrl = cleanUrl
+          .replaceAll('http://localhost:3000', 'http://aruvi.thirai.net')
+          .replaceAll('https://localhost:3000', 'http://aruvi.thirai.net');
+    }
+    return cleanUrl;
+  }
+
   @override
   Widget build(BuildContext context) {
     final Widget fallback = placeholder ??
@@ -37,30 +56,21 @@ class SafeNetworkImage extends StatelessWidget {
           child: const Icon(Icons.music_note, color: Colors.white54, size: 32),
         );
 
-    if (url == null || url!.isEmpty) return _wrap(fallback);
+    final String cleanUrl = normalizeUrl(url);
+    if (cleanUrl.isEmpty) return _wrap(fallback);
 
     final Widget image = CachedNetworkImage(
-      imageUrl: url!,
+      imageUrl: cleanUrl,
       width: width,
       height: height,
       fit: fit,
-      memCacheWidth: memCacheWidth,
-      memCacheHeight: memCacheHeight,
+      fadeInDuration: Duration.zero,
+      fadeOutDuration: Duration.zero,
       placeholder: (context, url) => _wrap(
         Container(
           width: width,
           height: height,
           color: const Color(0xFF2B2B2B),
-          child: const Center(
-            child: SizedBox(
-              width: 20,
-              height: 20,
-              child: CircularProgressIndicator(
-                strokeWidth: 2,
-                color: Color(0xFFEB1C24),
-              ),
-            ),
-          ),
         ),
       ),
       errorWidget: (context, url, error) {

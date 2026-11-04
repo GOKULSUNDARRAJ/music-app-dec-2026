@@ -9,89 +9,125 @@ class QueueScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      decoration: const BoxDecoration(
-        color: Color(0xFF1E1E1E),
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
-      constraints: BoxConstraints(
-        maxHeight: MediaQuery.of(context).size.height * 0.9,
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          // Handle bar
-          Center(
-            child: Container(
-              margin: const EdgeInsets.only(top: 12, bottom: 8),
-              width: 40,
-              height: 4,
-              decoration: BoxDecoration(
-                color: Colors.white24,
-                borderRadius: BorderRadius.circular(2),
+    return RepaintBoundary(
+      child: Container(
+        decoration: const BoxDecoration(
+          color: Color(0xFF1E1E1E),
+          borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+        ),
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.of(context).size.height * 0.9,
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            // Handle bar
+            Center(
+              child: Container(
+                margin: const EdgeInsets.only(top: 12, bottom: 8),
+                width: 40,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: Colors.white24,
+                  borderRadius: BorderRadius.circular(2),
+                ),
               ),
             ),
-          ),
-          const Padding(
-            padding: EdgeInsets.symmetric(vertical: 8),
-            child: Text(
-              'Queue',
-              textAlign: TextAlign.center,
-              style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold),
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 8),
+              child: Text(
+                'Queue',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold),
+              ),
             ),
-          ),
-          const Divider(color: Colors.white24, height: 1),
-          Expanded(
-            child: AnimatedBuilder(
-              animation: AudioService(),
-              builder: (context, child) {
-                final audioService = AudioService();
-                final currentSong = audioService.currentSong;
-                final queue = audioService.queue;
-                final upcoming = audioService.upcomingPlaylist;
-                final playlistName = audioService.currentPlaylistName ?? 'Playlist';
+            const Divider(color: Colors.white24, height: 1),
+            Expanded(
+              child: AnimatedBuilder(
+                animation: AudioService(),
+                builder: (context, child) {
+                  final audioService = AudioService();
+                  final currentSong = audioService.currentSong;
+                  final queue = audioService.queue;
+                  final upcoming = audioService.upcomingPlaylist;
+                  final playlistName = audioService.currentPlaylistName ?? 'Playlist';
 
-                return SingleChildScrollView(
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      if (currentSong != null) ...[
-                        const Text(
-                          'Now Playing',
-                          style: TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.bold),
+                  return CustomScrollView(
+                    slivers: [
+                      if (currentSong != null)
+                        SliverPadding(
+                          padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                          sliver: SliverToBoxAdapter(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Text(
+                                  'Now Playing',
+                                  style: TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.bold),
+                                ),
+                                const SizedBox(height: 16),
+                                _buildSongTile(context, currentSong, isPlaying: true),
+                                const SizedBox(height: 16),
+                              ],
+                            ),
+                          ),
                         ),
-                        const SizedBox(height: 16),
-                        _buildSongTile(context, currentSong, isPlaying: true),
-                        const SizedBox(height: 32),
-                      ],
-
                       if (queue.isNotEmpty) ...[
-                        const Text(
-                          'Next in queue',
-                          style: TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.bold),
+                        const SliverPadding(
+                          padding: EdgeInsets.fromLTRB(16, 16, 16, 16),
+                          sliver: SliverToBoxAdapter(
+                            child: Text(
+                              'Next in queue',
+                              style: TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.bold),
+                            ),
+                          ),
                         ),
-                        const SizedBox(height: 16),
-                        ...queue.asMap().entries.map((entry) => _buildSongTile(context, entry.value, index: entry.key, isQueueItem: true)).toList(),
-                        const SizedBox(height: 32),
+                        SliverPadding(
+                          padding: const EdgeInsets.symmetric(horizontal: 16),
+                          sliver: SliverList(
+                            delegate: SliverChildBuilderDelegate(
+                              (context, index) => _buildSongTile(
+                                context,
+                                queue[index],
+                                index: index,
+                                isQueueItem: true,
+                              ),
+                              childCount: queue.length,
+                            ),
+                          ),
+                        ),
                       ],
-
                       if (upcoming.isNotEmpty) ...[
-                        Text(
-                          'Next from: $playlistName',
-                          style: TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.bold),
+                        SliverPadding(
+                          padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
+                          sliver: SliverToBoxAdapter(
+                            child: Text(
+                              'Next from: $playlistName',
+                              style: const TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.bold),
+                            ),
+                          ),
                         ),
-                        const SizedBox(height: 16),
-                        ...upcoming.asMap().entries.map((entry) => _buildSongTile(context, entry.value, index: entry.key)).toList(),
-                        const SizedBox(height: 32),
+                        SliverPadding(
+                          padding: const EdgeInsets.fromLTRB(16, 0, 16, 32),
+                          sliver: SliverList(
+                            delegate: SliverChildBuilderDelegate(
+                              (context, index) => _buildSongTile(
+                                context,
+                                upcoming[index],
+                                index: index,
+                              ),
+                              childCount: upcoming.length,
+                            ),
+                          ),
+                        ),
                       ],
                     ],
-                  ),
-                );
-              },
+                  );
+                },
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -145,6 +181,13 @@ class QueueScreen extends StatelessWidget {
                 context: context,
                 backgroundColor: Colors.transparent,
                 isScrollControlled: true,
+                useRootNavigator: true,
+                sheetAnimationStyle: AnimationStyle(
+                  duration: const Duration(milliseconds: 260),
+                  reverseDuration: const Duration(milliseconds: 200),
+                  curve: Curves.easeOutCubic,
+                  reverseCurve: Curves.easeInCubic,
+                ),
                 builder: (context) => SongOptionsSheet(song: song),
               );
             },
@@ -168,12 +211,14 @@ class QueueScreen extends StatelessWidget {
         padding: const EdgeInsets.only(left: 20.0),
         child: const Icon(Icons.playlist_add, color: Colors.white, size: 30),
       ),
-      secondaryBackground: isQueueItem ? Container(
-        color: Colors.red,
-        alignment: Alignment.centerRight,
-        padding: const EdgeInsets.only(right: 20.0),
-        child: const Icon(Icons.remove_circle_outline, color: Colors.white, size: 30),
-      ) : const SizedBox(),
+      secondaryBackground: isQueueItem
+          ? Container(
+              color: Colors.red,
+              alignment: Alignment.centerRight,
+              padding: const EdgeInsets.only(right: 20.0),
+              child: const Icon(Icons.remove_circle_outline, color: Colors.white, size: 30),
+            )
+          : const SizedBox(),
       confirmDismiss: (direction) async {
         if (direction == DismissDirection.startToEnd) {
           AudioService().addToQueue(song);

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'package:flutter/services.dart';
 import 'package:video_player/video_player.dart';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
@@ -20,10 +21,22 @@ class AudioService extends ChangeNotifier {
     _init();
   }
 
-  final AudioPlayer _player = AudioPlayer();
+  final AudioPlayer _player = AudioPlayer(
+    handleInterruptions: false,
+    handleAudioSessionActivation: false,
+  );
   AudioPlayer get player => _player;
   VideoPlayerController? _adPlayer; // Secondary player for ads
   ConcatenatingAudioSource? _audioSource;
+
+  /// Notifies listeners ONLY when the active song, play/pause state, queue, or mode changes
+  /// (ignores high-frequency positionStream / bufferedPositionStream ticks).
+  final ValueNotifier<int> songOrStateChanged = ValueNotifier<int>(0);
+
+  void _notifySongOrStateChanged() {
+    songOrStateChanged.value++;
+    notifyListeners();
+  }
   
   List<AudioModel> _playlist = [];
   List<AudioModel> get playlist => _playlist;
@@ -61,10 +74,50 @@ class AudioService extends ChangeNotifier {
 
   InterstitialAd? _googleInterstitialAd;
   bool _isGoogleAdLoading = false;
+  bool isGoogleAdsEnabled = true;
+
+  Future<void> fetchAdSettings() async {
+    try {
+      final response = await http.get(
+        Uri.parse('http://aruvi.thirai.net/api/ad/settings'),
+      ).timeout(const Duration(seconds: 5));
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body);
+        if (data is Map && data.containsKey('googleAdsEnabled')) {
+          final bool newStatus = data['googleAdsEnabled'] == true;
+          if (isGoogleAdsEnabled != newStatus) {
+            isGoogleAdsEnabled = newStatus;
+            if (!isGoogleAdsEnabled && _googleInterstitialAd != null) {
+              _googleInterstitialAd?.dispose();
+              _googleInterstitialAd = null;
+            }
+          }
+        }
+        if (data['status'] == true && data.containsKey('googleAdsEnabled')) {
+          final bool newStatus = data['googleAdsEnabled'] == true;
+          if (isGoogleAdsEnabled != newStatus) {
+            isGoogleAdsEnabled = newStatus;
+            debugPrint('Google Ads enabled status updated: $isGoogleAdsEnabled');
+            if (!isGoogleAdsEnabled && _googleInterstitialAd != null) {
+              _googleInterstitialAd?.dispose();
+              _googleInterstitialAd = null;
+            }
+            _notifySongOrStateChanged();
+          }
+        }
+      }
+    } catch (e) {
+      debugPrint('Error fetching ad settings: $e');
+    }
+  }
 
   AudioModel? get currentSong => _currentIndex >= 0 && _currentIndex < _playlist.length ? _playlist[_currentIndex] : null;
   String? get currentPlaylistName => _currentPlaylistName;
   bool get isPlaying => isAdPlaying ? (_adPlayer?.value.isPlaying ?? false) : _player.playing;
+  bool get isBufferingOrLoading =>
+      !isAdPlaying &&
+      (_player.processingState == ProcessingState.loading ||
+          _player.processingState == ProcessingState.buffering);
   Duration get position => isAdPlaying ? (_adPlayer?.value.position ?? Duration.zero) : _player.position;
   Duration get duration => isAdPlaying ? (_adPlayer?.value.duration ?? Duration.zero) : (_player.duration ?? Duration.zero);
   
@@ -94,41 +147,53 @@ class AudioService extends ChangeNotifier {
   Future<void> toggleRepeatOne() async {
     _loopMode = _loopMode == LoopMode.off ? LoopMode.one : LoopMode.off;
     await _player.setLoopMode(_loopMode);
-    notifyListeners();
+    _notifySongOrStateChanged();
   }
 
   Future<void> setClipDuration(Duration duration) async {
     _clipDuration = duration;
-    notifyListeners();
+    _notifySongOrStateChanged();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setInt('clip_duration_seconds', duration.inSeconds);
   }
 
   void _init() {
+    fetchAdSettings();
     SharedPreferences.getInstance().then((prefs) {
       final savedClipDuration = prefs.getInt('clip_duration_seconds');
       if (savedClipDuration != null) {
         _clipDuration = Duration(seconds: savedClipDuration);
-        notifyListeners();
+        _notifySongOrStateChanged();
       }
     });
 
     _player.playbackEventStream.listen((event) {}, onError: (Object e, StackTrace stackTrace) {
       debugPrint('Audio stream error occurred: $e');
       _player.pause();
-      notifyListeners();
+      _notifySongOrStateChanged();
     });
 
     _player.playerStateStream.listen((state) {
       if (state.processingState == ProcessingState.completed) {
+        if (currentSong != null) {
+          _sendTelemetryEvent(
+            eventType: 'complete',
+            songId: currentSong!.songId,
+            categoryId: currentSong!.categoryId,
+            listenDuration: _player.duration?.inSeconds ?? 0,
+            completionPercent: 100.0,
+          );
+        }
         if (_isClipModeActive && _currentIndex < _playlist.length - 1) {
           _player.seekToNext();
         }
       }
-      notifyListeners();
+      _notifySongOrStateChanged();
     });
 
     int lastSavedPositionInSeconds = 0;
+    int lastNotifiedPositionMs = -1000;
+    int lastNotifiedBufferedMs = -1000;
 
     _player.positionStream.listen((pos) {
       final seconds = pos.inSeconds;
@@ -156,17 +221,48 @@ class AudioService extends ChangeNotifier {
         }
       }
 
-      notifyListeners();
+      // Throttle UI notifications to ~200ms intervals so position ticks don't saturate animations
+      final posMs = pos.inMilliseconds;
+      if ((posMs - lastNotifiedPositionMs).abs() >= 200) {
+        lastNotifiedPositionMs = posMs;
+        notifyListeners();
+      }
     });
 
-    _player.bufferedPositionStream.listen((_) {
-      notifyListeners();
+    _player.bufferedPositionStream.listen((bufPos) {
+      final bufMs = bufPos.inMilliseconds;
+      if ((bufMs - lastNotifiedBufferedMs).abs() >= 1000) {
+        lastNotifiedBufferedMs = bufMs;
+        notifyListeners();
+      }
     });
 
     _player.currentIndexStream.listen((index) {
       if (index != null && index != _currentIndex) {
-        if (_currentIndex != -1) {
+        if (_currentIndex != -1 && _currentIndex < _playlist.length) {
           _checkForAd();
+
+          final prevSong = _playlist[_currentIndex];
+          final pos = _player.position.inSeconds;
+          final dur = _player.duration?.inSeconds ?? 0;
+          final pct = dur > 0 ? (pos / dur) * 100.0 : 0.0;
+          if (pos < 20 && dur >= 30) {
+            _sendTelemetryEvent(
+              eventType: 'skip',
+              songId: prevSong.songId,
+              categoryId: prevSong.categoryId,
+              listenDuration: pos,
+              completionPercent: pct,
+            );
+          } else if (pct >= 80.0) {
+            _sendTelemetryEvent(
+              eventType: 'complete',
+              songId: prevSong.songId,
+              categoryId: prevSong.categoryId,
+              listenDuration: pos,
+              completionPercent: pct,
+            );
+          }
         }
         
         // Queue cleanup logic
@@ -177,18 +273,59 @@ class AudioService extends ChangeNotifier {
         }
         
         _currentIndex = index;
+        if (_currentIndex >= 0 && _currentIndex < _playlist.length) {
+          final newSong = _playlist[_currentIndex];
+          _sendTelemetryEvent(
+            eventType: 'play',
+            songId: newSong.songId,
+            categoryId: newSong.categoryId,
+            listenDuration: 0,
+            completionPercent: 0.0,
+          );
+        }
+
         _isClipModeActive = false; // Reset clip mode when song changes
         lastSavedPositionInSeconds = 0; // Reset saved position for new song
         SharedPreferences.getInstance().then((prefs) {
           prefs.setInt('last_position', 0);
         });
         _saveState();
-        notifyListeners();
+        _notifySongOrStateChanged();
         _refreshCurrentSongLyrics();
       }
     });
 
     _restoreState();
+  }
+
+  void _sendTelemetryEvent({
+    required String eventType,
+    String? songId,
+    String? categoryId,
+    int? listenDuration,
+    double? completionPercent,
+  }) {
+    if (songId == null) return;
+    SharedPreferences.getInstance().then((prefs) {
+      final token = prefs.getString('access_token') ?? '';
+      if (token.isEmpty) return;
+      final authHeader = token.startsWith('Bearer ') ? token : 'Bearer $token';
+
+      http.post(
+        Uri.parse('http://aruvi.thirai.net/api/user/track-event'),
+        headers: {
+          'Authorization': authHeader,
+          'Content-Type': 'application/json',
+        },
+        body: json.encode({
+          'eventType': eventType,
+          'songId': songId,
+          if (categoryId != null) 'categoryId': categoryId,
+          'listenDuration': listenDuration ?? 0,
+          'completionPercent': completionPercent ?? 0.0,
+        }),
+      ).catchError((_) => http.Response('', 500));
+    }).catchError((_) {});
   }
 
   Future<void> _saveState() async {
@@ -207,7 +344,22 @@ class AudioService extends ChangeNotifier {
     }
   }
 
-  AudioSource _createAudioSource(AudioModel song, {String? localPath}) {
+  static String normalizeAudioUrl(String? url) {
+    if (url == null || url.trim().isEmpty) return '';
+    String clean = url.trim();
+    clean = clean.replaceAll('http://192.168.0.188:3000', 'http://aruvi.thirai.net');
+    clean = clean.replaceAll('https://192.168.0.188:3000', 'http://aruvi.thirai.net');
+    clean = clean.replaceAll('http://localhost:3000', 'http://aruvi.thirai.net');
+    clean = clean.replaceAll('https://localhost:3000', 'http://aruvi.thirai.net');
+    if (clean.startsWith('/uploads/')) {
+      clean = 'http://aruvi.thirai.net$clean';
+    } else if (clean.startsWith('uploads/')) {
+      clean = 'http://aruvi.thirai.net/$clean';
+    }
+    return clean;
+  }
+
+  AudioSource _createAudioSource(AudioModel song, {String? localPath, String? fallbackArtworkUrl}) {
     Duration? songDuration;
     if (song.durationInMillis != null && song.durationInMillis! > 0) {
       songDuration = Duration(milliseconds: song.durationInMillis!);
@@ -225,19 +377,35 @@ class AudioService extends ChangeNotifier {
       }
     }
 
+    String? validArtUrl;
+    if (song.imageUrl != null && song.imageUrl!.trim().isNotEmpty) {
+      final trimmed = song.imageUrl!.trim();
+      if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+        validArtUrl = trimmed;
+      }
+    }
+    if (validArtUrl == null && fallbackArtworkUrl != null && fallbackArtworkUrl.trim().isNotEmpty) {
+      final trimmed = fallbackArtworkUrl.trim();
+      if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+        validArtUrl = trimmed;
+      }
+    }
+
     final mediaItem = MediaItem(
       id: song.songId?.toString() ?? song.audioName ?? 'unknown',
       album: song.categoryName ?? 'Unknown Album',
       title: song.audioName ?? 'Unknown Title',
       artist: song.displaySubtitle,
-      artUri: song.imageUrl != null ? Uri.parse(song.imageUrl!) : null,
+      artUri: validArtUrl != null ? Uri.tryParse(validArtUrl) : null,
       duration: songDuration,
     );
 
+    final cleanAudioUrl = normalizeAudioUrl(song.audioUrl);
+
     if (localPath != null) {
       return AudioSource.uri(Uri.file(localPath), tag: mediaItem);
-    } else if (song.audioUrl != null && song.audioUrl!.isNotEmpty) {
-      return AudioSource.uri(Uri.parse(song.audioUrl!), tag: mediaItem);
+    } else if (cleanAudioUrl.isNotEmpty) {
+      return AudioSource.uri(Uri.parse(cleanAudioUrl), tag: mediaItem);
     } else {
       return AudioSource.uri(Uri.parse('asset:///assets/empty.mp3'), tag: mediaItem);
     }
@@ -288,7 +456,7 @@ class AudioService extends ChangeNotifier {
           // Set source but don't play, preserving the last known position
           await _player.setAudioSource(_audioSource!, initialIndex: _currentIndex, initialPosition: Duration(seconds: savedPositionSeconds));
           await _player.pause(); // Explicitly force pause to prevent auto-play on app launch
-          notifyListeners();
+          _notifySongOrStateChanged();
 
           // Fetch fresh lyrics for the current song in the background
           _refreshCurrentSongLyrics();
@@ -329,7 +497,7 @@ class AudioService extends ChangeNotifier {
             playlistId: song.playlistId,
             lyrics: fresh.lyrics,
           );
-          notifyListeners();
+          _notifySongOrStateChanged();
           break;
         }
       }
@@ -376,13 +544,13 @@ class AudioService extends ChangeNotifier {
       await _checkForAd();
       
       if (!isAdPlaying) {
-        await _player.play();
+        unawaited(_player.play());
       }
     } catch (e) {
       debugPrint("Error loading audio source: $e");
       await _player.pause();
     }
-    notifyListeners();
+    _notifySongOrStateChanged();
   }
   
   Future<void> addToQueue(AudioModel song) async {
@@ -414,7 +582,7 @@ class AudioService extends ChangeNotifier {
     await _audioSource!.insert(insertIndex, source);
     
     _queuedCount++;
-    notifyListeners();
+    _notifySongOrStateChanged();
     _saveState();
   }
 
@@ -429,7 +597,7 @@ class AudioService extends ChangeNotifier {
           await _audioSource!.removeAt(i);
         }
         _queuedCount--;
-        notifyListeners();
+        _notifySongOrStateChanged();
         _saveState();
         return;
       }
@@ -437,31 +605,43 @@ class AudioService extends ChangeNotifier {
   }
 
   Future<void> play() async {
+    debugPrint('[ARUVI_AUDIO] play() called: currentSong="${currentSong?.audioName}", isAdPlaying=$isAdPlaying, playerPlaying=${_player.playing}');
     if (isAdPlaying) {
       try {
         await _adPlayer?.play();
       } catch (e) {
-        debugPrint("Error playing ad: $e");
+        debugPrint("[ARUVI_AUDIO] Error playing ad: $e");
         await _adPlayer?.pause();
       }
     } else {
       try {
-        await _player.play();
+        if (_player.audioSource == null && _playlist.isNotEmpty) {
+          final index = _currentIndex >= 0 && _currentIndex < _playlist.length ? _currentIndex : 0;
+          debugPrint('[ARUVI_AUDIO] play() initializing player with playlist at index $index');
+          await playSongs(_playlist, initialIndex: index);
+          return;
+        }
+        unawaited(_player.play());
+        debugPrint('[ARUVI_AUDIO] _player.play() invoked successfully');
       } catch (e) {
-        debugPrint("Error playing audio: $e");
+        debugPrint("[ARUVI_AUDIO] Error playing audio: $e");
         await _player.pause();
       }
     }
+    _notifySongOrStateChanged();
   }
 
   Future<void> pause() async {
+    debugPrint('[ARUVI_AUDIO] pause() called: currentSong="${currentSong?.audioName}", isAdPlaying=$isAdPlaying');
     if (isAdPlaying) {
       await _adPlayer?.pause();
     } else {
       await _player.pause();
       final prefs = await SharedPreferences.getInstance();
       await prefs.setInt('last_position', _player.position.inSeconds);
+      debugPrint('[ARUVI_AUDIO] _player.pause() completed successfully at position ${_player.position.inSeconds}s');
     }
+    _notifySongOrStateChanged();
   }
 
   Future<void> stop() async {
@@ -470,23 +650,43 @@ class AudioService extends ChangeNotifier {
       isAdPlaying = false;
     }
     await _player.stop();
+    _notifySongOrStateChanged();
   }
   
+  bool _isTogglingPlayPause = false;
+  DateTime _lastUserActionTime = DateTime.fromMillisecondsSinceEpoch(0);
+  bool get wasRecentlyToggled =>
+      DateTime.now().difference(_lastUserActionTime).inMilliseconds < 1800;
+
   Future<void> togglePlayPause() async {
-    if (isAdPlaying) {
-      if (_adPlayer?.value.isPlaying ?? false) {
-        await _adPlayer?.pause();
+    if (_isTogglingPlayPause) {
+      debugPrint('[ARUVI_AUDIO] togglePlayPause ignored due to debounce');
+      return;
+    }
+    _isTogglingPlayPause = true;
+    _lastUserActionTime = DateTime.now();
+
+    try {
+      if (isAdPlaying) {
+        if (_adPlayer?.value.isPlaying ?? false) {
+          await _adPlayer?.pause();
+        } else {
+          await _adPlayer?.play();
+        }
       } else {
-        await _adPlayer?.play();
+        if (_player.playing) {
+          await _player.pause();
+          final prefs = await SharedPreferences.getInstance();
+          await prefs.setInt('last_position', _player.position.inSeconds);
+        } else {
+          await play();
+        }
       }
-    } else {
-      if (_player.playing) {
-        await _player.pause();
-        final prefs = await SharedPreferences.getInstance();
-        await prefs.setInt('last_position', _player.position.inSeconds);
-      } else {
-        await _player.play();
-      }
+      _notifySongOrStateChanged();
+    } finally {
+      Future.delayed(const Duration(milliseconds: 350), () {
+        _isTogglingPlayPause = false;
+      });
     }
   }
 
@@ -498,16 +698,108 @@ class AudioService extends ChangeNotifier {
     }
   }
 
-  Future<void> skipToNext() async {
+  Future<void> skipToNext({bool autoPlay = true}) async {
     if (isAdPlaying) return;
-    await _player.pause(); // Pause before seeking to prevent bleed
-    await _player.seekToNext();
+    final wasPlaying = _player.playing || autoPlay;
+    debugPrint('[ARUVI_AUDIO] skipToNext(autoPlay: $autoPlay) called: hasNext=${_player.hasNext}, wasPlaying=$wasPlaying, currentIndex=$_currentIndex, total=${_playlist.length}');
+    if (_player.hasNext) {
+      await _player.seekToNext();
+      if (wasPlaying) {
+        unawaited(_player.play());
+        debugPrint('[ARUVI_AUDIO] skipToNext seekToNext completed, playing track');
+      }
+    } else if (_playlist.isNotEmpty) {
+      await _player.seek(Duration.zero, index: 0);
+      if (wasPlaying) {
+        unawaited(_player.play());
+        debugPrint('[ARUVI_AUDIO] skipToNext wrapped to index 0, playing track');
+      }
+    }
+    _notifySongOrStateChanged();
   }
 
-  Future<void> skipToPrevious() async {
+  Future<void> skipToPrevious({bool autoPlay = true}) async {
     if (isAdPlaying) return;
-    await _player.pause(); // Pause before seeking to prevent bleed
-    await _player.seekToPrevious();
+    final wasPlaying = _player.playing || autoPlay;
+    debugPrint('[ARUVI_AUDIO] skipToPrevious(autoPlay: $autoPlay) called: hasPrevious=${_player.hasPrevious}, wasPlaying=$wasPlaying, currentIndex=$_currentIndex, pos=${_player.position.inSeconds}s');
+    if (_player.hasPrevious) {
+      await _player.seekToPrevious();
+      if (wasPlaying) {
+        unawaited(_player.play());
+        debugPrint('[ARUVI_AUDIO] skipToPrevious seekToPrevious completed, playing track');
+      }
+    } else if (_playlist.isNotEmpty) {
+      if (_player.position.inSeconds > 3) {
+        await _player.seek(Duration.zero);
+      } else {
+        await _player.seek(Duration.zero, index: _playlist.length - 1);
+      }
+      if (wasPlaying) {
+        unawaited(_player.play());
+        debugPrint('[ARUVI_AUDIO] skipToPrevious seek completed, playing track');
+      }
+    }
+    _notifySongOrStateChanged();
+  }
+
+  static const MethodChannel _volumeChannel = MethodChannel('com.saalai.salaimusicapp/volume');
+
+  Future<void> volumeUp() async {
+    debugPrint('[ARUVI_AUDIO] volumeUp() called');
+    try {
+      await _volumeChannel.invokeMethod('volumeUp');
+    } catch (e) {
+      debugPrint('[ARUVI_AUDIO] Error adjusting system volume up: $e');
+    }
+    if (_player.volume < 1.0) {
+      final newVol = (_player.volume + 0.15).clamp(0.0, 1.0);
+      await _player.setVolume(newVol);
+    }
+  }
+
+  Future<void> volumeDown() async {
+    debugPrint('[ARUVI_AUDIO] volumeDown() called');
+    try {
+      await _volumeChannel.invokeMethod('volumeDown');
+    } catch (e) {
+      debugPrint('[ARUVI_AUDIO] Error adjusting system volume down: $e');
+    }
+  }
+
+  Future<void> setVolumeLevel(int level) async {
+    final clamped = level.clamp(1, 10);
+    debugPrint('[ARUVI_AUDIO] setVolumeLevel($clamped) called');
+    try {
+      await _volumeChannel.invokeMethod('setVolumeLevel', {'level': clamped});
+    } catch (e) {
+      debugPrint('[ARUVI_AUDIO] Error setting system volume level: $e');
+    }
+    try {
+      await _player.setVolume(1.0);
+    } catch (_) {}
+  }
+
+  double? _preDuckVolume;
+
+  Future<void> duckVolume() async {
+    try {
+      _preDuckVolume = _player.volume;
+      await _player.setVolume(0.25);
+      debugPrint('[ARUVI_AUDIO] duckVolume: lowered player volume to 0.25');
+    } catch (e) {
+      debugPrint('[ARUVI_AUDIO] duckVolume error: $e');
+    }
+  }
+
+  Future<void> unduckVolume() async {
+    try {
+      final restore = _preDuckVolume ?? 1.0;
+      await _player.setVolume(restore);
+      _preDuckVolume = null;
+      debugPrint('[ARUVI_AUDIO] unduckVolume: restored player volume to $restore');
+    } catch (e) {
+      debugPrint('[ARUVI_AUDIO] duckVolume error: $e');
+    }
   }
   
   void disposeService() {
@@ -524,16 +816,16 @@ class AudioService extends ChangeNotifier {
       pause();
       _sleepTimer = null;
       _sleepTimerEndTime = null;
-      notifyListeners();
+      _notifySongOrStateChanged();
     });
-    notifyListeners();
+    _notifySongOrStateChanged();
   }
 
   void cancelSleepTimer() {
     _sleepTimer?.cancel();
     _sleepTimer = null;
     _sleepTimerEndTime = null;
-    notifyListeners();
+    _notifySongOrStateChanged();
   }
 
   // Clip Mode Actions
@@ -542,11 +834,11 @@ class AudioService extends ChangeNotifier {
     if (_isClipModeActive) {
       _clipStartPosition = _player.position;
     }
-    notifyListeners();
+    _notifySongOrStateChanged();
   }
 
   void notifyAdState() {
-    notifyListeners();
+    _notifySongOrStateChanged();
   }
 
   void _closeAd() {
@@ -556,33 +848,48 @@ class AudioService extends ChangeNotifier {
     _adPlayer?.pause();
     _adPlayer?.dispose();
     _adPlayer = null;
-    notifyListeners();
+    _notifySongOrStateChanged();
     _player.play();
   }
 
   Future<void> _prefetchAd() async {
     if (_isAdPrefetching || _adPrefetchedAndReady) return;
     _isAdPrefetching = true;
+
+    // Refresh Google Ads setting
+    await fetchAdSettings();
     
-    // 1. Try to prefetch Google Interstitial Ad first
-    if (_googleInterstitialAd == null && !_isGoogleAdLoading) {
-      _isGoogleAdLoading = true;
-      InterstitialAd.load(
-        // Using Google's Official Test Ad ID to guarantee it loads!
-        adUnitId: 'ca-app-pub-3940256099942544/1033173712', 
-        request: const AdRequest(),
-        adLoadCallback: InterstitialAdLoadCallback(
-          onAdLoaded: (ad) {
-            _googleInterstitialAd = ad;
-            _isGoogleAdLoading = false;
-            debugPrint('Google Interstitial Ad pre-loaded successfully.');
-          },
-          onAdFailedToLoad: (LoadAdError error) {
-            debugPrint('Google Interstitial Ad failed to load: $error');
-            _isGoogleAdLoading = false;
-          },
-        ),
-      );
+    // 1. Try to prefetch Google Interstitial Ad only if enabled
+    if (isGoogleAdsEnabled) {
+      if (_googleInterstitialAd == null && !_isGoogleAdLoading) {
+        _isGoogleAdLoading = true;
+        InterstitialAd.load(
+          // Using Google's Official Test Ad ID to guarantee it loads!
+          adUnitId: 'ca-app-pub-3940256099942544/1033173712', 
+          request: const AdRequest(),
+          adLoadCallback: InterstitialAdLoadCallback(
+            onAdLoaded: (ad) {
+              if (!isGoogleAdsEnabled) {
+                ad.dispose();
+                _googleInterstitialAd = null;
+              } else {
+                _googleInterstitialAd = ad;
+              }
+              _isGoogleAdLoading = false;
+              debugPrint('Google Interstitial Ad pre-loaded successfully.');
+            },
+            onAdFailedToLoad: (LoadAdError error) {
+              debugPrint('Google Interstitial Ad failed to load: $error');
+              _isGoogleAdLoading = false;
+            },
+          ),
+        );
+      }
+    } else {
+      if (_googleInterstitialAd != null) {
+        _googleInterstitialAd?.dispose();
+        _googleInterstitialAd = null;
+      }
     }
 
     // 2. Prefetch custom backend ad as fallback
@@ -642,13 +949,12 @@ class AudioService extends ChangeNotifier {
     }
 
     try {
-      await _player.pause();
-      
-      // 1. Check if Google Ad is ready
-      if (_googleInterstitialAd != null) {
+      // 1. Check if Google Ad is ready (and Google Ads are enabled)
+      if (isGoogleAdsEnabled && _googleInterstitialAd != null) {
+        await _player.pause();
         adErrorMessage = null;
         isAdPlaying = true;
-        notifyListeners();
+        _notifySongOrStateChanged();
         
         _googleInterstitialAd!.fullScreenContentCallback = FullScreenContentCallback(
           onAdDismissedFullScreenContent: (InterstitialAd ad) {
@@ -671,10 +977,14 @@ class AudioService extends ChangeNotifier {
         _googleInterstitialAd = null;
         _prefetchAd();
         return;
+      } else if (!isGoogleAdsEnabled && _googleInterstitialAd != null) {
+        _googleInterstitialAd?.dispose();
+        _googleInterstitialAd = null;
       }
       
       // 2. Fast path: use prefetched custom ad
       if (_adPrefetchedAndReady && _prefetchedAdController != null && _prefetchedAdController!.value.isInitialized) {
+        await _player.pause();
         _currentAd = _prefetchedAd;
         _adPlayer?.dispose();
         _adPlayer = _prefetchedAdController;
@@ -685,7 +995,7 @@ class AudioService extends ChangeNotifier {
         _prefetchedAdController = null;
         
         isAdPlaying = true;
-        notifyListeners(); 
+        _notifySongOrStateChanged();
         
         try {
           _adPlayer!.addListener(() {
@@ -731,8 +1041,9 @@ class AudioService extends ChangeNotifier {
           _currentAd = AdModel.fromJson(data['response']);
           
           if (_currentAd!.mediaUrl.isNotEmpty) {
+            await _player.pause();
             isAdPlaying = true;
-            notifyListeners(); // Update UI immediately to show ad
+            _notifySongOrStateChanged(); // Update UI immediately to show ad
             
             try {
               _adPlayer?.dispose();
@@ -770,11 +1081,9 @@ class AudioService extends ChangeNotifier {
         }
       }
       _isCheckingForAd = false;
-      _player.play();
     } catch (e) {
       debugPrint('Ad error: $e');
       _isCheckingForAd = false;
-      _player.play();
     }
   }
 }

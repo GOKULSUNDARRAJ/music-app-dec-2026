@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:cached_network_image/cached_network_image.dart';
+import 'color_utils.dart';
 import 'models/playlist_section.dart';
-import 'models/artist_category.dart';
 import 'playlist_screen.dart';
 import 'services/audio_service.dart';
 
@@ -27,6 +27,8 @@ class SectionSeeAllScreen extends StatelessWidget {
       child: CachedNetworkImage(
         imageUrl: imageUrl,
         fit: BoxFit.cover,
+        fadeInDuration: Duration.zero,
+        fadeOutDuration: Duration.zero,
         placeholder: (context, url) => Container(
           color: const Color(0xFF1E1E1E),
         ),
@@ -67,6 +69,7 @@ class SectionSeeAllScreen extends StatelessWidget {
           final isArtist = category.adapterType == 2;
           
           return GestureDetector(
+            onTapDown: (_) => PaletteCache.warmUp(category.categoryImage),
             onTap: () {
               Navigator.push(
                 context,
@@ -93,7 +96,7 @@ class SectionSeeAllScreen extends StatelessWidget {
                 ),
                 const SizedBox(height: 10),
                 AnimatedBuilder(
-                  animation: AudioService(),
+                  animation: AudioService().songOrStateChanged,
                   builder: (context, child) {
                     final audioService = AudioService();
                     final isActive = audioService.currentSong != null && 

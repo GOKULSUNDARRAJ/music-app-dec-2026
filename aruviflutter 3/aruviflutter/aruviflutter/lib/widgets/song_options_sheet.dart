@@ -59,11 +59,13 @@ class _SongOptionsSheetState extends State<SongOptionsSheet> {
   }
 
   void _showAddToPlaylist(BuildContext context) {
+    final navContext = Navigator.of(context, rootNavigator: true).context;
     Navigator.pop(context); // Close this sheet
     showModalBottomSheet(
-      context: context,
+      context: navContext,
       backgroundColor: Colors.transparent,
       isScrollControlled: true,
+      useRootNavigator: true,
       builder: (context) => AddToPlaylistSheet(song: widget.song),
     );
   }
@@ -183,7 +185,7 @@ class _SongOptionsSheetState extends State<SongOptionsSheet> {
                 _buildOptionTile(Icons.queue_music, 'Add to Queue', () {
                   AudioService().addToQueue(widget.song);
                   final scaffoldMessenger = ScaffoldMessenger.of(context);
-                  final navContext = Navigator.of(context).context;
+                  final navContext = Navigator.of(context, rootNavigator: true).context;
                   Navigator.pop(context);
                   scaffoldMessenger.showSnackBar(
                     SnackBar(
@@ -200,6 +202,7 @@ class _SongOptionsSheetState extends State<SongOptionsSheet> {
                             context: navContext,
                             backgroundColor: Colors.transparent,
                             isScrollControlled: true,
+                            useRootNavigator: true,
                             builder: (context) => const QueueScreen(),
                           );
                         },
@@ -208,11 +211,13 @@ class _SongOptionsSheetState extends State<SongOptionsSheet> {
                   );
                 }),
                 _buildOptionTile(Icons.queue_play_next, 'Go to Queue', () {
+                  final navContext = Navigator.of(context, rootNavigator: true).context;
                   Navigator.pop(context);
                   showModalBottomSheet(
-                    context: context,
+                    context: navContext,
                     backgroundColor: Colors.transparent,
                     isScrollControlled: true,
+                    useRootNavigator: true,
                     builder: (context) => const QueueScreen(),
                   );
                 }),
@@ -264,6 +269,7 @@ class _SongOptionsSheetState extends State<SongOptionsSheet> {
                   const AruviWaveIcon(size: 26, color: Colors.white),
                   'Show Aruvi Code',
                   () {
+                    final navContext = Navigator.of(context, rootNavigator: true).context;
                     Navigator.pop(context);
                     final rawId = widget.song.songId ?? widget.song.categoryId ?? '0';
                     final codeId = (rawId.startsWith('song_') || rawId.startsWith('cat_'))
@@ -278,7 +284,7 @@ class _SongOptionsSheetState extends State<SongOptionsSheet> {
                       } catch (_) {}
                     });
                     showModalBottomSheet(
-                      context: context,
+                      context: navContext,
                       backgroundColor: Colors.transparent,
                       isScrollControlled: true,
                       useRootNavigator: true,

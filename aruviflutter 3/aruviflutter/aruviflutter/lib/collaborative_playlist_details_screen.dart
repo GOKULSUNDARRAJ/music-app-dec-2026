@@ -308,6 +308,7 @@ class _CollaborativePlaylistDetailsScreenState extends State<CollaborativePlayli
                                     onTap: () {
                                       showModalBottomSheet(
                                         context: context,
+            useRootNavigator: true,
                                         isScrollControlled: true,
                                         backgroundColor: Colors.transparent,
                                         builder: (context) => MembersBottomSheet(
@@ -538,6 +539,7 @@ class _CollaborativePlaylistDetailsScreenState extends State<CollaborativePlayli
                                             onPressed: () {
                                               showModalBottomSheet(
                                                 context: context,
+            useRootNavigator: true,
                                                 backgroundColor: Colors.transparent,
                                                 isScrollControlled: true,
                                                 builder: (context) => const QueueScreen(),

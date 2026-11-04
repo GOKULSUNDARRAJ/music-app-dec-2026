@@ -120,5 +120,17 @@
 
     <key>GADApplicationIdentifier</key>
     <string>ca-app-pub-3143598826008741~8098373052</string>
+    <key>NSSpeechRecognitionUsageDescription</key>
+    <string>Aruvi needs speech recognition to allow voice searching for songs and playlists.</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Aruvi needs microphone access for voice commands and voice search.</string>
+    <key>NSCameraUsageDescription</key>
+    <string>Aruvi needs camera access to scan TV pairing QR codes and detect mood for music recommendations.</string>
+    <key>NSPhotoLibraryUsageDescription</key>
+    <string>Aruvi needs photo library access to customize your profile and playlist covers.</string>
+    <key>NSBluetoothAlwaysUsageDescription</key>
+    <string>Aruvi uses Bluetooth to detect connected EarPods and audio devices.</string>
+    <key>NSBluetoothPeripheralUsageDescription</key>
+    <string>Aruvi uses Bluetooth to detect connected EarPods and audio devices.</string>
 </dict>
 </plist>

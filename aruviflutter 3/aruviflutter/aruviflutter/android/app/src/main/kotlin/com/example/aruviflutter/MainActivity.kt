@@ -13,11 +13,130 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.provider.Settings
 import android.media.AudioManager
+import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.MediaScannerConnection
 import android.os.Bundle
+import android.os.Build
+import android.os.PowerManager
+import android.os.Handler
+import android.os.Looper
+import android.view.WindowManager
+
 
 class MainActivity : AudioServiceActivity() {
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: android.net.wifi.WifiManager.WifiLock? = null
+    private val unmuteHandler = Handler(Looper.getMainLooper())
+    private var savedNotificationVol: Int = -1
+    private var savedSystemVol: Int = -1
+    private var savedRingVol: Int = -1
+    private var isBeepMuted: Boolean = false
+    private var isPlaybackCallbackRegistered: Boolean = false
+
+    private val playbackCallback = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        object : AudioManager.AudioPlaybackCallback() {
+            override fun onPlaybackConfigChanged(configs: MutableList<android.media.AudioPlaybackConfiguration>?) {
+                if (!isBeepMuted) return
+                val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+                suppressSystemBeepStreams(am)
+            }
+        }
+    } else null
+
+    private fun suppressSystemBeepStreams(am: AudioManager?) {
+        if (am == null) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !isPlaybackCallbackRegistered && playbackCallback != null) {
+            try {
+                am.registerAudioPlaybackCallback(playbackCallback, unmuteHandler)
+                isPlaybackCallbackRegistered = true
+            } catch (_: Exception) {}
+        }
+        // Always keep STREAM_MUSIC unmuted so songs play without interruption
+        try { am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0) } catch (_: Exception) {}
+
+        if (!isBeepMuted) {
+            try {
+                val nVol = am.getStreamVolume(AudioManager.STREAM_NOTIFICATION)
+                if (nVol > 0) savedNotificationVol = nVol
+            } catch (_: Exception) {}
+            try {
+                val sVol = am.getStreamVolume(AudioManager.STREAM_SYSTEM)
+                if (sVol > 0) savedSystemVol = sVol
+            } catch (_: Exception) {}
+            try {
+                val rVol = am.getStreamVolume(AudioManager.STREAM_RING)
+                if (rVol > 0) savedRingVol = rVol
+            } catch (_: Exception) {}
+            isBeepMuted = true
+        }
+
+        // Mute AND zero-out notification/system/ring streams continuously while ambient listening is active
+        // so neither the start-listening chime nor the 5s timeout/stop chime can ever play!
+        try { am.setStreamVolume(AudioManager.STREAM_NOTIFICATION, 0, 0) } catch (_: Exception) {}
+        try { am.adjustStreamVolume(AudioManager.STREAM_NOTIFICATION, AudioManager.ADJUST_MUTE, 0) } catch (_: Exception) {}
+
+        try { am.setStreamVolume(AudioManager.STREAM_SYSTEM, 0, 0) } catch (_: Exception) {}
+        try { am.adjustStreamVolume(AudioManager.STREAM_SYSTEM, AudioManager.ADJUST_MUTE, 0) } catch (_: Exception) {}
+
+        try { am.setStreamVolume(AudioManager.STREAM_RING, 0, 0) } catch (_: Exception) {}
+        try { am.adjustStreamVolume(AudioManager.STREAM_RING, AudioManager.ADJUST_MUTE, 0) } catch (_: Exception) {}
+    }
+
+    private fun restoreSystemBeepStreams(am: AudioManager?) {
+        isBeepMuted = false
+        if (am == null) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isPlaybackCallbackRegistered && playbackCallback != null) {
+            try {
+                am.unregisterAudioPlaybackCallback(playbackCallback)
+                isPlaybackCallbackRegistered = false
+            } catch (_: Exception) {}
+        }
+        try { am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0) } catch (_: Exception) {}
+        try { am.adjustStreamVolume(AudioManager.STREAM_NOTIFICATION, AudioManager.ADJUST_UNMUTE, 0) } catch (_: Exception) {}
+        try { am.adjustStreamVolume(AudioManager.STREAM_SYSTEM, AudioManager.ADJUST_UNMUTE, 0) } catch (_: Exception) {}
+        try { am.adjustStreamVolume(AudioManager.STREAM_RING, AudioManager.ADJUST_UNMUTE, 0) } catch (_: Exception) {}
+
+        if (savedNotificationVol > 0) {
+            try { am.setStreamVolume(AudioManager.STREAM_NOTIFICATION, savedNotificationVol, 0) } catch (_: Exception) {}
+        }
+        if (savedSystemVol > 0) {
+            try { am.setStreamVolume(AudioManager.STREAM_SYSTEM, savedSystemVol, 0) } catch (_: Exception) {}
+        }
+        if (savedRingVol > 0) {
+            try { am.setStreamVolume(AudioManager.STREAM_RING, savedRingVol, 0) } catch (_: Exception) {}
+        }
+    }
+
+    private fun acquireWakeLock() {
+        try {
+            if (wakeLock == null) {
+                val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+                wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Aruvi:VoiceWakeLock")
+                wakeLock?.setReferenceCounted(false)
+            }
+            if (wakeLock?.isHeld != true) {
+                wakeLock?.acquire()
+            }
+        } catch (_: Exception) {}
+
+        try {
+            if (wifiLock == null) {
+                val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? android.net.wifi.WifiManager
+                val lockMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    android.net.wifi.WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                } else {
+                    @Suppress("DEPRECATION")
+                    android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                }
+                wifiLock = wm?.createWifiLock(lockMode, "Aruvi:VoiceWifiLock")
+                wifiLock?.setReferenceCounted(false)
+            }
+            if (wifiLock?.isHeld != true) {
+                wifiLock?.acquire()
+            }
+        } catch (_: Exception) {}
+    }
     private val CHANNEL = "com.saalai.salaimusicapp/bluetooth"
     private val DEEP_LINK_CHANNEL = "com.saalai.salaimusicapp/deeplink"
     private var initialDeepLink: String? = null
@@ -26,9 +145,25 @@ class MainActivity : AudioServiceActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        } else {
+            @Suppress("DEPRECATION")
+            window.addFlags(
+                WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+            )
+        }
+        acquireWakeLock()
         intent?.dataString?.let {
             initialDeepLink = it
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        acquireWakeLock()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -107,6 +242,44 @@ class MainActivity : AudioServiceActivity() {
             }
         }
 
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.saalai.salaimusicapp/volume").setMethodCallHandler { call, result ->
+            val audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            when (call.method) {
+                "volumeUp" -> {
+                    audioManager?.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI)
+                    result.success(true)
+                }
+                "volumeDown" -> {
+                    audioManager?.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI)
+                    result.success(true)
+                }
+                "setVolumeLevel" -> {
+                    val level = call.argument<Int>("level") ?: 5
+                    if (audioManager != null) {
+                        val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                        val target = Math.round((level.coerceIn(1, 10).toFloat() / 10f) * maxVol.toFloat()).toInt()
+                        audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, target, AudioManager.FLAG_SHOW_UI)
+                        result.success(target)
+                    } else {
+                        result.success(false)
+                    }
+                }
+                "getVolumeLevel" -> {
+                    if (audioManager != null) {
+                        val current = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                        val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                        val scale10 = if (maxVol > 0) Math.round((current.toFloat() / maxVol.toFloat()) * 10f).toInt() else 5
+                        result.success(scale10)
+                    } else {
+                        result.success(5)
+                    }
+                }
+                else -> {
+                    result.notImplemented()
+                }
+            }
+        }
+
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, DEEP_LINK_CHANNEL).setMethodCallHandler { call, result ->
             when (call.method) {
                 "getInitialLink" -> {
@@ -118,6 +291,92 @@ class MainActivity : AudioServiceActivity() {
                 }
             }
         }
+
+        val speechAudioChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.saalai.salaimusicapp/speech_audio")
+        speechAudioChannel.setMethodCallHandler { call, result ->
+            val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            when (call.method) {
+                "muteBeep" -> {
+                    try {
+                        acquireWakeLock()
+                        unmuteHandler.removeCallbacksAndMessages(null)
+                        suppressSystemBeepStreams(am)
+                        result.success(true)
+                    } catch (e: Exception) {
+                        result.success(false)
+                    }
+                }
+                "unmuteBeep" -> {
+                    try {
+                        unmuteHandler.removeCallbacksAndMessages(null)
+                        restoreSystemBeepStreams(am)
+                        result.success(true)
+                    } catch (e: Exception) {
+                        result.success(false)
+                    }
+                }
+                "isEarPodConnected" -> {
+                    result.success(isEarPodOrHeadsetConnected())
+                }
+                else -> {
+                    result.notImplemented()
+                }
+            }
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            try {
+                val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                am?.registerAudioDeviceCallback(object : AudioDeviceCallback() {
+                    override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+                        unmuteHandler.post {
+                            try {
+                                speechAudioChannel.invokeMethod("onEarPodStateChanged", isEarPodOrHeadsetConnected())
+                            } catch (_: Exception) {}
+                        }
+                    }
+
+                    override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+                        unmuteHandler.post {
+                            try {
+                                speechAudioChannel.invokeMethod("onEarPodStateChanged", isEarPodOrHeadsetConnected())
+                            } catch (_: Exception) {}
+                        }
+                    }
+                }, unmuteHandler)
+            } catch (_: Exception) {}
+        }
+    }
+
+    private fun isEarPodOrHeadsetConnected(): Boolean {
+        try {
+            val audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val devices = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+                for (device in devices) {
+                    val t = device.type
+                    if (t == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                        t == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                        t == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                        t == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                        t == AudioDeviceInfo.TYPE_USB_HEADSET ||
+                        (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && (
+                            t == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                            t == AudioDeviceInfo.TYPE_BLE_SPEAKER ||
+                            t == AudioDeviceInfo.TYPE_BLE_BROADCAST
+                        )) ||
+                        (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && t == AudioDeviceInfo.TYPE_HEARING_AID)
+                    ) {
+                        return true
+                    }
+                }
+            }
+            @Suppress("DEPRECATION")
+            if (audioManager.isBluetoothA2dpOn || audioManager.isBluetoothScoOn || audioManager.isWiredHeadsetOn) {
+                return true
+            }
+        } catch (_: Exception) {}
+        return getConnectedBluetoothDevice() != null
     }
 
     private fun startBluetoothScan() {
@@ -145,6 +404,21 @@ class MainActivity : AudioServiceActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        unmuteHandler.removeCallbacksAndMessages(null)
+        try {
+            val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            restoreSystemBeepStreams(am)
+        } catch (_: Exception) {}
+        try {
+            if (wakeLock?.isHeld == true) {
+                wakeLock?.release()
+            }
+        } catch (_: Exception) {}
+        try {
+            if (wifiLock?.isHeld == true) {
+                wifiLock?.release()
+            }
+        } catch (_: Exception) {}
         if (isReceiverRegistered) {
             unregisterReceiver(receiver)
             isReceiverRegistered = false

@@ -43,14 +43,31 @@ class AudioModel {
     this.genre,
   });
 
+  static String? normalizeMediaUrl(dynamic url) {
+    if (url == null) return null;
+    String str = url.toString().trim();
+    if (str.isEmpty) return '';
+    if (str.startsWith('/uploads/')) return 'http://aruvi.thirai.net$str';
+    if (str.startsWith('uploads/')) return 'http://aruvi.thirai.net/$str';
+    if (str.contains('192.168.0.188:3000')) {
+      str = str.replaceAll('http://192.168.0.188:3000', 'http://aruvi.thirai.net')
+               .replaceAll('https://192.168.0.188:3000', 'http://aruvi.thirai.net');
+    }
+    if (str.contains('localhost:3000')) {
+      str = str.replaceAll('http://localhost:3000', 'http://aruvi.thirai.net')
+               .replaceAll('https://localhost:3000', 'http://aruvi.thirai.net');
+    }
+    return str;
+  }
+
   factory AudioModel.fromJson(Map<String, dynamic> json) {
     return AudioModel(
       songId: json['songId']?.toString() ?? json['id']?.toString(),
       audioName: json['audioName'] ?? json['song_name'] ?? json['name'],
-      audioUrl: json['audioUrl'] ?? json['song_url'] ?? json['url'],
+      audioUrl: normalizeMediaUrl(json['audioUrl'] ?? json['song_url'] ?? json['url']),
       categoryName: json['categoryName'] ?? json['category'] ?? json['artist'] ?? json['artist_name'],
       categoryId: json['categoryId']?.toString() ?? json['category_id']?.toString(),
-      imageUrl: json['imageUrl'] ?? json['song_image'] ?? json['image'],
+      imageUrl: normalizeMediaUrl(json['imageUrl'] ?? json['song_image'] ?? json['image']),
       isDownloaded: json['isDownloaded'] ?? false,
       fileSize: json['fileSize'] != null ? int.tryParse(json['fileSize'].toString()) : null,
       duration: json['duration'],

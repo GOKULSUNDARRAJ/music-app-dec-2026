@@ -36,7 +36,22 @@ class MyApp extends StatelessWidget {
       title: 'Aruvi Flutter',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF181A20)),
+        brightness: Brightness.dark,
+        scaffoldBackgroundColor: const Color(0xFF121212),
+        canvasColor: const Color(0xFF121212),
+        colorScheme: ColorScheme.fromSeed(
+          seedColor: const Color(0xFF181A20),
+          brightness: Brightness.dark,
+          surface: const Color(0xFF121212),
+        ),
+        pageTransitionsTheme: const PageTransitionsTheme(
+          builders: {
+            TargetPlatform.android: ZoomPageTransitionsBuilder(
+              allowSnapshotting: false,
+              backgroundColor: Color(0xFF121212),
+            ),
+          },
+        ),
         useMaterial3: true,
       ),
       home: const SplashScreen(),

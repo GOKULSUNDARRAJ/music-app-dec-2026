@@ -11,11 +11,15 @@ import 'followed_artists_screen.dart';
 import 'playlist_screen.dart';
 import 'recently_played_playlists_screen.dart';
 import 'models/artist_category.dart';
-import 'models/audio_model.dart';
 import 'services/audio_service.dart';
 import 'settings_screen.dart';
+import 'chatbot_screen.dart';
+import 'scan_vibe_camera_screen.dart';
 import 'scanner_screen.dart';
 import 'blend_screen.dart';
+import 'vibe_result_screen.dart';
+import 'services/expression_classifier.dart';
+import 'main_activity.dart';
 
 class LibraryScreen extends StatefulWidget {
   const LibraryScreen({super.key});
@@ -190,66 +194,16 @@ class _LibraryScreenState extends State<LibraryScreen> {
             padding: const EdgeInsets.only(right: 16.0),
             child: Center(
               child: InkWell(
-                onTap: () async {
-                  final nav = Navigator.of(context);
-                  final result = await Navigator.of(context, rootNavigator: true).push(
-                    MaterialPageRoute(
+                onTap: () {
+                  Navigator.of(context, rootNavigator: true).push(
+                    PageRouteBuilder(
                       fullscreenDialog: true,
-                      builder: (context) => const ScannerScreen(),
+                      pageBuilder: (context, animation, secondaryAnimation) => const ScannerScreen(),
+                      transitionsBuilder: (context, animation, secondaryAnimation, child) {
+                        return FadeTransition(opacity: animation, child: child);
+                      },
                     ),
                   );
-                  if (!mounted || !context.mounted || result == null) return;
-                  if (result is AudioModel) {
-                    final hasMiniPlayer = AudioService().currentSong != null;
-                    final double bottomMargin = hasMiniPlayer
-                        ? (AudioService().isAdPlaying ? 105.0 : 75.0)
-                        : 16.0;
-
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Row(
-                          children: [
-                            const Icon(Icons.music_note, color: Color(0xFFEB1C24), size: 20),
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: Text(
-                                'Playing ${result.audioName ?? "Song"}',
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                          ],
-                        ),
-                        backgroundColor: const Color(0xFF282828),
-                        behavior: SnackBarBehavior.floating,
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                        margin: EdgeInsets.only(
-                          bottom: bottomMargin,
-                          left: 16.0,
-                          right: 16.0,
-                        ),
-                        duration: const Duration(seconds: 2),
-                      ),
-                    );
-                  } else if (result is ArtistCategory) {
-                    nav.push(
-                      MaterialPageRoute(
-                        builder: (_) => PlaylistScreen(
-                          title: result.categoryName ?? 'Scanned Playlist',
-                          subtitle: result.songs.isNotEmpty
-                              ? '${result.songs.length} Songs'
-                              : 'Playlist',
-                          imageUrl: result.categoryImage ?? '',
-                          categoryId: result.categoryId ?? '',
-                          songs: result.songs,
-                        ),
-                      ),
-                    );
-                  }
                 },
                 borderRadius: BorderRadius.circular(16),
                 child: Container(
@@ -266,49 +220,89 @@ class _LibraryScreenState extends State<LibraryScreen> {
           ),
         ],
       ),
-      body: ListView(
-        padding: const EdgeInsets.only(top: 10, bottom: 20),
-        children: [
-          _buildListItem(Icons.favorite_border, 'Your Likes', () {
-            Navigator.push(context, MaterialPageRoute(builder: (_) => const LikedScreen())).then((_) => _loadArtists());
-          }),
-          _buildListItem(Icons.album_outlined, 'Albums & Playlists', () {
-            Navigator.push(context, MaterialPageRoute(builder: (_) => const CustomPlaylistsScreen())).then((_) => _loadArtists());
-          }),
-          _buildListItem(Icons.person_outline, 'Artist', () {
-            Navigator.push(context, MaterialPageRoute(builder: (_) => const FollowedArtistsScreen())).then((_) => _loadArtists());
-          }),
-          _buildListItem(Icons.queue_music, 'Add to Playlist', () {
-            Navigator.push(context, MaterialPageRoute(builder: (_) => const MyPlaylistsScreen())).then((_) => _loadArtists());
-          }),
-          _buildListItem(Icons.cloud_download, 'Downloaded Songs', () {
-            Navigator.push(context, MaterialPageRoute(builder: (context) => const DownloadedScreen()));
-          }),
-          _buildListItem(Icons.merge_type, 'My Blends', () {
-            Navigator.push(context, MaterialPageRoute(builder: (context) => const BlendScreen()));
-          }),
-          _buildListItem(Icons.auto_awesome, 'Recently Played', () {
-            Navigator.push(context, MaterialPageRoute(builder: (_) => const RecentlyPlayedPlaylistsScreen())).then((_) => _loadArtists());
-          }),
-          _buildListItem(Icons.headset_mic_outlined, 'Settings', () {
-            Navigator.push(context, MaterialPageRoute(builder: (_) => const SettingsScreen()));
-          }),
-          
-          if (_followedArtists.isNotEmpty) ...[
-            const Padding(
-              padding: EdgeInsets.only(left: 20, top: 25, bottom: 10),
-              child: Text(
-                'Following',
-                style: TextStyle(
-                  color: Colors.white,
-                  fontSize: 18,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
+      body: AnimatedBuilder(
+        animation: AudioService(),
+        builder: (context, child) {
+          final bool hasMiniPlayer = AudioService().currentSong != null;
+          final double bottomPadding = hasMiniPlayer ? 150.0 : 40.0;
+
+          return ListView(
+            physics: const AlwaysScrollableScrollPhysics(
+              parent: BouncingScrollPhysics(),
             ),
-            ..._followedArtists.map((artist) => _buildArtistItem(artist)),
-          ],
-        ],
+            padding: EdgeInsets.only(top: 10, bottom: bottomPadding),
+            children: [
+              _buildListItem(Icons.favorite_border, 'Your Likes', () {
+                Navigator.push(context, MaterialPageRoute(builder: (_) => const LikedScreen())).then((_) => _loadArtists());
+              }),
+              _buildListItem(Icons.album_outlined, 'Albums & Playlists', () {
+                Navigator.push(context, MaterialPageRoute(builder: (_) => const CustomPlaylistsScreen())).then((_) => _loadArtists());
+              }),
+              _buildListItem(Icons.person_outline, 'Artist', () {
+                Navigator.push(context, MaterialPageRoute(builder: (_) => const FollowedArtistsScreen())).then((_) => _loadArtists());
+              }),
+              _buildListItem(Icons.queue_music, 'Add to Playlist', () {
+                Navigator.push(context, MaterialPageRoute(builder: (_) => const MyPlaylistsScreen())).then((_) => _loadArtists());
+              }),
+              _buildListItem(Icons.cloud_download, 'Downloaded Songs', () {
+                Navigator.push(context, MaterialPageRoute(builder: (context) => const DownloadedScreen()));
+              }),
+              _buildListItem(Icons.merge_type, 'My Blends', () {
+                Navigator.push(context, MaterialPageRoute(builder: (context) => const BlendScreen()));
+              }),
+              _buildListItem(Icons.auto_awesome, 'Recently Played', () {
+                Navigator.push(context, MaterialPageRoute(builder: (_) => const RecentlyPlayedPlaylistsScreen())).then((_) => _loadArtists());
+              }),
+              _buildListItem(Icons.headset_mic_outlined, 'Settings', () {
+                Navigator.push(context, MaterialPageRoute(builder: (_) => const SettingsScreen()));
+              }),
+              _buildListItem(Icons.camera_alt_outlined, 'Scan Your Vibe', () async {
+                final detectedVibe = await Navigator.of(context, rootNavigator: true).push<VibeCategory>(
+                  PageRouteBuilder(
+                    fullscreenDialog: true,
+                    pageBuilder: (context, animation, secondaryAnimation) => const ScanVibeCameraScreen(),
+                    transitionsBuilder: (context, animation, secondaryAnimation, child) {
+                      return FadeTransition(opacity: animation, child: child);
+                    },
+                  ),
+                );
+
+                if (!context.mounted) return;
+                if (detectedVibe != null) {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (context) => VibeResultScreen(vibe: detectedVibe),
+                    ),
+                  );
+                }
+              }),
+              _buildListItem(Icons.smart_toy_outlined, 'AI Music Assistant', () async {
+                MainActivity.hideBottomNavAndPlayer.value = true;
+                await Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => const ChatBotScreen()),
+                );
+                MainActivity.hideBottomNavAndPlayer.value = false;
+              }),
+              
+              if (_followedArtists.isNotEmpty) ...[
+                const Padding(
+                  padding: EdgeInsets.only(left: 20, top: 25, bottom: 10),
+                  child: Text(
+                    'Following',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 18,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+                ..._followedArtists.map((artist) => _buildArtistItem(artist)),
+              ],
+            ],
+          );
+        },
       ),
     );
   }

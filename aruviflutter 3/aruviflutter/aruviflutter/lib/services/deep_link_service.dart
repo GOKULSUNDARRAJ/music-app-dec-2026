@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../models/audio_model.dart';
 import '../playlist_screen.dart';
+import '../link_tv_screen.dart';
 import 'audio_service.dart';
 import 'database_service.dart';
 
@@ -109,13 +110,24 @@ class DeepLinkService {
 
       bool isSong = false;
       bool isPlaylist = false;
+      bool isLinkTv = false;
 
       if (scheme == 'aruvi') {
         if (host == 'song' || path.startsWith('/song')) isSong = true;
         if (host == 'playlist' || path.startsWith('/playlist')) isPlaylist = true;
+        if (host == 'link-tv' || path.startsWith('/link-tv')) isLinkTv = true;
       } else if (host.contains('aruvi.thirai.net')) {
         if (path.startsWith('/song')) isSong = true;
         if (path.startsWith('/playlist')) isPlaylist = true;
+        if (path.startsWith('/tv/activate') || path.startsWith('/link-tv')) isLinkTv = true;
+      }
+
+      if (isLinkTv) {
+        final code = uri.queryParameters['code'];
+        navigatorKey?.currentState?.push(
+          MaterialPageRoute(builder: (_) => LinkTvScreen(initialCode: code)),
+        );
+        return;
       }
 
       if (isSong) {

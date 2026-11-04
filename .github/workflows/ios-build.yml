@@ -1,0 +1,49 @@
+name: iOS Build (No Mac Required)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master, ios-build ]
+
+jobs:
+  build_ios:
+    name: Build iOS IPA on Cloud macOS
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: "aruviflutter 3/aruviflutter/aruviflutter"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.29.3'
+          channel: 'stable'
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Install CocoaPods
+        run: |
+          cd ios
+          pod install --repo-update
+
+      - name: Build Obfuscated iOS Release (No Codesign)
+        run: |
+          flutter build ios --release --no-codesign --obfuscate --split-debug-info=build/ios/symbols
+
+      - name: Package Runner.app into unsigned .ipa
+        run: |
+          mkdir -p build/ios/ipa/Payload
+          cp -r build/ios/iphoneos/Runner.app build/ios/ipa/Payload/
+          cd build/ios/ipa
+          zip -r Aruvi-unsigned.ipa Payload
+
+      - name: Upload Unsigned IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Aruvi-iOS-IPA
+          path: "aruviflutter 3/aruviflutter/aruviflutter/build/ios/ipa/Aruvi-unsigned.ipa"

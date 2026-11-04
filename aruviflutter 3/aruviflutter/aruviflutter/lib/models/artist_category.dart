@@ -20,9 +20,9 @@ class ArtistCategory {
     List<AudioModel> parsedSongs = songsList.map((s) => AudioModel.fromJson(s)).toList();
 
     return ArtistCategory(
-      categoryId: json['categoryId']?.toString(),
-      categoryName: json['categoryName']?.toString() ?? json['artistName']?.toString(),
-      categoryImage: json['categoryImage']?.toString() ?? json['artistImageUrl']?.toString(),
+      categoryId: json['categoryId']?.toString() ?? json['playlistId']?.toString() ?? json['id']?.toString(),
+      categoryName: json['categoryName']?.toString() ?? json['artistName']?.toString() ?? json['title']?.toString() ?? json['name']?.toString(),
+      categoryImage: AudioModel.normalizeMediaUrl(json['categoryImage']?.toString() ?? json['artistImageUrl']?.toString() ?? json['image']?.toString() ?? json['imageUrl']?.toString()),
       adapterType: json['adapterType'] != null ? int.tryParse(json['adapterType'].toString()) ?? 1 : 1,
       songs: parsedSongs,
     );

@@ -8,6 +8,9 @@ import 'models/artist_category.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'widgets/safe_network_image.dart';
 import 'widgets/song_options_sheet.dart';
+import 'widgets/voice_search_sheet.dart';
+import 'services/search_trigger_service.dart';
+import 'services/voice_command_service.dart';
 import 'playlist_screen.dart';
 
 class SearchScreen extends StatefulWidget {
@@ -26,6 +29,7 @@ class _SearchScreenState extends State<SearchScreen> {
   // Pagination State
   int _currentPage = 1;
   bool _isLoading = false;
+  bool _isLoadingMore = false;
   bool _hasMore = false;
   
   List<AudioModel> _songs = [];
@@ -49,11 +53,32 @@ class _SearchScreenState extends State<SearchScreen> {
   
   final ScrollController _scrollController = ScrollController();
 
-  @override
+    @override
   void initState() {
     super.initState();
     _scrollController.addListener(_onScroll);
     _loadRecentSearches();
+
+    SearchTriggerService.instance.onSearchRequested = (query) {
+      if (!mounted) return;
+      _searchController.text = query;
+      _searchController.selection = TextSelection.fromPosition(
+        TextPosition(offset: query.length),
+      );
+      _onSearchChanged(query);
+      _performSearch(query);
+    };
+
+    if (SearchTriggerService.instance.pendingQuery != null) {
+      final q = SearchTriggerService.instance.pendingQuery!;
+      SearchTriggerService.instance.clearPending();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        _searchController.text = q;
+        _onSearchChanged(q);
+        _performSearch(q);
+      });
+    }
   }
 
   Future<void> _loadRecentSearches() async {
@@ -118,8 +143,9 @@ class _SearchScreenState extends State<SearchScreen> {
     }
   }
 
-  @override
+    @override
   void dispose() {
+    SearchTriggerService.instance.onSearchRequested = null;
     _searchController.dispose();
     _debounce?.cancel();
     _scrollController.dispose();
@@ -128,7 +154,7 @@ class _SearchScreenState extends State<SearchScreen> {
 
   void _onScroll() {
     if (_scrollController.position.pixels >= _scrollController.position.maxScrollExtent - 200) {
-      if (!_isLoading && _hasMore && _currentQuery.isNotEmpty) {
+      if (!_isLoading && !_isLoadingMore && _hasMore && _currentQuery.isNotEmpty) {
         _loadMore();
       }
     }
@@ -159,6 +185,28 @@ class _SearchScreenState extends State<SearchScreen> {
     }
   }
 
+  Future<void> _startVoiceSearch() async {
+    FocusScope.of(context).unfocus();
+    VoiceCommandService().pauseTemporarily();
+    final String? query = await VoiceSearchSheet.show(context);
+    VoiceCommandService().resumeFromTemporaryPause();
+    if (query == '__playback_action_handled__') {
+      debugPrint('[ARUVI_VOICE] Playback action handled from VoiceSearchSheet.');
+      return;
+    }
+    if (query != null && query.trim().isNotEmpty) {
+      final clean = query.trim();
+      _searchController.text = clean;
+      _searchController.selection = TextSelection.fromPosition(
+        TextPosition(offset: _searchController.text.length),
+      );
+      setState(() {
+        _currentQuery = clean;
+      });
+      _performSearch(clean);
+    }
+  }
+
   void _onSearchChanged(String query) {
     if (_debounce?.isActive ?? false) _debounce!.cancel();
     _debounce = Timer(const Duration(milliseconds: 500), () {
@@ -184,6 +232,7 @@ class _SearchScreenState extends State<SearchScreen> {
   Future<void> _performSearch(String query) async {
     setState(() {
       _isLoading = true;
+      _isLoadingMore = false;
       _currentPage = 1;
       _songs = [];
       _playlists = [];
@@ -212,28 +261,58 @@ class _SearchScreenState extends State<SearchScreen> {
   }
 
   Future<void> _loadMore() async {
+    if (_isLoading || _isLoadingMore || !_hasMore || _currentQuery.isEmpty) return;
+
     setState(() {
-      _isLoading = true;
+      _isLoadingMore = true;
       _currentPage++;
     });
 
-    final result = await DatabaseService().searchApi(_currentQuery, page: _currentPage);
+    try {
+      final result = await DatabaseService().searchApi(_currentQuery, page: _currentPage);
 
-    if (mounted) {
-      final newSongs = result['songs'] as List<AudioModel>;
-      final newPlaylists = result['playlists'] as List<ArtistCategory>;
-      _songs.addAll(newSongs);
-      _playlists.addAll(newPlaylists);
+      if (mounted) {
+        final newSongs = result['songs'] as List<AudioModel>;
+        final newPlaylists = result['playlists'] as List<ArtistCategory>;
 
-      final combined = <dynamic>[..._combinedResults, ...newSongs, ...newPlaylists];
-      combined.sort(_compareAlphabetically);
+        // Sort only the newly fetched page's items amongst themselves
+        final newBatch = <dynamic>[...newSongs, ...newPlaylists];
+        newBatch.sort(_compareAlphabetically);
 
-      setState(() {
-        _combinedResults = combined;
-        _hasMore = result['hasMore'] as bool;
-        _isLoading = false;
-      });
-      _notifyCarPlayOfSearchResults(_currentQuery, _songs, _playlists);
+        // Deduplicate against already loaded items so indices and keys remain completely stable
+        final existingSongIds = _songs.map((s) => s.songId).toSet();
+        final existingPlaylistIds = _playlists.map((p) => p.categoryId).toSet();
+
+        final uniqueNewItems = <dynamic>[];
+        for (final item in newBatch) {
+          if (item is AudioModel) {
+            if (item.songId != null && !existingSongIds.contains(item.songId)) {
+              uniqueNewItems.add(item);
+              _songs.add(item);
+              existingSongIds.add(item.songId);
+            }
+          } else if (item is ArtistCategory) {
+            if (item.categoryId != null && !existingPlaylistIds.contains(item.categoryId)) {
+              uniqueNewItems.add(item);
+              _playlists.add(item);
+              existingPlaylistIds.add(item.categoryId);
+            }
+          }
+        }
+
+        setState(() {
+          _combinedResults.addAll(uniqueNewItems);
+          _hasMore = result['hasMore'] as bool;
+          _isLoadingMore = false;
+        });
+        _notifyCarPlayOfSearchResults(_currentQuery, _songs, _playlists);
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _isLoadingMore = false;
+        });
+      }
     }
   }
 
@@ -252,21 +331,41 @@ class _SearchScreenState extends State<SearchScreen> {
           ),
           child: TextField(
             controller: _searchController,
-            style: const TextStyle(color: Colors.white),
+            textAlignVertical: TextAlignVertical.center,
+            style: const TextStyle(color: Colors.white, fontSize: 15),
             decoration: InputDecoration(
+              isDense: true,
               hintText: "Search songs and playlists",
               hintStyle: TextStyle(color: Colors.white.withValues(alpha: 0.5)),
               border: InputBorder.none,
               prefixIcon: Icon(Icons.search, color: Colors.white.withValues(alpha: 0.7), size: 20),
-              suffixIcon: _searchController.text.isNotEmpty
-                  ? IconButton(
+              suffixIcon: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (_searchController.text.isNotEmpty)
+                    IconButton(
                       icon: const Icon(Icons.clear, color: Colors.white, size: 20),
+                      splashRadius: 18,
                       onPressed: () {
                         _searchController.clear();
                         _onSearchChanged('');
                       },
-                    )
-                  : null,
+                    ),
+                  IconButton(
+                    icon: Icon(
+                      Icons.mic,
+                      color: Colors.white.withValues(alpha: 0.85),
+                      size: 21,
+                    ),
+                    splashRadius: 18,
+                    tooltip: 'Voice Search',
+                    padding: const EdgeInsets.all(8),
+                    constraints: const BoxConstraints(),
+                    onPressed: _startVoiceSearch,
+                  ),
+                  const SizedBox(width: 4),
+                ],
+              ),
             ),
             onChanged: _onSearchChanged,
           ),
@@ -295,10 +394,21 @@ class _SearchScreenState extends State<SearchScreen> {
       itemCount: _combinedResults.length + (_hasMore ? 1 : 0),
       itemBuilder: (context, index) {
         if (index == _combinedResults.length) {
-          return const Padding(
-            padding: EdgeInsets.all(16.0),
-            child: Center(child: CircularProgressIndicator(color: Color(0xFFEB1C24))),
-          );
+          return _isLoadingMore
+              ? const Padding(
+                  padding: EdgeInsets.all(16.0),
+                  child: Center(
+                    child: SizedBox(
+                      width: 24,
+                      height: 24,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2.5,
+                        color: Color(0xFFEB1C24),
+                      ),
+                    ),
+                  ),
+                )
+              : const SizedBox.shrink();
         }
 
         final item = _combinedResults[index];
@@ -314,6 +424,7 @@ class _SearchScreenState extends State<SearchScreen> {
 
   Widget _buildSongTile(AudioModel song, int index) {
     return ListTile(
+      key: ValueKey('song_${song.songId ?? index}'),
       contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 0),
       leading: ClipRRect(
         borderRadius: BorderRadius.circular(4),
@@ -356,6 +467,7 @@ class _SearchScreenState extends State<SearchScreen> {
         onPressed: () {
           showModalBottomSheet(
             context: context,
+            useRootNavigator: true,
             backgroundColor: Colors.transparent,
             isScrollControlled: true,
             builder: (context) => SongOptionsSheet(song: song),
@@ -404,6 +516,7 @@ class _SearchScreenState extends State<SearchScreen> {
 
   Widget _buildPlaylistTile(ArtistCategory playlist) {
     return ListTile(
+      key: ValueKey('playlist_${playlist.categoryId}'),
       contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 0),
       leading: ClipRRect(
         borderRadius: BorderRadius.circular(4),

@@ -13,6 +13,10 @@ subprojects {
     if (project.projectDir.toPath().root == rootProject.projectDir.toPath().root) {
         val newSubprojectBuildDir: Directory = newBuildDir.dir(project.name)
         project.layout.buildDirectory.value(newSubprojectBuildDir)
+    } else {
+        // Prevent Windows MAX_PATH (260 char) failure by placing external plugin builds in short directory
+        val shortBuildDir = File("C:/tmp/b/" + rootProject.name + "/" + project.name)
+        project.layout.buildDirectory.set(shortBuildDir)
     }
 }
 subprojects {

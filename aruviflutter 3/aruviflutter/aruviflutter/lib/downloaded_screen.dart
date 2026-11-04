@@ -207,6 +207,7 @@ class _DownloadedScreenState extends State<DownloadedScreen> {
         onPressed: () {
           showModalBottomSheet(
             context: context,
+            useRootNavigator: true,
             backgroundColor: Colors.transparent,
             isScrollControlled: true,
             builder: (context) => SongOptionsSheet(song: song),

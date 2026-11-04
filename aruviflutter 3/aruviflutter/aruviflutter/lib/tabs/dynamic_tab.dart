@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 
+import '../color_utils.dart';
 import '../models/home_response.dart';
 import '../models/playlist_section.dart';
 import '../models/artist_category.dart';
@@ -130,6 +131,7 @@ class _DynamicTabState extends State<DynamicTab> {
 
   Widget _buildGridCardItem(ArtistCategory category) {
     return GestureDetector(
+      onTapDown: (_) => PaletteCache.warmUp(category.categoryImage),
       onTap: () async {
         await Navigator.push(
           context,
@@ -170,7 +172,7 @@ class _DynamicTabState extends State<DynamicTab> {
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
                   AnimatedBuilder(
-                    animation: AudioService(),
+                    animation: AudioService().songOrStateChanged,
                     builder: (context, child) {
                       final audioService = AudioService();
                       final isActive = audioService.currentSong != null && 
@@ -212,6 +214,7 @@ class _DynamicTabState extends State<DynamicTab> {
   Widget _buildSquareItem(ArtistCategory category) {
     double size = 135;
     return GestureDetector(
+      onTapDown: (_) => PaletteCache.warmUp(category.categoryImage),
       onTap: () async {
         await Navigator.push(
           context,
@@ -240,7 +243,7 @@ class _DynamicTabState extends State<DynamicTab> {
             ),
             const SizedBox(height: 8),
             AnimatedBuilder(
-              animation: AudioService(),
+              animation: AudioService().songOrStateChanged,
               builder: (context, child) {
                 final audioService = AudioService();
                 final isActive = audioService.currentSong != null && 
@@ -294,6 +297,7 @@ class _DynamicTabState extends State<DynamicTab> {
   Widget _buildCircleItem(ArtistCategory category) {
     double size = 120;
     return GestureDetector(
+      onTapDown: (_) => PaletteCache.warmUp(category.categoryImage),
       onTap: () async {
         await Navigator.push(
           context,
@@ -322,7 +326,7 @@ class _DynamicTabState extends State<DynamicTab> {
             ),
             const SizedBox(height: 10),
             AnimatedBuilder(
-              animation: AudioService(),
+              animation: AudioService().songOrStateChanged,
               builder: (context, child) {
                 final audioService = AudioService();
                 final isActive = audioService.currentSong != null && 

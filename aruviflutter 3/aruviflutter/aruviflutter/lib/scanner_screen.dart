@@ -1,11 +1,12 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:camera/camera.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'dart:convert';
+import 'dart:io' show Platform;
 import 'dart:ui' as ui;
-import 'dart:typed_data';
 import 'playlist_screen.dart';
 import 'models/artist_category.dart';
 import 'models/audio_model.dart';
@@ -13,8 +14,14 @@ import 'services/database_service.dart';
 import 'services/audio_service.dart';
 import 'aruvi_code_generator_sheet.dart' show AruviCodeUtils;
 
-
 // ─────────────────────────────────────────────────────────────────
+// Enums
+// ─────────────────────────────────────────────────────────────────
+enum FramePixelFormat {
+  yuv,
+  bgra,
+  rgba,
+}
 
 // ─────────────────────────────────────────────────────────────────
 // Screen
@@ -41,6 +48,8 @@ class _ScannerScreenState extends State<ScannerScreen>
   final Map<String, ArtistCategory> _playlistMap = {};
   final Map<String, String> _songToCategoryMap = {};
   final Map<String, AudioModel> _songMap = {};
+  final Map<String, List<int>> _expectedLevels = {};
+  final Map<String, List<int>> _legacyLevels = {};
   String? _cachedLastGeneratedId;
   String _loadingText = 'Loading...';
 
@@ -128,137 +137,130 @@ class _ScannerScreenState extends State<ScannerScreen>
     super.dispose();
   }
 
-  // ── API load ────────────────────────────────────────────────────
+  // ── Pre-computation helpers ──────────────────────────────────────
+  void _registerId(String id) {
+    if (id.isEmpty) return;
+    if (!_expectedLevels.containsKey(id)) {
+      _expectedLevels[id] = AruviCodeUtils.getLevels(id);
+      _legacyLevels[id] = AruviCodeUtils.getLegacyLevels(id);
+    }
+  }
+
+  void _indexSong(AudioModel s) {
+    final rawId = (s.songId ?? '').toString().trim();
+    if (rawId.isEmpty) return;
+    final clean = rawId.toLowerCase();
+    final withPrefix = clean.startsWith('song_') ? clean : 'song_$clean';
+    final withoutPrefix = clean.startsWith('song_') ? clean.substring(5) : clean;
+
+    _songMap[withPrefix] = s;
+    _songMap[withoutPrefix] = s;
+    _registerId(withPrefix);
+    _registerId(withoutPrefix);
+
+    if (s.categoryId != null && s.categoryId!.isNotEmpty) {
+      final catRaw = s.categoryId!.toString().trim().toLowerCase();
+      final catPrefixed = catRaw.startsWith('cat_') ? catRaw : 'cat_$catRaw';
+      final catUnprefixed = catRaw.startsWith('cat_') ? catRaw.substring(4) : catRaw;
+      _songToCategoryMap[withPrefix] = catPrefixed;
+      _songToCategoryMap[withoutPrefix] = catPrefixed;
+      _registerId(catPrefixed);
+      _registerId(catUnprefixed);
+    }
+  }
+
+  void _indexPlaylist(ArtistCategory playlist) {
+    final rawId = (playlist.categoryId ?? '').toString().trim();
+    if (rawId.isEmpty) return;
+    final clean = rawId.toLowerCase();
+    final withPrefix = clean.startsWith('cat_') ? clean : 'cat_$clean';
+    final withoutPrefix = clean.startsWith('cat_') ? clean.substring(4) : clean;
+
+    _playlistMap[withPrefix] = playlist;
+    _playlistMap[withoutPrefix] = playlist;
+    _registerId(withPrefix);
+    _registerId(withoutPrefix);
+
+    for (var s in playlist.songs) {
+      _indexSong(s);
+    }
+  }
+
+  // ── Catalog Data Load ───────────────────────────────────────────
   Future<void> _loadData() async {
     debugPrint('🔵 [Scanner] _loadData() started');
     try {
       final prefs = await SharedPreferences.getInstance();
       _cachedLastGeneratedId = prefs.getString('last_aruvi_code_id');
+      if (_cachedLastGeneratedId != null) {
+        _registerId(_cachedLastGeneratedId!);
+      }
+      if (AruviCodeUtils.lastGeneratedId != null) {
+        _registerId(AruviCodeUtils.lastGeneratedId!);
+      }
+
       final lastSongJson = prefs.getString('last_aruvi_song_json');
       if (lastSongJson != null && lastSongJson.isNotEmpty) {
         try {
           final s = AudioModel.fromJson(json.decode(lastSongJson));
-          final sId = (s.songId ?? '').toLowerCase();
-          if (sId.isNotEmpty) {
-            final songKey = sId.startsWith('song_') ? sId : 'song_$sId';
-            _songMap[songKey] = s;
-            if (s.categoryId != null && s.categoryId!.isNotEmpty) {
-              final catKey = s.categoryId!.toLowerCase();
-              _songToCategoryMap[songKey] = catKey.startsWith('cat_') ? catKey : 'cat_$catKey';
-            }
-          }
+          _indexSong(s);
         } catch (_) {}
       }
-
       if (AruviCodeUtils.lastGeneratedSong != null) {
-        final s = AruviCodeUtils.lastGeneratedSong!;
-        final sId = (s.songId ?? '').toLowerCase();
-        if (sId.isNotEmpty) {
-          final songKey = sId.startsWith('song_') ? sId : 'song_$sId';
-          _songMap[songKey] = s;
-          if (s.categoryId != null && s.categoryId!.isNotEmpty) {
-            final catKey = s.categoryId!.toLowerCase();
-            _songToCategoryMap[songKey] = catKey.startsWith('cat_') ? catKey : 'cat_$catKey';
-          }
-        }
+        _indexSong(AruviCodeUtils.lastGeneratedSong!);
       }
 
-      final token = prefs.getString('access_token') ?? '';
-      final auth = token.startsWith('Bearer ') ? token : 'Bearer $token';
-      debugPrint('🔵 [Scanner] token present: ${token.isNotEmpty}');
-
-      void parseCategories(List? cats) {
-        if (cats == null) return;
-        for (var cat in cats) {
-          final raw = (cat['categoryId'] ?? '').toString().toLowerCase();
-          final key = raw.startsWith('cat_') ? raw : 'cat_$raw';
-          final playlist = ArtistCategory.fromJson(cat);
-          _playlistMap[key] = playlist;
-
-          final songs = cat['songs'] as List?;
-          if (songs != null) {
-            for (var s in songs) {
-              final songRaw = (s['songId'] ?? s['id'] ?? '').toString().toLowerCase();
-              if (songRaw.isNotEmpty) {
-                final songKey = songRaw.startsWith('song_') ? songRaw : 'song_$songRaw';
-                _songToCategoryMap[songKey] = key;
-              }
-            }
-          }
-
-          for (var s in playlist.songs) {
-            final sId = (s.songId ?? '').toLowerCase();
-            if (sId.isNotEmpty) {
-              final songKey = sId.startsWith('song_') ? sId : 'song_$sId';
-              _songToCategoryMap[songKey] = key;
-              _songMap[songKey] = s;
-            }
-          }
-        }
-      }
-
-      void parseSections(List? sections) {
-        if (sections == null) return;
-        for (var section in sections) {
-          parseCategories(section['categories'] as List?);
-        }
-      }
-
-      // 1. Instant load from SQLite api_cache
       final db = DatabaseService();
+
+      // 1. Instant load from Liked Songs
+      try {
+        final liked = await db.getLikedSongs();
+        for (var s in liked) {
+          _indexSong(s);
+        }
+      } catch (_) {}
+
+      // 2. Load from current AudioService queue
+      final currentAudio = AudioService();
+      for (var s in currentAudio.playlist) {
+        _indexSong(s);
+      }
+      if (currentAudio.currentSong != null) {
+        _indexSong(currentAudio.currentSong!);
+      }
+
+      // 3. Load from SQLite api_cache
       for (final endpoint in ['api/home', 'api/artist', 'api/devotional']) {
         try {
           final cached = await db.getApiCache(endpoint);
           if (cached != null) {
             final data = json.decode(cached);
-            parseSections(data['sections'] as List?);
+            final sections = data['sections'] as List?;
+            if (sections != null) {
+              for (var sec in sections) {
+                final cats = sec['categories'] as List?;
+                if (cats != null) {
+                  for (var c in cats) {
+                    _indexPlaylist(ArtistCategory.fromJson(c));
+                  }
+                }
+              }
+            }
           }
         } catch (_) {}
       }
 
-      // 2. Load from liked songs
+      // 4. Fetch all 600+ songs from API to populate catalog lookup
       try {
-        final liked = await db.getLikedSongs();
-        for (var s in liked) {
-          final sId = (s.songId ?? '').toLowerCase();
-          if (sId.isNotEmpty) {
-            final songKey = sId.startsWith('song_') ? sId : 'song_$sId';
-            _songMap[songKey] = s;
-            if (s.categoryId != null && s.categoryId!.isNotEmpty) {
-              final catKey = s.categoryId!.toLowerCase();
-              _songToCategoryMap[songKey] = catKey.startsWith('cat_') ? catKey : 'cat_$catKey';
-            }
-          }
+        final allSongs = await db.getAllSongs();
+        for (var s in allSongs) {
+          _indexSong(s);
         }
       } catch (_) {}
 
-      // 3. Load from current AudioService queue
-      final currentAudio = AudioService();
-      for (var s in currentAudio.playlist) {
-        final sId = (s.songId ?? '').toLowerCase();
-        if (sId.isNotEmpty) {
-          final songKey = sId.startsWith('song_') ? sId : 'song_$sId';
-          _songMap[songKey] = s;
-          if (s.categoryId != null && s.categoryId!.isNotEmpty) {
-            final catKey = s.categoryId!.toLowerCase();
-            _songToCategoryMap[songKey] = catKey.startsWith('cat_') ? catKey : 'cat_$catKey';
-          }
-        }
-      }
-      if (currentAudio.currentSong != null) {
-        final s = currentAudio.currentSong!;
-        final sId = (s.songId ?? '').toLowerCase();
-        if (sId.isNotEmpty) {
-          final songKey = sId.startsWith('song_') ? sId : 'song_$sId';
-          _songMap[songKey] = s;
-          if (s.categoryId != null && s.categoryId!.isNotEmpty) {
-            final catKey = s.categoryId!.toLowerCase();
-            _songToCategoryMap[songKey] = catKey.startsWith('cat_') ? catKey : 'cat_$catKey';
-          }
-        }
-      }
-
-      // 4. Fresh network fetch
+      // 5. Fresh network fetch of category sections
+      final token = prefs.getString('access_token') ?? '';
+      final auth = token.startsWith('Bearer ') ? token : 'Bearer $token';
       final endpoints = [
         'http://aruvi.thirai.net/api/home',
         'http://aruvi.thirai.net/api/artist',
@@ -275,12 +277,22 @@ class _ScannerScreenState extends State<ScannerScreen>
         if (response.statusCode == 200) {
           try {
             final data = json.decode(response.body);
-            parseSections(data['sections'] as List?);
+            final sections = data['sections'] as List?;
+            if (sections != null) {
+              for (var sec in sections) {
+                final cats = sec['categories'] as List?;
+                if (cats != null) {
+                  for (var c in cats) {
+                    _indexPlaylist(ArtistCategory.fromJson(c));
+                  }
+                }
+              }
+            }
           } catch (_) {}
         }
       }
 
-      debugPrint('✅ [Scanner] Loaded ${_playlistMap.length} playlists and ${_songToCategoryMap.length} songs');
+      debugPrint('✅ [Scanner] Loaded ${_playlistMap.length ~/ 2} playlists and ${_songMap.length ~/ 2} songs, ${_expectedLevels.length} precomputed codes');
     } catch (e, st) {
       debugPrint('❌ [Scanner] _loadData error: $e');
       debugPrint(st.toString());
@@ -294,12 +306,8 @@ class _ScannerScreenState extends State<ScannerScreen>
     debugPrint('🔵 [Scanner] _initCamera() started');
 
     try {
-      await _disposeController();
-
       final cameras = await availableCameras();
-      debugPrint('🔵 [Scanner] availableCameras count: ${cameras.length}');
       if (cameras.isEmpty) {
-        debugPrint('❌ [Scanner] No cameras found!');
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
@@ -319,27 +327,27 @@ class _ScannerScreenState extends State<ScannerScreen>
       debugPrint('🔵 [Scanner] Using camera: ${back.name}');
 
       CameraController? newController;
-
-      // Try medium preset first, fall back to low preset if device hardware limits surface combinations
+      final format = Platform.isIOS ? ImageFormatGroup.bgra8888 : ImageFormatGroup.yuv420;
       final presets = [ResolutionPreset.medium, ResolutionPreset.low];
+
       for (final preset in presets) {
         try {
           final c = CameraController(
             back,
             preset,
             enableAudio: false,
-            imageFormatGroup: ImageFormatGroup.yuv420,
+            imageFormatGroup: format,
           );
           await c.initialize();
           newController = c;
-          debugPrint('✅ [Scanner] Camera initialized with preset: $preset');
+          debugPrint('✅ [Scanner] Camera initialized with ($preset, $format)');
           break;
         } catch (initErr) {
           debugPrint('⚠️ [Scanner] Preset $preset init failed: $initErr');
         }
       }
 
-      // Fallback without specifying imageFormatGroup if YUV420 combination is not supported
+      // Fallback without specifying imageFormatGroup if hardware limits format
       if (newController == null) {
         try {
           final c = CameraController(
@@ -349,7 +357,7 @@ class _ScannerScreenState extends State<ScannerScreen>
           );
           await c.initialize();
           newController = c;
-          debugPrint('✅ [Scanner] Camera initialized with fallback (no format specified)');
+          debugPrint('✅ [Scanner] Camera initialized with fallback');
         } catch (fallbackErr) {
           debugPrint('❌ [Scanner] Fallback init failed: $fallbackErr');
           rethrow;
@@ -386,137 +394,147 @@ class _ScannerScreenState extends State<ScannerScreen>
     }
   }
 
-  // ── Frame analysis for live camera ──────────────────────────────
-  String? _analyzeGrayscaleFrame(
-    Uint8List grayscale,
-    int width,
-    int height,
-    int rowStride,
-    bool isRotated,
-  ) {
+  // ── Universal Core Frame Decoder (Local Adaptive Moving Window) ───
+  String? _decodeAruviFrame({
+    required Uint8List bytes,
+    required int width,
+    required int height,
+    required int rowStride,
+    required FramePixelFormat format,
+    required bool isTransposed,
+  }) {
     const int barCount = AruviCodeUtils.barCount; // 23
-    final int scanWidth = isRotated ? height : width;
-    final int scanHeight = isRotated ? width : height;
+    final int scanWidth = isTransposed ? height : width;
+    final int scanHeight = isTransposed ? width : height;
 
-    // Scan across the middle 70% of the screen height (15% to 85%), step 8
-    final int startLine = (scanHeight * 0.15).toInt();
-    final int endLine = (scanHeight * 0.85).toInt();
+    int getLum(int x, int y) {
+      final int col = isTransposed ? y : x;
+      final int row = isTransposed ? x : y;
+      if (col < 0 || col >= width || row < 0 || row >= height) return 255;
+      switch (format) {
+        case FramePixelFormat.rgba:
+          final int idx = row * rowStride + col * 4;
+          if (idx + 2 >= bytes.length) return 255;
+          return (bytes[idx] * 299 + bytes[idx + 1] * 587 + bytes[idx + 2] * 114) ~/ 1000;
+        case FramePixelFormat.bgra:
+          final int idx = row * rowStride + col * 4;
+          if (idx + 2 >= bytes.length) return 255;
+          return (bytes[idx + 2] * 299 + bytes[idx + 1] * 587 + bytes[idx] * 114) ~/ 1000;
+        case FramePixelFormat.yuv:
+          final int idx = row * rowStride + col;
+          if (idx >= bytes.length) return 255;
+          return bytes[idx];
+      }
+    }
 
-    for (int linePos = startLine; linePos <= endLine; linePos += 8) {
-      // 1. Calculate local contrast in the middle 50% of this scanline
+    // Scan across 10% to 96% of the frame height (ensures banner at bottom or center is scanned)
+    final int startLine = (scanHeight * 0.10).toInt();
+    final int endLine = (scanHeight * 0.96).toInt();
+    const int windowRadius = 16;
+
+    final lumRow = List<int>.filled(scanWidth, 0);
+    final sumRow = List<int>.filled(scanWidth + 1, 0);
+
+    for (int lineY = startLine; lineY <= endLine; lineY += 3) {
+      // 1. Fill 1D luminance array and prefix sum for O(1) moving window
       int minV = 255;
       int maxV = 0;
-      final int sampleStart = (scanWidth * 0.25).toInt();
-      final int sampleEnd = (scanWidth * 0.75).toInt();
-
-      for (int i = sampleStart; i < sampleEnd; i++) {
-        final int idx = isRotated ? i * rowStride + linePos : linePos * rowStride + i;
-        if (idx < grayscale.length) {
-          final int v = grayscale[idx] & 0xFF;
-          if (v < minV) minV = v;
-          if (v > maxV) maxV = v;
-        }
+      for (int x = 0; x < scanWidth; x++) {
+        final v = getLum(x, lineY);
+        lumRow[x] = v;
+        sumRow[x + 1] = sumRow[x] + v;
+        if (v < minV) minV = v;
+        if (v > maxV) maxV = v;
       }
 
-      if (maxV - minV < 25) continue;
-      final int threshold = minV + (maxV - minV) ~/ 3;
+      if (maxV - minV < 15) continue; // Skip completely uniform / flat scanlines
 
-      // 2. Detect dark bars along the line (with hysteresis)
-      final List<int> rawBarPositions = [];
-      bool inBar = false;
-      final int searchStart = (scanWidth * 0.10).toInt();
-      final int searchEnd = (scanWidth * 0.90).toInt();
+      // 2. Local adaptive threshold: detect dark bars relative to their immediate surrounding
+      // This is 100% immune to white brand logos, dark outer card borders, and lighting glares
+      int barStart = -1;
+      final List<double> barCenters = [];
 
-      for (int i = searchStart; i < searchEnd; i++) {
-        final int idx = isRotated ? i * rowStride + linePos : linePos * rowStride + i;
-        if (idx >= grayscale.length) continue;
-        final int pixel = grayscale[idx] & 0xFF;
+      final int startX = windowRadius;
+      final int endX = scanWidth - windowRadius;
 
-        if (pixel < threshold && !inBar) {
-          inBar = true;
-          rawBarPositions.add(i);
-        } else if (pixel > threshold + 10 && inBar) {
-          inBar = false;
-        }
-      }
+      for (int x = startX; x < endX; x++) {
+        final int x0 = (x - windowRadius).clamp(0, scanWidth - 1);
+        final int x1 = (x + windowRadius).clamp(0, scanWidth - 1);
+        final int localAvg = (sumRow[x1 + 1] - sumRow[x0]) ~/ (x1 - x0 + 1);
 
-      // 3. Merge close bars (noise splitting a bar)
-      final List<int> barPositions = [];
-      for (int p in rawBarPositions) {
-        if (barPositions.isEmpty || (p - barPositions.last) > 6) {
-          barPositions.add(p);
-        }
-      }
+        // A bar pixel is noticeably darker than its surrounding background
+        final bool isDark = lumRow[x] < (localAvg - 11) && lumRow[x] < 65;
 
-      if (barPositions.length >= barCount) {
-        // 4. Find the sequence of 23 bars with the most uniform spacing
-        int bestStart = 0;
-        double bestVariance = double.infinity;
-        for (int i = 0; i <= barPositions.length - barCount; i++) {
-          final sublist = barPositions.sublist(i, i + barCount);
-          final double avgSpacing = (sublist.last - sublist.first) / (barCount - 1);
-          double variance = 0;
-          for (int j = 1; j < sublist.length; j++) {
-            final double diff = (sublist[j] - sublist[j - 1]).toDouble();
-            variance += (diff - avgSpacing) * (diff - avgSpacing);
+        if (isDark && barStart == -1) {
+          barStart = x;
+        } else if (!isDark && barStart != -1) {
+          final int barW = x - barStart;
+          if (barW >= 1 && barW <= 45) {
+            barCenters.add((barStart + x - 1) / 2.0);
           }
-          if (variance < bestVariance) {
-            bestVariance = variance;
-            bestStart = i;
+          barStart = -1;
+        }
+      }
+
+      if (barCenters.length < barCount) continue;
+
+      // 3. Search for 23 consecutive bars with uniform spacing
+      for (int i = 0; i <= barCenters.length - barCount; i++) {
+        final sub = barCenters.sublist(i, i + barCount);
+        final double totalSpan = sub.last - sub.first;
+        final double avgSpacing = totalSpan / (barCount - 1);
+
+        if (avgSpacing < 3.0 || avgSpacing > 45.0) continue;
+
+        bool isUniform = true;
+        for (int j = 1; j < barCount; j++) {
+          final double diff = sub[j] - sub[j - 1];
+          if ((diff - avgSpacing).abs() > avgSpacing * 0.45) {
+            isUniform = false;
+            break;
           }
         }
-        final positions = barPositions.sublist(bestStart, bestStart + barCount);
+        if (!isUniform) continue;
 
-        // 5. Measure heights of each bar upwards and downwards
-        final rawHeights = List<int>.filled(barCount, 0);
-        int maxH = 0;
-
+        // 4. Measure heights of each of the 23 bars
+        final rawHeights = List<double>.filled(barCount, 0.0);
         for (int j = 0; j < barCount; j++) {
-          final int barX = positions[j];
-          int barH = 0;
+          final int cX = sub[j].round();
 
-          // Upwards
-          for (int dy = 0; dy >= -100; dy--) {
-            final int pY = linePos + dy;
-            if (pY < 0) break;
-            final int idx2 = isRotated ? barX * rowStride + pY : pY * rowStride + barX;
-            if (idx2 < 0 || idx2 >= grayscale.length) break;
-            if ((grayscale[idx2] & 0xFF) < threshold + 12) {
-              barH++;
-            } else {
-              break;
-            }
+          int up = 0;
+          while (up < 120 && lineY - up - 1 >= 0) {
+            if (getLum(cX, lineY - up - 1) > 55) break;
+            up++;
           }
 
-          // Downwards
-          for (int dy = 1; dy < 100; dy++) {
-            final int pY = linePos + dy;
-            if (pY >= scanHeight) break;
-            final int idx2 = isRotated ? barX * rowStride + pY : pY * rowStride + barX;
-            if (idx2 < 0 || idx2 >= grayscale.length) break;
-            if ((grayscale[idx2] & 0xFF) < threshold + 12) {
-              barH++;
-            } else {
-              break;
-            }
+          int down = 0;
+          while (down < 120 && lineY + down + 1 < scanHeight) {
+            if (getLum(cX, lineY + down + 1) > 55) break;
+            down++;
           }
 
-          rawHeights[j] = barH;
-          if (barH > maxH) maxH = barH;
+          rawHeights[j] = (up + down + 1).toDouble();
         }
 
-        // 6. Convert to levels and check for match directly
-        if (maxH > 8) {
-          final levels = List<int>.filled(barCount, 0);
-          for (int j = 0; j < barCount; j++) {
-            levels[j] = (rawHeights[j] * 9 / maxH - 2).round().clamp(0, 7);
-          }
+        // 5. Guard bars at index 0 and 22 are level 3 standard
+        final double guardH = (rawHeights[0] + rawHeights[22]) / 2.0;
+        if (guardH < 4.0) continue;
 
-          final match = _findMatch(levels);
-          if (match != null) {
-            debugPrint('🎯 [Scanner] Live matched at linePos=$linePos: $match');
-            return match;
-          }
+        // Banner height = guardH / 0.50 = 2.0 * guardH
+        // Level step = 0.10 * bannerH = 0.20 * guardH
+        // Level base (level 0) = 0.20 * bannerH = 0.40 * guardH
+        final levels = List<int>.filled(barCount, 0);
+        for (int j = 0; j < barCount; j++) {
+          final double normalized = (rawHeights[j] - 0.40 * guardH) / (0.20 * guardH);
+          levels[j] = normalized.round().clamp(0, 7);
+        }
+        levels[0] = 3;
+        levels[22] = 3;
+
+        final match = _findMatch(levels);
+        if (match != null) {
+          debugPrint('🎯 [Scanner] Detected code at lineY=$lineY: $match');
+          return match;
         }
       }
     }
@@ -528,19 +546,38 @@ class _ScannerScreenState extends State<ScannerScreen>
     _isAnalyzing = true;
 
     try {
-      final yPlane = image.planes[0];
-      final bytes = yPlane.bytes;
-      final rowStride = yPlane.bytesPerRow;
+      final plane0 = image.planes[0];
+      final bytes = plane0.bytes;
+      final rowStride = plane0.bytesPerRow;
       final width = image.width;
       final height = image.height;
+      final isBgra = image.format.group == ImageFormatGroup.bgra8888 ||
+          (plane0.bytesPerPixel != null && plane0.bytesPerPixel! >= 4) ||
+          bytes.length >= width * height * 3;
+      final format = isBgra ? FramePixelFormat.bgra : FramePixelFormat.yuv;
 
-      // 1. Try rotated (sensor mounted in landscape, phone held in portrait)
-      String? matchedId = _analyzeGrayscaleFrame(bytes, width, height, rowStride, true);
+      // 1. Try transposed (portrait with standard 90/270 degree sensor)
+      String? matchedId = _decodeAruviFrame(
+        bytes: bytes,
+        width: width,
+        height: height,
+        rowStride: rowStride,
+        format: format,
+        isTransposed: true,
+      );
 
-      // 2. Fallback: try non-rotated
-      matchedId ??= _analyzeGrayscaleFrame(bytes, width, height, rowStride, false);
+      // 2. Fallback: try non-transposed
+      matchedId ??= _decodeAruviFrame(
+        bytes: bytes,
+        width: width,
+        height: height,
+        rowStride: rowStride,
+        format: format,
+        isTransposed: false,
+      );
 
       if (matchedId != null) {
+        HapticFeedback.mediumImpact();
         _safeStopImageStream();
         _scanAnimController.stop();
         debugPrint('🏆 [Scanner] Live frame MATCHED: $matchedId');
@@ -548,7 +585,9 @@ class _ScannerScreenState extends State<ScannerScreen>
         if (mounted) {
           setState(() {
             _isProcessing = true;
-            _loadingText = id.startsWith('song_') ? 'Loading Song...' : 'Loading Playlist...';
+            _loadingText = id.startsWith('song_') || _songMap.containsKey(id)
+                ? 'Loading Song...'
+                : 'Loading Playlist...';
           });
           _handleMatchedId(id);
         }
@@ -562,84 +601,69 @@ class _ScannerScreenState extends State<ScannerScreen>
     }
   }
 
-  // ── Match levels against known IDs (checks forward + reversed) ──
+  // ── Match levels against precomputed hash lookup table ───────────
   String? _findMatch(List<int> levels) {
     final reversedLevels = levels.reversed.toList();
 
-    // 0. High priority: check last generated / viewed ID first to avoid collisions
+    int computeError(List<int> target, List<int> query, List<int> queryRev) {
+      int errFwd = 0;
+      int errRev = 0;
+      for (int i = 0; i < AruviCodeUtils.barCount; i++) {
+        errFwd += (target[i] - query[i]).abs();
+        errRev += (target[i] - queryRev[i]).abs();
+      }
+      return errFwd < errRev ? errFwd : errRev;
+    }
+
+    // 0. High priority: check last generated / viewed ID first
     final candidateLastId = AruviCodeUtils.lastGeneratedId ?? _cachedLastGeneratedId;
     if (candidateLastId != null && candidateLastId.isNotEmpty) {
-      final errFwdNew = AruviCodeUtils.matchError(candidateLastId, levels);
-      final errRevNew = AruviCodeUtils.matchError(candidateLastId, reversedLevels);
-      final errNew = errFwdNew < errRevNew ? errFwdNew : errRevNew;
-
-      final errFwdLeg = AruviCodeUtils.matchLegacyError(candidateLastId, levels);
-      final errRevLeg = AruviCodeUtils.matchLegacyError(candidateLastId, reversedLevels);
-      final errLeg = errFwdLeg < errRevLeg ? errFwdLeg : errRevLeg;
-
-      final bestLastErr = errNew < errLeg ? errNew : errLeg;
-      if (bestLastErr <= 14) {
-        debugPrint('🎯 [Scanner] Instant match with candidateLastId: $candidateLastId (score: $bestLastErr)');
+      final exp = _expectedLevels[candidateLastId] ?? AruviCodeUtils.getLevels(candidateLastId);
+      final err = computeError(exp, levels, reversedLevels);
+      if (err <= 18) {
+        debugPrint('🎯 [Scanner] Instant match with candidateLastId: $candidateLastId (score: $err)');
         return candidateLastId;
       }
     }
 
     String? bestMatch;
-    int minError = 999;
+    int bestError = 999;
+    int secondBestError = 999;
 
-    // 1. Check all individual songs with NEW formula first
-    final allSongKeys = <String>{..._songToCategoryMap.keys, ..._songMap.keys};
-    for (final id in allSongKeys) {
-      final errFwd = AruviCodeUtils.matchError(id, levels);
-      final errRev = AruviCodeUtils.matchError(id, reversedLevels);
-      final err = errFwd < errRev ? errFwd : errRev;
-      if (err < minError) {
-        minError = err;
-        bestMatch = id;
+    for (final entry in _expectedLevels.entries) {
+      final err = computeError(entry.value, levels, reversedLevels);
+      if (err < bestError) {
+        secondBestError = bestError;
+        bestError = err;
+        bestMatch = entry.key;
+      } else if (err < secondBestError) {
+        secondBestError = err;
       }
     }
 
-    // 2. Check all playlists with NEW formula
-    for (final id in _playlistMap.keys) {
-      final errFwd = AruviCodeUtils.matchError(id, levels);
-      final errRev = AruviCodeUtils.matchError(id, reversedLevels);
-      final err = errFwd < errRev ? errFwd : errRev;
-      if (err < minError) {
-        minError = err;
-        bestMatch = id;
+    // Fallback: check legacy levels if bestError is above tight threshold
+    if (bestError > 12) {
+      for (final entry in _legacyLevels.entries) {
+        final err = computeError(entry.value, levels, reversedLevels);
+        if (err < bestError) {
+          secondBestError = bestError;
+          bestError = err;
+          bestMatch = entry.key;
+        }
       }
     }
 
-    if (minError <= 12) {
-      debugPrint('🏆 [Scanner] Best match (new formula): $bestMatch with score: $minError');
-      return bestMatch;
-    }
-
-    // 3. Fallback: Check songs with LEGACY formula
-    for (final id in allSongKeys) {
-      final errFwd = AruviCodeUtils.matchLegacyError(id, levels);
-      final errRev = AruviCodeUtils.matchLegacyError(id, reversedLevels);
-      final err = errFwd < errRev ? errFwd : errRev;
-      if (err < minError) {
-        minError = err;
-        bestMatch = id;
+    if (bestMatch != null) {
+      // Very close match (average error < 0.6 per bar)
+      if (bestError <= 14) {
+        debugPrint('🏆 [Scanner] Best match: $bestMatch with score: $bestError');
+        return bestMatch;
       }
-    }
-
-    // 4. Fallback: Check playlists with LEGACY formula
-    for (final id in _playlistMap.keys) {
-      final errFwd = AruviCodeUtils.matchLegacyError(id, levels);
-      final errRev = AruviCodeUtils.matchLegacyError(id, reversedLevels);
-      final err = errFwd < errRev ? errFwd : errRev;
-      if (err < minError) {
-        minError = err;
-        bestMatch = id;
+      // Confident match with gap over runner-up
+      if (bestError <= 20 && (secondBestError - bestError) >= 5) {
+        debugPrint('🏆 [Scanner] Confident match: $bestMatch (score: $bestError, runner-up: $secondBestError)');
+        return bestMatch;
       }
-    }
-
-    if (minError <= 12) {
-      debugPrint('🏆 [Scanner] Best match (legacy formula): $bestMatch with score: $minError');
-      return bestMatch;
     }
 
     return null;
@@ -647,34 +671,56 @@ class _ScannerScreenState extends State<ScannerScreen>
 
   // ── Handle matched code (Song or Playlist) ───────────────────────
   Future<void> _handleMatchedId(String matchedId) async {
-    final isSong = matchedId.startsWith('song_');
+    final cleanId = matchedId.toLowerCase();
+
+    // Determine whether this ID corresponds to a song or a playlist
+    bool isSong = false;
+    if (cleanId.startsWith('song_')) {
+      isSong = true;
+    } else if (cleanId.startsWith('cat_')) {
+      isSong = false;
+    } else if (_songMap.containsKey(cleanId) || _songMap.containsKey('song_$cleanId')) {
+      isSong = true;
+    } else if (_playlistMap.containsKey(cleanId) || _playlistMap.containsKey('cat_$cleanId')) {
+      isSong = false;
+    } else {
+      isSong = !cleanId.startsWith('cat_');
+    }
+
     if (mounted) {
       setState(() {
-        _loadingText = isSong ? 'Loading Song...' : 'Loading Playlist...';
+        _loadingText = isSong ? 'Playing Song...' : 'Opening Playlist...';
       });
     }
 
-    String resolvedCatId = matchedId;
-    if (!_playlistMap.containsKey(resolvedCatId) && _songToCategoryMap.containsKey(matchedId)) {
-      resolvedCatId = _songToCategoryMap[matchedId]!;
+    String resolvedCatId = cleanId;
+    if (!_playlistMap.containsKey(resolvedCatId) && _songToCategoryMap.containsKey(cleanId)) {
+      resolvedCatId = _songToCategoryMap[cleanId]!;
     }
 
-    final playlist = _playlistMap[resolvedCatId];
+    final playlist = _playlistMap[resolvedCatId] ??
+        _playlistMap[cleanId] ??
+        _playlistMap['cat_$cleanId'];
 
+    // ─────────────────────────────────────────────────────────────
+    // 1. If Song: Play the song!
+    // ─────────────────────────────────────────────────────────────
     if (isSong) {
       AudioModel? targetSong;
       List<AudioModel> songsToPlay = [];
       int initialIndex = 0;
 
-      if (_songMap.containsKey(matchedId)) {
-        targetSong = _songMap[matchedId];
+      if (_songMap.containsKey(cleanId)) {
+        targetSong = _songMap[cleanId];
+      } else if (_songMap.containsKey('song_$cleanId')) {
+        targetSong = _songMap['song_$cleanId'];
       }
 
       if (targetSong == null && AruviCodeUtils.lastGeneratedSong != null) {
         final lastSong = AruviCodeUtils.lastGeneratedSong!;
-        final rawId = lastSong.songId ?? lastSong.categoryId ?? '';
+        final rawId = (lastSong.songId ?? lastSong.categoryId ?? '').toLowerCase();
         final cleanRaw = (rawId.startsWith('song_') || rawId.startsWith('cat_')) ? rawId : 'song_$rawId';
-        if (cleanRaw == matchedId || matchedId == AruviCodeUtils.lastGeneratedId) {
+        if (cleanRaw == cleanId || cleanId == AruviCodeUtils.lastGeneratedId) {
           targetSong = lastSong;
         }
       }
@@ -683,7 +729,7 @@ class _ScannerScreenState extends State<ScannerScreen>
         final foundIndex = playlist.songs.indexWhere((s) {
           final sId = (s.songId ?? '').toLowerCase();
           final cleanSId = sId.startsWith('song_') ? sId : 'song_$sId';
-          return cleanSId == matchedId;
+          return cleanSId == cleanId || sId == cleanId;
         });
         if (foundIndex != -1) {
           targetSong ??= playlist.songs[foundIndex];
@@ -692,7 +738,7 @@ class _ScannerScreenState extends State<ScannerScreen>
         }
       }
 
-      // If playlist is empty or didn't contain targetSong, try to fetch playlist songs from DB / API
+      // If playlist is empty or didn't contain targetSong, try to fetch playlist songs from DB
       if (targetSong != null && songsToPlay.isEmpty && resolvedCatId.isNotEmpty) {
         try {
           final catNum = resolvedCatId.replaceAll('cat_', '');
@@ -701,11 +747,25 @@ class _ScannerScreenState extends State<ScannerScreen>
             final idx = dbSongs.indexWhere((s) {
               final sId = (s.songId ?? '').toLowerCase();
               final cleanSId = sId.startsWith('song_') ? sId : 'song_$sId';
-              return cleanSId == matchedId;
+              return cleanSId == cleanId || sId == cleanId;
             });
             if (idx != -1) {
               songsToPlay = dbSongs;
               initialIndex = idx;
+            }
+          }
+        } catch (_) {}
+      }
+
+      // Fallback: fetch directly from song search endpoint if not found in memory
+      if (targetSong == null) {
+        try {
+          final sNum = cleanId.replaceAll('song_', '');
+          final res = await http.get(Uri.parse('http://aruvi.thirai.net/api/search/song/$sNum'));
+          if (res.statusCode == 200) {
+            final data = json.decode(res.body);
+            if (data['status'] == true && data['song'] != null) {
+              targetSong = AudioModel.fromJson(data['song']);
             }
           }
         } catch (_) {}
@@ -721,7 +781,7 @@ class _ScannerScreenState extends State<ScannerScreen>
         await AudioService().playSongs(
           songsToPlay,
           initialIndex: initialIndex,
-          playlistName: playlist?.categoryName ?? targetSong.categoryName ?? 'Scanned',
+          playlistName: playlist?.categoryName ?? targetSong.categoryName ?? 'Scanned Song',
         );
 
         if (!mounted) return;
@@ -760,32 +820,55 @@ class _ScannerScreenState extends State<ScannerScreen>
       return;
     }
 
-    // Otherwise, handle as Playlist
-    if (playlist != null && mounted) {
+    // ─────────────────────────────────────────────────────────────
+    // 2. Else if Playlist: Open the Playlist Screen!
+    // ─────────────────────────────────────────────────────────────
+    ArtistCategory? targetPlaylist = playlist;
+
+    // If playlist songs are empty or not in memory, fetch songs from DB / API
+    if (targetPlaylist == null || targetPlaylist.songs.isEmpty) {
+      try {
+        final catNum = resolvedCatId.replaceAll('cat_', '');
+        final dbSongs = await DatabaseService().getCategorySongs(catNum);
+        if (dbSongs.isNotEmpty) {
+          targetPlaylist = ArtistCategory(
+            categoryId: targetPlaylist?.categoryId ?? resolvedCatId,
+            categoryName: targetPlaylist?.categoryName ?? dbSongs.first.categoryName ?? 'Playlist',
+            categoryImage: targetPlaylist?.categoryImage?.isNotEmpty == true
+                ? targetPlaylist!.categoryImage
+                : dbSongs.first.imageUrl ?? '',
+            songs: dbSongs,
+          );
+        }
+      } catch (_) {}
+    }
+
+    if (targetPlaylist != null && mounted) {
+      final finalPlaylist = targetPlaylist;
       if (widget.onPlaylistScanned != null) {
         Navigator.of(context).pop();
-        widget.onPlaylistScanned!(playlist);
+        widget.onPlaylistScanned!(finalPlaylist);
         return;
       }
-      if (Navigator.of(context).canPop()) {
-        Navigator.of(context).pop(playlist);
-        return;
-      }
-      Navigator.pushReplacement(
-        context,
+
+      // Open the Playlist Screen directly!
+      Navigator.of(context).pushReplacement(
         MaterialPageRoute(
           builder: (_) => PlaylistScreen(
-            title: playlist.categoryName ?? 'Scanned Playlist',
-            subtitle: playlist.songs.isNotEmpty
-                ? '${playlist.songs.length} Songs'
+            title: finalPlaylist.categoryName ?? 'Playlist',
+            subtitle: finalPlaylist.songs.isNotEmpty
+                ? '${finalPlaylist.songs.length} Songs'
                 : 'Playlist',
-            imageUrl: playlist.categoryImage ?? '',
-            categoryId: resolvedCatId,
-            songs: playlist.songs,
+            imageUrl: finalPlaylist.categoryImage ?? '',
+            categoryId: finalPlaylist.categoryId ?? resolvedCatId,
+            songs: finalPlaylist.songs,
           ),
         ),
       );
-    } else if (mounted) {
+      return;
+    }
+
+    if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('Playlist not found. Try again.'),
@@ -830,9 +913,17 @@ class _ScannerScreenState extends State<ScannerScreen>
       }
 
       final rgbaBytes = byteData.buffer.asUint8List();
-      final matchedId = _analyzeBitmapRgba(rgbaBytes, uiImage.width, uiImage.height);
+      final matchedId = _decodeAruviFrame(
+        bytes: rgbaBytes,
+        width: uiImage.width,
+        height: uiImage.height,
+        rowStride: uiImage.width * 4,
+        format: FramePixelFormat.rgba,
+        isTransposed: false,
+      );
 
       if (matchedId != null) {
+        HapticFeedback.mediumImpact();
         await _handleMatchedId(matchedId);
       } else {
         _resumeAfterFail('No Aruvi Code found. Try a clearer photo.');
@@ -858,109 +949,6 @@ class _ScannerScreenState extends State<ScannerScreen>
         behavior: SnackBarBehavior.floating,
       ),
     );
-  }
-
-  /// RGBA bitmap analysis — port of ScannerFragment.analyzeBitmap()
-  String? _analyzeBitmapRgba(Uint8List rgba, int width, int height) {
-    // Convert RGBA → grayscale
-    final grayscale = Uint8List(width * height);
-    for (int i = 0; i < width * height; i++) {
-      final r = rgba[i * 4];
-      final g = rgba[i * 4 + 1];
-      final b = rgba[i * 4 + 2];
-      grayscale[i] = ((r + g + b) ~/ 3);
-    }
-
-    for (int rowY = height ~/ 4; rowY < height * 0.95; rowY += 15) {
-      int minV = 255, maxV = 0;
-      for (int x = width ~/ 4; x < width * 3 ~/ 4; x++) {
-        final v = grayscale[rowY * width + x];
-        if (v < minV) minV = v;
-        if (v > maxV) maxV = v;
-      }
-      if (maxV - minV < 30) continue;
-      final threshold = minV + (maxV - minV) ~/ 3;
-
-      final List<int> rawBarPositions = [];
-      bool inBar = false;
-      for (int x = (width * 0.15).toInt(); x < (width * 0.9).toInt(); x++) {
-        final v = grayscale[rowY * width + x];
-        if (v < threshold && !inBar) {
-          inBar = true;
-          rawBarPositions.add(x);
-        } else if (v > threshold + 10 && inBar) {
-          inBar = false;
-        }
-      }
-
-      final List<int> barPositions = [];
-      for (int p in rawBarPositions) {
-        if (barPositions.isEmpty || (p - barPositions.last) > 8) {
-          barPositions.add(p);
-        }
-      }
-
-      if (barPositions.length >= AruviCodeUtils.barCount) {
-        int bestStart = 0;
-        double bestVariance = double.infinity;
-        for (int i = 0; i <= barPositions.length - AruviCodeUtils.barCount; i++) {
-          final sublist = barPositions.sublist(i, i + AruviCodeUtils.barCount);
-          double avgSpacing = (sublist.last - sublist.first) / (AruviCodeUtils.barCount - 1);
-          double variance = 0;
-          for (int j = 1; j < sublist.length; j++) {
-            double diff = (sublist[j] - sublist[j-1]).toDouble();
-            variance += (diff - avgSpacing) * (diff - avgSpacing);
-          }
-          if (variance < bestVariance) {
-            bestVariance = variance;
-            bestStart = i;
-          }
-        }
-        final positions = barPositions.sublist(bestStart, bestStart + AruviCodeUtils.barCount);
-
-        final rawHeights = List<int>.filled(AruviCodeUtils.barCount, 0);
-        int maxH = 0;
-        for (int i = 0; i < AruviCodeUtils.barCount; i++) {
-          final barX = positions[i];
-          int barH = 0;
-          
-          // Count upwards
-          for (int dy = 0; dy >= -120; dy--) {
-            final y = rowY + dy;
-            if (y < 0) break;
-            if (grayscale[y * width + barX] < threshold + 10) {
-              barH++;
-            } else {
-              break;
-            }
-          }
-          
-          // Count downwards
-          for (int dy = 1; dy < 120; dy++) {
-            final y = rowY + dy;
-            if (y >= height) break;
-            if (grayscale[y * width + barX] < threshold + 10) {
-              barH++;
-            } else {
-              break;
-            }
-          }
-          
-          rawHeights[i] = barH;
-          if (barH > maxH) maxH = barH;
-        }
-
-        if (maxH > 10) {
-          final levels = List<int>.filled(AruviCodeUtils.barCount, 0);
-          for (int i = 0; i < AruviCodeUtils.barCount; i++) {
-            levels[i] = (rawHeights[i] * 9 / maxH - 2).round().clamp(0, 7);
-          }
-          final match = _findMatch(levels);
-          if (match != null) return match;
-        }
-      }
-    }
-    return null;
   }
 
   @override

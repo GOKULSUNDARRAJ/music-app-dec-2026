@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:path/path.dart';
 import 'dart:convert';
@@ -519,7 +520,7 @@ class DatabaseService {
         }
       }
     } catch (e) {
-      print('Failed to sync recently played: $e');
+      debugPrint('Failed to sync recently played: $e');
     }
   }
 
@@ -573,7 +574,7 @@ class DatabaseService {
         body: jsonEncode({'songId': songId, 'action': action}),
       );
     } catch (e) {
-      print('Failed to sync song like to backend: $e');
+      debugPrint('Failed to sync song like to backend: $e');
     }
   }
 
@@ -606,7 +607,8 @@ class DatabaseService {
       final prefs = await SharedPreferences.getInstance();
       final token = prefs.getString('access_token');
 
-      final url = Uri.parse('http://aruvi.thirai.net/api/search?q=$query&page=$page&limit=$limit');
+      final encodedQuery = Uri.encodeComponent(query.trim());
+      final url = Uri.parse('http://aruvi.thirai.net/api/search?q=$encodedQuery&page=$page&limit=$limit');
       
       final headers = {
         'Content-Type': 'application/json',
@@ -627,6 +629,55 @@ class DatabaseService {
                   ?.map((p) => ArtistCategory.fromJson(p))
                   .toList() ??
               [];
+          // Fallback if empty: strip qualifiers (e.g. "song", "playlist") and try hyphenated ("vaathi-raid")
+          if (songs.isEmpty && playlists.isEmpty) {
+            final stripped = query.trim().replaceAll(RegExp(r'\b(?:songs?|tracks?|playlists?|albums?)\b', caseSensitive: false), '').trim();
+            final targetQuery = (stripped.isNotEmpty && stripped != query.trim()) ? stripped : query.trim();
+
+            if (targetQuery != query.trim()) {
+              final sUrl = Uri.parse('http://aruvi.thirai.net/api/search?q=${Uri.encodeComponent(targetQuery)}&page=$page&limit=$limit');
+              try {
+                final sResp = await http.get(sUrl, headers: headers);
+                if (sResp.statusCode == 200) {
+                  final sData = jsonDecode(sResp.body);
+                  if (sData['status'] == true) {
+                    final sSongs = (sData['songs'] as List?)?.map((s) => AudioModel.fromJson(s)).toList() ?? [];
+                    final sPlaylists = (sData['playlists'] as List?)?.map((p) => ArtistCategory.fromJson(p)).toList() ?? [];
+                    if (sSongs.isNotEmpty || sPlaylists.isNotEmpty) {
+                      return {
+                        'songs': sSongs,
+                        'playlists': sPlaylists,
+                        'hasMore': sData['hasMore'] ?? false,
+                      };
+                    }
+                  }
+                }
+              } catch (_) {}
+            }
+
+            if (targetQuery.contains(' ')) {
+              final hyphenated = targetQuery.replaceAll(RegExp(r'\s+'), '-');
+              final hUrl = Uri.parse('http://aruvi.thirai.net/api/search?q=${Uri.encodeComponent(hyphenated)}&page=$page&limit=$limit');
+              try {
+                final hResp = await http.get(hUrl, headers: headers);
+                if (hResp.statusCode == 200) {
+                  final hData = jsonDecode(hResp.body);
+                  if (hData['status'] == true) {
+                    final hSongs = (hData['songs'] as List?)?.map((s) => AudioModel.fromJson(s)).toList() ?? [];
+                    final hPlaylists = (hData['playlists'] as List?)?.map((p) => ArtistCategory.fromJson(p)).toList() ?? [];
+                    if (hSongs.isNotEmpty || hPlaylists.isNotEmpty) {
+                      return {
+                        'songs': hSongs,
+                        'playlists': hPlaylists,
+                        'hasMore': hData['hasMore'] ?? false,
+                      };
+                    }
+                  }
+                }
+              } catch (_) {}
+            }
+          }
+
           return {
             'songs': songs,
             'playlists': playlists,
@@ -636,8 +687,79 @@ class DatabaseService {
       }
       return {'songs': <AudioModel>[], 'playlists': <ArtistCategory>[], 'hasMore': false};
     } catch (e) {
-      print('Error searching API: $e');
+      debugPrint('Error searching API: $e');
       return {'songs': <AudioModel>[], 'playlists': <ArtistCategory>[], 'hasMore': false};
+    }
+  }
+
+  Future<List<AudioModel>> getAllSongs({String? query}) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final token = prefs.getString('access_token');
+
+      final uriString = query != null && query.trim().isNotEmpty
+          ? 'http://aruvi.thirai.net/api/songs?q=${Uri.encodeComponent(query.trim())}'
+          : 'http://aruvi.thirai.net/api/songs';
+      final url = Uri.parse(uriString);
+
+      final headers = {
+        'Content-Type': 'application/json',
+      };
+      if (token != null && token.isNotEmpty) {
+        headers['Authorization'] = token.startsWith('Bearer ') ? token : 'Bearer $token';
+      }
+
+      final response = await http.get(url, headers: headers);
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body);
+        if (data['status'] == true && data['songs'] is List) {
+          return (data['songs'] as List).map((s) => AudioModel.fromJson(s)).toList();
+        }
+      }
+      return [];
+    } catch (e) {
+      debugPrint('Error fetching all songs from API: $e');
+      return [];
+    }
+  }
+
+  Future<Map<String, dynamic>> getSongsPaginated({String? query, int page = 1, int limit = 20}) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final token = prefs.getString('access_token');
+
+      String uriString = 'http://aruvi.thirai.net/api/songs?page=$page&limit=$limit';
+      if (query != null && query.trim().isNotEmpty) {
+        uriString += '&q=${Uri.encodeComponent(query.trim())}';
+      }
+      final url = Uri.parse(uriString);
+
+      final headers = {
+        'Content-Type': 'application/json',
+      };
+      if (token != null && token.isNotEmpty) {
+        headers['Authorization'] = token.startsWith('Bearer ') ? token : 'Bearer $token';
+      }
+
+      final response = await http.get(url, headers: headers);
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body);
+        if (data['status'] == true && data['songs'] is List) {
+          final List<AudioModel> songs = (data['songs'] as List)
+              .map((s) => AudioModel.fromJson(s))
+              .toList();
+          return {
+            'songs': songs,
+            'hasMore': data['hasMore'] ?? false,
+            'total': data['total'] ?? songs.length,
+            'currentPage': data['currentPage'] ?? page,
+          };
+        }
+      }
+      return {'songs': <AudioModel>[], 'hasMore': false, 'total': 0, 'currentPage': page};
+    } catch (e) {
+      debugPrint('Error fetching paginated songs from API: $e');
+      return {'songs': <AudioModel>[], 'hasMore': false, 'total': 0, 'currentPage': page};
     }
   }
 
@@ -667,7 +789,7 @@ class DatabaseService {
       }
       return [];
     } catch (e) {
-      print('Error fetching category songs: $e');
+      debugPrint('Error fetching category songs: $e');
       return [];
     }
   }
@@ -694,7 +816,7 @@ class DatabaseService {
       }
       return null;
     } catch (e) {
-      print('Error fetching song by id: $e');
+      debugPrint('Error fetching song by id: $e');
       return null;
     }
   }
@@ -702,27 +824,52 @@ class DatabaseService {
   // --- API Cache Methods ---
 
   Future<void> saveApiCache(String endpoint, String jsonResponse) async {
-    final db = await database;
-    await db.insert(
-      'api_cache',
-      {
-        'endpoint': endpoint,
-        'response_json': jsonResponse,
-      },
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
+    try {
+      final db = await database;
+      // Avoid storing blobs > 900KB in SQLite to prevent Android's 2MB UTF-16 CursorWindow overflow
+      if (jsonResponse.length > 900000) {
+        await db.delete(
+          'api_cache',
+          where: 'endpoint = ?',
+          whereArgs: [endpoint],
+        );
+        return;
+      }
+      await db.insert(
+        'api_cache',
+        {
+          'endpoint': endpoint,
+          'response_json': jsonResponse,
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    } catch (e) {
+      debugPrint('Error saving API cache for $endpoint: $e');
+    }
   }
 
   Future<String?> getApiCache(String endpoint) async {
-    final db = await database;
-    final List<Map<String, dynamic>> maps = await db.query(
-      'api_cache',
-      where: 'endpoint = ?',
-      whereArgs: [endpoint],
-    );
+    try {
+      final db = await database;
+      final List<Map<String, dynamic>> maps = await db.query(
+        'api_cache',
+        where: 'endpoint = ?',
+        whereArgs: [endpoint],
+      );
 
-    if (maps.isNotEmpty) {
-      return maps.first['response_json'] as String?;
+      if (maps.isNotEmpty) {
+        return maps.first['response_json'] as String?;
+      }
+    } catch (e) {
+      debugPrint('Error reading API cache for $endpoint (clearing stale row): $e');
+      try {
+        final db = await database;
+        await db.delete(
+          'api_cache',
+          where: 'endpoint = ?',
+          whereArgs: [endpoint],
+        );
+      } catch (_) {}
     }
     return null;
   }

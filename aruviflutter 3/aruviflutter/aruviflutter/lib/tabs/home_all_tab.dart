@@ -4,14 +4,17 @@ import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 
+import '../color_utils.dart';
 import '../models/home_response.dart';
 import '../models/playlist_section.dart';
 import '../models/artist_category.dart';
+import '../models/audio_model.dart';
 import '../playlist_screen.dart';
 import '../collaborative_playlist_details_screen.dart';
 import '../section_see_all_screen.dart';
 import '../services/audio_service.dart';
 import '../services/database_service.dart';
+import '../widgets/recently_uploaded_carousel.dart';
 import 'package:shimmer/shimmer.dart';
 
 class HomeAllTab extends StatefulWidget {
@@ -32,7 +35,114 @@ class _HomeAllTabState extends State<HomeAllTab> {
     _fetchHomeData();
   }
 
-  Future<void> _fetchHomeData() async {
+  Future<void> _trackEvent({
+    required String eventType,
+    String? songId,
+    String? categoryId,
+    String? shelfId,
+  }) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final token = prefs.getString('access_token') ?? '';
+      if (token.isEmpty) return;
+      final authHeader = token.startsWith('Bearer ') ? token : 'Bearer $token';
+
+      await http.post(
+        Uri.parse('http://aruvi.thirai.net/api/user/track-event'),
+        headers: {
+          'Authorization': authHeader,
+          'Content-Type': 'application/json',
+        },
+        body: json.encode({
+          'eventType': eventType,
+          if (songId != null) 'songId': songId,
+          if (categoryId != null) 'categoryId': categoryId,
+          if (shelfId != null) 'shelfId': shelfId,
+        }),
+      );
+    } catch (_) {}
+  }
+
+  int _parseNumericSongId(String? songId) {
+    if (songId == null || songId.isEmpty) return 0;
+    final digits = songId.replaceAll(RegExp(r'[^0-9]'), '');
+    return int.tryParse(digits) ?? 0;
+  }
+
+  void _injectRecentlyUploadedSection(List<PlaylistSection> sections) {
+    sections.removeWhere((s) => s.type == 'recently_uploaded_carousel' || s.sectionId == 'sec_recently_uploaded');
+
+    final seenKeys = <String>{};
+    final allSongs = <AudioModel>[];
+
+    for (final sec in sections) {
+      for (final song in sec.songs) {
+        final key = song.songId ?? song.audioUrl ?? song.audioName ?? '';
+        if (key.isEmpty || seenKeys.contains(key)) continue;
+        if (song.audioUrl == null || song.audioUrl!.isEmpty) continue;
+        seenKeys.add(key);
+        allSongs.add(song);
+      }
+      for (final cat in sec.categories) {
+        for (final song in cat.songs) {
+          final key = song.songId ?? song.audioUrl ?? song.audioName ?? '';
+          if (key.isEmpty || seenKeys.contains(key)) continue;
+          if (song.audioUrl == null || song.audioUrl!.isEmpty) continue;
+          seenKeys.add(key);
+          if ((song.imageUrl == null || song.imageUrl!.isEmpty) &&
+              cat.categoryImage != null &&
+              cat.categoryImage!.isNotEmpty) {
+            song.imageUrl = cat.categoryImage;
+          }
+          allSongs.add(song);
+        }
+      }
+    }
+
+    if (allSongs.isEmpty) return;
+
+    allSongs.sort((a, b) => _parseNumericSongId(b.songId).compareTo(_parseNumericSongId(a.songId)));
+    final recentSongs = allSongs.take(15).toList();
+
+    // Place in the 5th row (0-based index 4) on the Home page
+    final insertIndex = sections.length >= 4 ? 4 : sections.length;
+    sections.insert(
+      insertIndex,
+      PlaylistSection(
+        sectionId: 'sec_recently_uploaded',
+        id: 'sec_recently_uploaded',
+        sectionTitle: 'Recently Uploaded',
+        type: 'recently_uploaded_carousel',
+        songs: recentSongs,
+      ),
+    );
+  }
+
+  Future<void> _refreshLocalRecent() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final cachedRecent = prefs.getString('offline_recent_playlists');
+      if (cachedRecent == null || cachedRecent.isEmpty) return;
+      final decoded = json.decode(cachedRecent) as List;
+      final localRecent = decoded.map((c) => ArtistCategory.fromJson(c)).toList();
+      if (localRecent.isEmpty || !mounted || _sections.isEmpty) return;
+
+      setState(() {
+        _sections.removeWhere((s) => s.sectionTitle?.toLowerCase().contains('recently played') ?? false);
+        _sections.insert(
+          0,
+          PlaylistSection(
+            sectionTitle: 'Recently Played',
+            categories: localRecent.take(6).toList(),
+            layoutType: 3,
+          ),
+        );
+        _injectRecentlyUploadedSection(_sections);
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _fetchHomeData({bool isRefresh = false}) async {
     final prefs = await SharedPreferences.getInstance();
     
     // Load local recently played playlists first
@@ -47,27 +157,40 @@ class _HomeAllTabState extends State<HomeAllTab> {
       }
     }
 
-    // Attempt to load from Database API cache first
+    // Attempt to load from Database API cache first if not refreshing
     final dbService = DatabaseService();
-    final cachedData = await dbService.getApiCache('api/home');
-    if (cachedData != null) {
+    if (!isRefresh) {
       try {
-        final data = json.decode(cachedData);
-        final homeResponse = HomeResponse.fromJson(data);
-        var sections = homeResponse.sections;
-        sections.removeWhere((s) => s.sectionTitle?.toLowerCase().contains('recently played') ?? false);
-        if (localRecent.isNotEmpty) {
-          sections.insert(0, PlaylistSection(
-            sectionTitle: 'Recently Played',
-            categories: localRecent.take(6).toList(),
-            layoutType: 3,
-          ));
-        }
-        if (mounted) {
-          setState(() {
-            _sections = sections;
-            _isLoading = false;
-          });
+        final cachedData = await dbService.getApiCache('api/home');
+        if (cachedData != null) {
+          final data = json.decode(cachedData);
+          final isPlayStoreMode = (data is Map && data['user'] is Map && data['user']['releaseMode'] == 'play_store_release');
+          final homeResponse = HomeResponse.fromJson(data);
+          var sections = homeResponse.sections;
+          PlaylistScreen.cacheSections(sections);
+          sections.removeWhere((s) => s.sectionTitle?.toLowerCase().contains('recently played') ?? false);
+          final validCatIds = <String>{
+            for (final s in sections)
+              for (final c in s.categories)
+                if (c.categoryId != null) c.categoryId!,
+          };
+          final filteredRecent = isPlayStoreMode
+              ? localRecent.where((c) => c.categoryId != null && validCatIds.contains(c.categoryId)).toList()
+              : localRecent;
+          if (filteredRecent.isNotEmpty) {
+            sections.insert(0, PlaylistSection(
+              sectionTitle: 'Recently Played',
+              categories: filteredRecent.take(6).toList(),
+              layoutType: 3,
+            ));
+          }
+          _injectRecentlyUploadedSection(sections);
+          if (mounted) {
+            setState(() {
+              _sections = sections;
+              _isLoading = false;
+            });
+          }
         }
       } catch (e) {
         debugPrint('Error parsing cached data: $e');
@@ -78,28 +201,40 @@ class _HomeAllTabState extends State<HomeAllTab> {
       final token = prefs.getString('access_token') ?? '';
       final authHeader = token.startsWith('Bearer ') ? token : 'Bearer $token';
 
+      final url = isRefresh
+          ? 'http://aruvi.thirai.net/api/home?refresh=true'
+          : 'http://aruvi.thirai.net/api/home';
+
       final response = await http.get(
-        Uri.parse('http://aruvi.thirai.net/api/home'),
+        Uri.parse(url),
         headers: {'Authorization': authHeader},
       );
 
       if (response.statusCode == 200) {
-        await dbService.saveApiCache('api/home', response.body);
         final data = json.decode(response.body);
+        final isPlayStoreMode = (data is Map && data['user'] is Map && data['user']['releaseMode'] == 'play_store_release');
         final homeResponse = HomeResponse.fromJson(data);
         
-        // Remove server's recently played to avoid duplicates
         var sections = homeResponse.sections;
-        sections.removeWhere((s) => s.sectionTitle?.toLowerCase().contains('recently played') ?? false);
-
-        // Add local recently played (max 6 for home screen grid)
-        if (localRecent.isNotEmpty) {
+        PlaylistScreen.cacheSections(sections);
+        final validCatIds = <String>{
+          for (final s in sections)
+            for (final c in s.categories)
+              if (c.categoryId != null) c.categoryId!,
+        };
+        final filteredRecent = isPlayStoreMode
+            ? localRecent.where((c) => c.categoryId != null && validCatIds.contains(c.categoryId)).toList()
+            : localRecent;
+        // If local recent exists, remove server recently played and prepend local
+        if (filteredRecent.isNotEmpty) {
+          sections.removeWhere((s) => s.sectionTitle?.toLowerCase().contains('recently played') ?? false);
           sections.insert(0, PlaylistSection(
             sectionTitle: 'Recently Played',
-            categories: localRecent.take(6).toList(),
-            layoutType: 3, // Grid UI
+            categories: filteredRecent.take(6).toList(),
+            layoutType: 3,
           ));
         }
+        _injectRecentlyUploadedSection(sections);
 
         if (mounted) {
           setState(() {
@@ -107,6 +242,8 @@ class _HomeAllTabState extends State<HomeAllTab> {
             _isLoading = false;
           });
         }
+        // Save to local cache asynchronously without blocking UI render
+        dbService.saveApiCache('api/home', response.body);
       } else {
         if (mounted) {
           setState(() {
@@ -117,7 +254,6 @@ class _HomeAllTabState extends State<HomeAllTab> {
       }
     } catch (e) {
       if (mounted) {
-        // If we already loaded sections from the local database cache, keep them!
         if (_sections.isNotEmpty) {
           setState(() {
             _isLoading = false;
@@ -127,7 +263,6 @@ class _HomeAllTabState extends State<HomeAllTab> {
         }
 
         if (localRecent.isNotEmpty) {
-          // If offline, no DB cache, but we have local recent playlists, show them!
           setState(() {
             _sections = [
               PlaylistSection(
@@ -144,7 +279,7 @@ class _HomeAllTabState extends State<HomeAllTab> {
 
         setState(() {
           if (e.toString().contains('SocketException')) {
-            _errorMessage = 'You are currently offline.\\nGo to Library > Downloaded to listen to your saved music!';
+            _errorMessage = 'You are currently offline.\nGo to Library > Downloaded to listen to your saved music!';
           } else {
             _errorMessage = 'Network Error. Please try again later.';
           }
@@ -180,9 +315,11 @@ class _HomeAllTabState extends State<HomeAllTab> {
     );
   }
 
-  Widget _buildGridCardItem(ArtistCategory category) {
+  Widget _buildGridCardItem(ArtistCategory category, String? shelfId) {
     return GestureDetector(
+      onTapDown: (_) => PaletteCache.warmUp(category.categoryImage),
       onTap: () async {
+        _trackEvent(eventType: 'card_click', categoryId: category.categoryId, shelfId: shelfId);
         if (category.adapterType == 3 || category.adapterType == 4) {
           await Navigator.push(
             context,
@@ -191,7 +328,7 @@ class _HomeAllTabState extends State<HomeAllTab> {
                 playlistId: category.categoryId ?? '',
                 playlistName: category.categoryName ?? 'Unknown',
                 isOwner: category.adapterType == 3,
-                inviteCode: '', // Not required for just viewing
+                inviteCode: '',
               ),
             ),
           );
@@ -210,11 +347,11 @@ class _HomeAllTabState extends State<HomeAllTab> {
             ),
           );
         }
-        _fetchHomeData();
+        _refreshLocalRecent();
       },
       child: Container(
         decoration: BoxDecoration(
-          color: const Color(0xFF1E1E1E), // Dark grey background like in screenshot
+          color: const Color(0xFF1E1E1E),
           borderRadius: BorderRadius.circular(6),
         ),
         child: Row(
@@ -237,7 +374,7 @@ class _HomeAllTabState extends State<HomeAllTab> {
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
                   AnimatedBuilder(
-                    animation: AudioService(),
+                    animation: AudioService().songOrStateChanged,
                     builder: (context, child) {
                       final audioService = AudioService();
                       final isActive = audioService.currentSong != null && 
@@ -255,7 +392,7 @@ class _HomeAllTabState extends State<HomeAllTab> {
                       );
                     }
                   ),
-                  if (category.songs.isNotEmpty || category.categoryName!.contains("Songs Added")) ...[
+                  if (category.songs.isNotEmpty || (category.categoryName?.contains("Songs Added") ?? false)) ...[
                     const SizedBox(height: 2),
                     Text(
                       category.songs.isNotEmpty ? '${category.songs.length} Songs Added' : 'Artist',
@@ -276,10 +413,99 @@ class _HomeAllTabState extends State<HomeAllTab> {
     );
   }
 
-  Widget _buildSquareItem(ArtistCategory category) {
-    double size = 135; // Large square for New Releases / Albums
+  Widget _buildSongItem(AudioModel song, List<AudioModel> shelfSongs, String? shelfId) {
+    double size = 135;
     return GestureDetector(
+      onTapDown: (_) => PaletteCache.warmUp(song.imageUrl),
       onTap: () async {
+        final index = shelfSongs.indexWhere((s) => s.songId == song.songId);
+        await AudioService().playSongs(
+          shelfSongs,
+          initialIndex: index >= 0 ? index : 0,
+          playlistName: song.categoryName ?? 'Aruvi Recommended',
+        );
+        _trackEvent(eventType: 'play', songId: song.songId, shelfId: shelfId);
+      },
+      child: Container(
+        width: size,
+        margin: const EdgeInsets.only(right: 15),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SizedBox(
+              width: size,
+              height: size,
+              child: Stack(
+                children: [
+                  Positioned.fill(
+                    child: _buildImage(song.imageUrl, borderRadius: 12),
+                  ),
+                  Positioned(
+                    right: 8,
+                    bottom: 8,
+                    child: Container(
+                      padding: const EdgeInsets.all(6),
+                      decoration: const BoxDecoration(
+                        color: Color(0xFFEB1C24),
+                        shape: BoxShape.circle,
+                        boxShadow: [
+                          BoxShadow(color: Colors.black45, blurRadius: 4, offset: Offset(0, 2))
+                        ],
+                      ),
+                      child: const Icon(Icons.play_arrow, color: Colors.white, size: 18),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 8),
+            AnimatedBuilder(
+              animation: AudioService().songOrStateChanged,
+              builder: (context, child) {
+                final audioService = AudioService();
+                final isActive = audioService.currentSong != null && 
+                    (audioService.currentSong?.songId == song.songId || 
+                     audioService.currentSong?.audioName == song.audioName);
+                
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      song.audioName ?? 'Unknown',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: isActive ? const Color(0xFFEB1C24) : Colors.white,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      song.displaySubtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Color(0xFFAAAAAA),
+                        fontSize: 11,
+                      ),
+                    ),
+                  ],
+                );
+              }
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSquareItem(ArtistCategory category, String? shelfId) {
+    double size = 135;
+    return GestureDetector(
+      onTapDown: (_) => PaletteCache.warmUp(category.categoryImage),
+      onTap: () async {
+        _trackEvent(eventType: 'card_click', categoryId: category.categoryId, shelfId: shelfId);
         await Navigator.push(
           context,
           MaterialPageRoute(
@@ -293,7 +519,7 @@ class _HomeAllTabState extends State<HomeAllTab> {
             ),
           ),
         );
-        _fetchHomeData();
+        _refreshLocalRecent();
       },
       child: Container(
         width: size,
@@ -308,7 +534,7 @@ class _HomeAllTabState extends State<HomeAllTab> {
             ),
             const SizedBox(height: 8),
             AnimatedBuilder(
-              animation: AudioService(),
+              animation: AudioService().songOrStateChanged,
               builder: (context, child) {
                 final audioService = AudioService();
                 final isActive = audioService.currentSong != null && 
@@ -321,6 +547,11 @@ class _HomeAllTabState extends State<HomeAllTab> {
                   firstSong?.actorName,
                   firstSong?.movieName,
                 ].where((s) => s != null && s.trim().isNotEmpty).join(' • ');
+
+                String subtitleText = details;
+                if (subtitleText.isEmpty) {
+                  subtitleText = category.songs.isNotEmpty ? '${category.songs.length} Songs' : 'Playlist';
+                }
 
                 return Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -336,11 +567,11 @@ class _HomeAllTabState extends State<HomeAllTab> {
                         fontWeight: FontWeight.w500,
                       ),
                     ),
-                    if (details.isNotEmpty) ...[
+                    if (subtitleText.isNotEmpty) ...[
                       const SizedBox(height: 2),
                       Text(
-                        details,
-                        maxLines: 2,
+                        subtitleText,
+                        maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         textAlign: TextAlign.start,
                         style: const TextStyle(
@@ -359,10 +590,12 @@ class _HomeAllTabState extends State<HomeAllTab> {
     );
   }
 
-  Widget _buildCircleItem(ArtistCategory category) {
-    double size = 120; // Circle size
+  Widget _buildCircleItem(ArtistCategory category, String? shelfId) {
+    double size = 120;
     return GestureDetector(
+      onTapDown: (_) => PaletteCache.warmUp(category.categoryImage),
       onTap: () async {
+        _trackEvent(eventType: 'card_click', categoryId: category.categoryId, shelfId: shelfId);
         await Navigator.push(
           context,
           MaterialPageRoute(
@@ -372,11 +605,11 @@ class _HomeAllTabState extends State<HomeAllTab> {
               imageUrl: category.categoryImage ?? '',
               categoryId: category.categoryId?.toString() ?? '',
               songs: category.songs,
-              isArtist: category.adapterType == 2,
+              isArtist: true,
             ),
           ),
         );
-        _fetchHomeData();
+        _refreshLocalRecent();
       },
       child: Container(
         width: size,
@@ -391,7 +624,7 @@ class _HomeAllTabState extends State<HomeAllTab> {
             ),
             const SizedBox(height: 10),
             AnimatedBuilder(
-              animation: AudioService(),
+              animation: AudioService().songOrStateChanged,
               builder: (context, child) {
                 final audioService = AudioService();
                 final isActive = audioService.currentSong != null && 
@@ -430,10 +663,38 @@ class _HomeAllTabState extends State<HomeAllTab> {
   }
 
   Widget _buildSection(PlaylistSection section) {
-    if (section.categories.isEmpty) return const SizedBox.shrink();
+    final bool hasSongs = section.songs.isNotEmpty;
+    final bool hasCategories = section.categories.isNotEmpty;
+    if (!hasSongs && !hasCategories) return const SizedBox.shrink();
 
-    // layoutType 3 is Grid
-    bool isGrid = section.layoutType == 3;
+    final String shelfId = section.id ?? section.sectionId ?? 'shelf';
+
+    if (section.type == 'recently_uploaded_carousel' && hasSongs) {
+      return RecentlyUploadedCarousel(
+        sectionTitle: section.sectionTitle ?? 'Recently Uploaded',
+        songs: section.songs,
+        onSongPlayed: (song) {
+          _trackEvent(eventType: 'play', songId: song.songId, shelfId: shelfId);
+        },
+        onSeeAll: () {
+          Navigator.push(
+            context,
+            MaterialPageRoute(
+              builder: (context) => PlaylistScreen(
+                title: section.sectionTitle ?? 'Recently Uploaded',
+                subtitle: '${section.songs.length} Songs',
+                imageUrl: section.songs.first.imageUrl ?? '',
+                categoryId: shelfId,
+                songs: section.songs,
+              ),
+            ),
+          );
+        },
+      );
+    }
+
+    final bool isGrid = section.layoutType == 3 && hasCategories;
+    final bool isSongShelf = hasSongs && (section.type == 'song' || !hasCategories);
 
     return Padding(
       padding: const EdgeInsets.only(left: 15, bottom: 25, top: 10),
@@ -445,15 +706,19 @@ class _HomeAllTabState extends State<HomeAllTab> {
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text(
-                  section.sectionTitle ?? '',
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 18,
-                    fontWeight: FontWeight.w600,
+                Expanded(
+                  child: Text(
+                    section.sectionTitle ?? '',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 18,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                 ),
-                if (!isGrid) // "See All" mostly on horizontal scroll sections in screenshot
+                if (!isGrid && hasCategories)
                   GestureDetector(
                     onTap: () {
                       Navigator.push(
@@ -489,13 +754,24 @@ class _HomeAllTabState extends State<HomeAllTab> {
                 shrinkWrap: true,
                 gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
                   crossAxisCount: 2,
-                  childAspectRatio: 2.8, // Adjust to make it rectangular like in screenshot
+                  childAspectRatio: 2.8,
                   crossAxisSpacing: 10,
                   mainAxisSpacing: 10,
                 ),
                 itemCount: section.categories.length,
                 itemBuilder: (context, index) {
-                  return _buildGridCardItem(section.categories[index]);
+                  return _buildGridCardItem(section.categories[index], shelfId);
+                },
+              ),
+            )
+          else if (isSongShelf)
+            SizedBox(
+              height: 200,
+              child: ListView.builder(
+                scrollDirection: Axis.horizontal,
+                itemCount: section.songs.length,
+                itemBuilder: (context, index) {
+                  return _buildSongItem(section.songs[index], section.songs, shelfId);
                 },
               ),
             )
@@ -507,12 +783,10 @@ class _HomeAllTabState extends State<HomeAllTab> {
                 itemCount: section.categories.length,
                 itemBuilder: (context, index) {
                   final category = section.categories[index];
-                  // If adapterType == 2, it's circular
-                  if (category.adapterType == 2) {
-                    return _buildCircleItem(category);
+                  if (category.adapterType == 2 || section.type == 'artist') {
+                    return _buildCircleItem(category, shelfId);
                   }
-                  // Otherwise, square
-                  return _buildSquareItem(category);
+                  return _buildSquareItem(category, shelfId);
                 },
               ),
             ),
@@ -605,10 +879,10 @@ class _HomeAllTabState extends State<HomeAllTab> {
     }
 
     return RefreshIndicator(
-      onRefresh: _fetchHomeData,
+      onRefresh: () => _fetchHomeData(isRefresh: true),
       color: const Color(0xFFEB1C24),
       child: ListView.builder(
-        padding: const EdgeInsets.only(top: 0, bottom: 20),
+        padding: const EdgeInsets.only(top: 0, bottom: 130),
         itemCount: _sections.length,
         itemBuilder: (context, index) {
           return _buildSection(_sections[index]);

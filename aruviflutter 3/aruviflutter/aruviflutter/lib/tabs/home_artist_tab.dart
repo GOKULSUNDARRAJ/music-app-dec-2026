@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 
+import '../color_utils.dart';
 import '../models/home_response.dart';
 import '../models/playlist_section.dart';
 import '../models/artist_category.dart';
@@ -128,6 +129,7 @@ class _HomeArtistTabState extends State<HomeArtistTab> {
 
   Widget _buildGridCardItem(ArtistCategory category) {
     return GestureDetector(
+      onTapDown: (_) => PaletteCache.warmUp(category.categoryImage),
       onTap: () async {
         await Navigator.push(
           context,
@@ -169,7 +171,7 @@ class _HomeArtistTabState extends State<HomeArtistTab> {
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
                   AnimatedBuilder(
-                    animation: AudioService(),
+                    animation: AudioService().songOrStateChanged,
                     builder: (context, child) {
                       final audioService = AudioService();
                       final isActive = audioService.currentSong != null && 
@@ -211,6 +213,7 @@ class _HomeArtistTabState extends State<HomeArtistTab> {
   Widget _buildSquareItem(ArtistCategory category) {
     double size = 135;
     return GestureDetector(
+      onTapDown: (_) => PaletteCache.warmUp(category.categoryImage),
       onTap: () async {
         await Navigator.push(
           context,
@@ -240,7 +243,7 @@ class _HomeArtistTabState extends State<HomeArtistTab> {
             ),
             const SizedBox(height: 8),
             AnimatedBuilder(
-              animation: AudioService(),
+              animation: AudioService().songOrStateChanged,
               builder: (context, child) {
                 final audioService = AudioService();
                 final isActive = audioService.currentSong != null && 
@@ -294,6 +297,7 @@ class _HomeArtistTabState extends State<HomeArtistTab> {
   Widget _buildCircleItem(ArtistCategory category) {
     double size = 120;
     return GestureDetector(
+      onTapDown: (_) => PaletteCache.warmUp(category.categoryImage),
       onTap: () async {
         await Navigator.push(
           context,
@@ -323,7 +327,7 @@ class _HomeArtistTabState extends State<HomeArtistTab> {
             ),
             const SizedBox(height: 10),
             AnimatedBuilder(
-              animation: AudioService(),
+              animation: AudioService().songOrStateChanged,
               builder: (context, child) {
                 final audioService = AudioService();
                 final isActive = audioService.currentSong != null && 
@@ -537,7 +541,7 @@ class _HomeArtistTabState extends State<HomeArtistTab> {
       onRefresh: _fetchArtistData,
       color: const Color(0xFFEB1C24),
       child: ListView.builder(
-        padding: const EdgeInsets.only(top: 0, bottom: 20),
+        padding: const EdgeInsets.only(top: 0, bottom: 130),
         itemCount: _sections.length,
         itemBuilder: (context, index) {
           return _buildSection(_sections[index]);
