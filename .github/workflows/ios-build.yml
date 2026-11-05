@@ -8,7 +8,7 @@ on:
 jobs:
   build_ios:
     name: Build iOS IPA on Cloud macOS
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     defaults:
       run:
         working-directory: "aruviflutter 3/aruviflutter/aruviflutter"
