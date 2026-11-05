@@ -23,7 +23,10 @@ jobs:
           cache: true
 
       - name: Install dependencies
-        run: flutter pub get
+        run: |
+          flutter config --no-enable-swift-package-manager
+          rm -f ios/Podfile.lock
+          flutter pub get
 
       - name: Install CocoaPods
         run: |
