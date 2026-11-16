@@ -9,6 +9,7 @@ import 'models/artist_category.dart';
 import 'select_songs_screen.dart';
 import 'widgets/members_bottom_sheet.dart';
 import 'widgets/song_options_sheet.dart';
+import 'main_activity.dart';
 import 'queue_screen.dart';
 
 class CollaborativePlaylistDetailsScreen extends StatefulWidget {
@@ -526,28 +527,8 @@ class _CollaborativePlaylistDetailsScreenState extends State<CollaborativePlayli
                                     if (direction == DismissDirection.startToEnd) {
                                       final audioModel = AudioModel.fromJson(song);
                                       AudioService().addToQueue(audioModel);
-                                      ScaffoldMessenger.of(context).showSnackBar(
-                                        SnackBar(
-                                          content: const Text('Added to Queue', style: TextStyle(color: Colors.black)),
-                                          duration: const Duration(seconds: 3),
-                                          backgroundColor: Colors.white,
-                                          behavior: SnackBarBehavior.floating,
-                                          margin: const EdgeInsets.only(bottom: 75.0, left: 16.0, right: 16.0),
-                                          action: SnackBarAction(
-                                            label: 'Open',
-                                            textColor: const Color(0xFF1DB954),
-                                            onPressed: () {
-                                              showModalBottomSheet(
-                                                context: context,
-            useRootNavigator: true,
-                                                backgroundColor: Colors.transparent,
-                                                isScrollControlled: true,
-                                                builder: (context) => const QueueScreen(),
-                                              );
-                                            },
-                                          ),
-                                        ),
-                                      );
+                                      ScaffoldMessenger.of(context).clearSnackBars();
+                                      MainActivity.triggerQueueAddedBanner();
                                       return false; // Bounce back
                                     }
                                     return true; // For delete, allow dismissal

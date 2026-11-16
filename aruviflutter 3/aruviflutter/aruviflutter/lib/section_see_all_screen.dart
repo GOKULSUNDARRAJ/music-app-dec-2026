@@ -3,7 +3,10 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'color_utils.dart';
 import 'models/playlist_section.dart';
 import 'playlist_screen.dart';
+import 'collaborative_playlist_details_screen.dart';
+import 'listen_together_screen.dart';
 import 'services/audio_service.dart';
+import 'services/listen_together_service.dart';
 
 class SectionSeeAllScreen extends StatelessWidget {
   final PlaylistSection section;
@@ -70,20 +73,55 @@ class SectionSeeAllScreen extends StatelessWidget {
           
           return GestureDetector(
             onTapDown: (_) => PaletteCache.warmUp(category.categoryImage),
-            onTap: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (context) => PlaylistScreen(
-                    title: category.categoryName ?? 'Unknown',
-                    subtitle: category.songs.isNotEmpty ? '${category.songs.length} Songs' : (isArtist ? 'Artist' : 'Album'),
-                    imageUrl: category.categoryImage ?? '',
-                    categoryId: category.categoryId?.toString() ?? '',
-                    songs: category.songs,
-                    isArtist: isArtist,
-                  ),
-                ),
+            onTap: () async {
+              final openInLt =
+                  await ListenTogetherRoomScreen.shouldOpenInListenTogether(
+                category,
               );
+              if (!context.mounted) return;
+              if (openInLt) {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (context) => ListenTogetherRoomScreen(
+                      playlistId: category.categoryId ?? '',
+                      playlistName: category.categoryName ?? 'Listen Together',
+                      isOwner:
+                          category.adapterType == 5 || category.adapterType == 3,
+                      inviteCode: '',
+                    ),
+                  ),
+                );
+              } else if (category.adapterType == 3 ||
+                  category.adapterType == 4) {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (context) => CollaborativePlaylistDetailsScreen(
+                      playlistId: category.categoryId ?? '',
+                      playlistName: category.categoryName ?? 'Unknown',
+                      isOwner: category.adapterType == 3,
+                      inviteCode: '',
+                    ),
+                  ),
+                );
+              } else {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (context) => PlaylistScreen(
+                      title: category.categoryName ?? 'Unknown',
+                      subtitle: category.songs.isNotEmpty
+                          ? '${category.songs.length} Songs'
+                          : (isArtist ? 'Artist' : 'Album'),
+                      imageUrl: category.categoryImage ?? '',
+                      categoryId: category.categoryId?.toString() ?? '',
+                      songs: category.songs,
+                      isArtist: isArtist,
+                    ),
+                  ),
+                );
+              }
             },
             child: Column(
               crossAxisAlignment: isArtist ? CrossAxisAlignment.center : CrossAxisAlignment.start,
@@ -96,12 +134,20 @@ class SectionSeeAllScreen extends StatelessWidget {
                 ),
                 const SizedBox(height: 10),
                 AnimatedBuilder(
-                  animation: AudioService().songOrStateChanged,
+                  animation: Listenable.merge([
+                    AudioService().songOrStateChanged,
+                    ListenTogetherService(),
+                  ]),
                   builder: (context, child) {
-                    final audioService = AudioService();
-                    final isActive = audioService.currentSong != null && 
-                        (audioService.currentSong?.categoryId == category.categoryId?.toString() || 
-                         audioService.currentSong?.categoryName == category.categoryName);
+                    final lt = ListenTogetherService();
+                    final isActive = AudioService().isCategoryActive(
+                      category,
+                      activeLivePlaylistId:
+                          lt.isInSession ? lt.activePlaylistId : null,
+                      activeLivePlaylistName: lt.isInSession
+                          ? (lt.activeSession?['playlistName']?.toString())
+                          : null,
+                    );
                     return SizedBox(
                       width: double.infinity,
                       child: Text(

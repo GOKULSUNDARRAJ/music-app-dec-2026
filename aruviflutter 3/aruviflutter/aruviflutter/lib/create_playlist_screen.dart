@@ -1,7 +1,8 @@
 import 'package:flutter/material.dart';
 
 class CreatePlaylistScreen extends StatefulWidget {
-  const CreatePlaylistScreen({super.key});
+  final String title;
+  const CreatePlaylistScreen({super.key, this.title = 'New Playlist'});
 
   @override
   State<CreatePlaylistScreen> createState() => _CreatePlaylistScreenState();
@@ -30,9 +31,9 @@ class _CreatePlaylistScreenState extends State<CreatePlaylistScreen> {
         backgroundColor: Colors.transparent,
         elevation: 0,
         iconTheme: const IconThemeData(color: Colors.white),
-        title: const Text(
-          'New Playlist',
-          style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold),
+        title: Text(
+          widget.title,
+          style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold),
         ),
         centerTitle: true,
       ),

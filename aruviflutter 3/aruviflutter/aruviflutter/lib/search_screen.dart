@@ -31,6 +31,7 @@ class _SearchScreenState extends State<SearchScreen> {
   bool _isLoading = false;
   bool _isLoadingMore = false;
   bool _hasMore = false;
+  final ValueNotifier<String?> _fetchingSongKey = ValueNotifier<String?>(null);
   
   List<AudioModel> _songs = [];
   List<ArtistCategory> _playlists = [];
@@ -143,9 +144,10 @@ class _SearchScreenState extends State<SearchScreen> {
     }
   }
 
-    @override
+  @override
   void dispose() {
     SearchTriggerService.instance.onSearchRequested = null;
+    _fetchingSongKey.dispose();
     _searchController.dispose();
     _debounce?.cancel();
     _scrollController.dispose();
@@ -422,7 +424,19 @@ class _SearchScreenState extends State<SearchScreen> {
     );
   }
 
+  bool _isSameSong(AudioModel? a, AudioModel b) {
+    if (a == null) return false;
+    if (a.songId != null && a.songId!.isNotEmpty && b.songId != null && b.songId!.isNotEmpty) {
+      return a.songId == b.songId;
+    }
+    if (a.audioUrl != null && a.audioUrl!.isNotEmpty && b.audioUrl != null && b.audioUrl!.isNotEmpty) {
+      return a.audioUrl == b.audioUrl;
+    }
+    return false;
+  }
+
   Widget _buildSongTile(AudioModel song, int index) {
+    final songKey = song.songId?.isNotEmpty == true ? song.songId! : (song.audioUrl ?? '$index');
     return ListTile(
       key: ValueKey('song_${song.songId ?? index}'),
       contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 0),
@@ -431,27 +445,67 @@ class _SearchScreenState extends State<SearchScreen> {
         child: SizedBox(
           width: 50,
           height: 50,
-          child: song.imageUrl != null
-              ? SafeNetworkImage(
-                  url: song.imageUrl!,
-                  fit: BoxFit.cover,
-                  memCacheWidth: 150,
-                )
-              : Container(
-                  color: const Color(0xFF2B2B2B),
-                  child: const Icon(Icons.music_note, color: Colors.white54),
-                ),
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              song.imageUrl != null
+                  ? SafeNetworkImage(
+                      url: song.imageUrl!,
+                      fit: BoxFit.cover,
+                      memCacheWidth: 150,
+                    )
+                  : Container(
+                      color: const Color(0xFF2B2B2B),
+                      child: const Icon(Icons.music_note, color: Colors.white54),
+                    ),
+              AnimatedBuilder(
+                animation: Listenable.merge([
+                  AudioService().songOrStateChanged,
+                  _fetchingSongKey,
+                ]),
+                builder: (context, _) {
+                  final isLoadingThis =
+                      _fetchingSongKey.value == songKey || AudioService().isSongLoading(song);
+                  if (!isLoadingThis) {
+                    return const SizedBox.shrink();
+                  }
+                  return Container(
+                    color: Colors.black45,
+                    alignment: Alignment.center,
+                    child: const SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2.0,
+                        color: Color(0xFFEB1C24),
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ],
+          ),
         ),
       ),
-      title: Text(
-        song.audioName ?? 'Unknown Title',
-        style: const TextStyle(
-          color: Colors.white,
-          fontSize: 16,
-          fontWeight: FontWeight.w500,
-        ),
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
+      title: AnimatedBuilder(
+        animation: Listenable.merge([
+          AudioService().songOrStateChanged,
+          _fetchingSongKey,
+        ]),
+        builder: (context, _) {
+          final isCurrent = _isSameSong(AudioService().currentSong, song) ||
+              _fetchingSongKey.value == songKey;
+          return Text(
+            song.audioName ?? 'Unknown Title',
+            style: TextStyle(
+              color: isCurrent ? const Color(0xFFEB1C24) : Colors.white,
+              fontSize: 16,
+              fontWeight: FontWeight.w500,
+            ),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          );
+        },
       ),
       subtitle: Text(
         "Song • ${song.displaySubtitle}",
@@ -480,34 +534,31 @@ class _SearchScreenState extends State<SearchScreen> {
           return;
         }
 
-        setState(() {
-          _isLoading = true;
-        });
+        _fetchingSongKey.value = songKey;
+        try {
+          // Fetch the full playlist this song belongs to without refreshing the search list
+          final categoryId = song.categoryId!.replaceAll('cat_', '');
+          final categorySongs = await DatabaseService().getCategorySongs(categoryId);
 
-        // Fetch the full playlist this song belongs to
-        final categoryId = song.categoryId!.replaceAll('cat_', '');
-        final categorySongs = await DatabaseService().getCategorySongs(categoryId);
-
-        if (mounted) {
-          setState(() {
-            _isLoading = false;
-          });
+          if (!mounted) return;
 
           if (categorySongs.isNotEmpty) {
-            // Find the index of the tapped song in the full playlist
             final initialIndex = categorySongs.indexWhere((s) => s.songId == song.songId);
-            AudioService().playSongs(
+            await AudioService().playSongs(
               categorySongs,
               initialIndex: initialIndex != -1 ? initialIndex : 0,
-              playlistName: song.categoryName ?? "Search Results"
+              playlistName: song.categoryName ?? "Search Results",
             );
           } else {
-            // Fallback to playing just the song if playlist is empty or fails
-            AudioService().playSongs(
+            await AudioService().playSongs(
               [song],
               initialIndex: 0,
-              playlistName: song.categoryName ?? "Search Results"
+              playlistName: song.categoryName ?? "Search Results",
             );
+          }
+        } finally {
+          if (mounted && _fetchingSongKey.value == songKey) {
+            _fetchingSongKey.value = null;
           }
         }
       },

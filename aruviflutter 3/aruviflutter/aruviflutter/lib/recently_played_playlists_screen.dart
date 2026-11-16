@@ -4,6 +4,9 @@ import 'dart:convert';
 import 'models/artist_category.dart';
 import 'playlist_screen.dart';
 import 'collaborative_playlist_details_screen.dart';
+import 'listen_together_screen.dart';
+import 'services/audio_service.dart';
+import 'services/listen_together_service.dart';
 
 class RecentlyPlayedPlaylistsScreen extends StatefulWidget {
   const RecentlyPlayedPlaylistsScreen({Key? key}) : super(key: key);
@@ -20,6 +23,9 @@ class _RecentlyPlayedPlaylistsScreenState extends State<RecentlyPlayedPlaylistsS
   void initState() {
     super.initState();
     _loadPlaylists();
+    ListenTogetherRoomScreen.migrateLegacyRecents().then((changed) {
+      if (changed && mounted) _loadPlaylists();
+    });
   }
 
   Future<void> _loadPlaylists() async {
@@ -94,13 +100,32 @@ class _RecentlyPlayedPlaylistsScreenState extends State<RecentlyPlayedPlaylistsS
                             ? const Icon(Icons.music_note, color: Colors.grey)
                             : null,
                       ),
-                      title: Text(
-                        playlist.categoryName ?? 'Unknown',
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 16,
-                          fontWeight: FontWeight.w500,
-                        ),
+                      title: AnimatedBuilder(
+                        animation: Listenable.merge([
+                          AudioService().songOrStateChanged,
+                          ListenTogetherService(),
+                        ]),
+                        builder: (context, _) {
+                          final lt = ListenTogetherService();
+                          final isActive = AudioService().isCategoryActive(
+                            playlist,
+                            activeLivePlaylistId:
+                                lt.isInSession ? lt.activePlaylistId : null,
+                            activeLivePlaylistName: lt.isInSession
+                                ? (lt.activeSession?['playlistName']?.toString())
+                                : null,
+                          );
+                          return Text(
+                            playlist.categoryName ?? 'Unknown',
+                            style: TextStyle(
+                              color: isActive
+                                  ? const Color(0xFFEB1C24)
+                                  : Colors.white,
+                              fontSize: 16,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          );
+                        },
                       ),
                       subtitle: Text(
                         playlist.songs.isNotEmpty ? '${playlist.songs.length} Songs' : 'Playlist',
@@ -109,34 +134,58 @@ class _RecentlyPlayedPlaylistsScreenState extends State<RecentlyPlayedPlaylistsS
                           fontSize: 13,
                         ),
                       ),
-                      onTap: () {
-                        if (playlist.adapterType == 3 || playlist.adapterType == 4) {
-                          Navigator.push(
+                      onTap: () async {
+                        final openInLt = await ListenTogetherRoomScreen
+                            .shouldOpenInListenTogether(playlist);
+                        if (!context.mounted) return;
+                        if (openInLt) {
+                          await Navigator.push(
                             context,
                             MaterialPageRoute(
-                              builder: (context) => CollaborativePlaylistDetailsScreen(
+                              builder: (context) => ListenTogetherRoomScreen(
                                 playlistId: playlist.categoryId ?? '',
-                                playlistName: playlist.categoryName ?? 'Unknown',
-                                isOwner: playlist.adapterType == 3,
-                                inviteCode: '', // Not required for just viewing
+                                playlistName:
+                                    playlist.categoryName ?? 'Listen Together',
+                                isOwner: playlist.adapterType == 5 ||
+                                    playlist.adapterType == 3,
+                                inviteCode: '',
                               ),
                             ),
-                          ).then((_) => _loadPlaylists());
+                          );
+                        } else if (playlist.adapterType == 3 ||
+                            playlist.adapterType == 4) {
+                          await Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (context) =>
+                                  CollaborativePlaylistDetailsScreen(
+                                playlistId: playlist.categoryId ?? '',
+                                playlistName:
+                                    playlist.categoryName ?? 'Unknown',
+                                isOwner: playlist.adapterType == 3,
+                                inviteCode: '',
+                              ),
+                            ),
+                          );
                         } else {
-                          Navigator.push(
+                          await Navigator.push(
                             context,
                             MaterialPageRoute(
                               builder: (context) => PlaylistScreen(
                                 title: playlist.categoryName ?? 'Unknown',
-                                subtitle: playlist.songs.isNotEmpty ? '${playlist.songs.length} Songs' : 'Playlist',
+                                subtitle: playlist.songs.isNotEmpty
+                                    ? '${playlist.songs.length} Songs'
+                                    : 'Playlist',
                                 imageUrl: playlist.categoryImage ?? '',
-                                categoryId: playlist.categoryId?.toString() ?? '',
+                                categoryId:
+                                    playlist.categoryId?.toString() ?? '',
                                 songs: playlist.songs,
                                 isArtist: playlist.adapterType == 2,
                               ),
                             ),
-                          ).then((_) => _loadPlaylists());
+                          );
                         }
+                        _loadPlaylists();
                       },
                     );
                   },

@@ -361,9 +361,10 @@ class DatabaseService {
 
   // --- CUSTOM PLAYLISTS ---
 
-  Future<String> createCustomPlaylist(String name) async {
+  Future<String> createCustomPlaylist(String name, {bool isDj = false}) async {
     final db = await database;
-    final playlistId = 'custom_${DateTime.now().millisecondsSinceEpoch}';
+    final prefix = isDj ? 'dj' : 'custom';
+    final playlistId = '${prefix}_${DateTime.now().millisecondsSinceEpoch}';
     await db.insert('custom_playlists', {
       'playlistId': playlistId,
       'name': name,

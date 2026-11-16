@@ -7,9 +7,12 @@ import '../services/audio_service.dart';
 import '../services/download_service.dart';
 import '../services/database_service.dart';
 import '../services/deep_link_service.dart';
+import '../services/monetization_service.dart';
+import '../main_activity.dart';
 import '../queue_screen.dart';
 import '../aruvi_code_generator_sheet.dart';
 import 'add_to_playlist_sheet.dart';
+import 'reels_like_heart.dart';
 
 class SongOptionsSheet extends StatefulWidget {
   final AudioModel song;
@@ -22,19 +25,26 @@ class SongOptionsSheet extends StatefulWidget {
 
 class _SongOptionsSheetState extends State<SongOptionsSheet> {
   bool _isLiked = false;
+  int _likeBounceVersion = 0;
   bool _isDownloaded = false;
   bool _isDownloading = false;
 
   @override
   void initState() {
     super.initState();
+    _isDownloaded = DownloadService().isSongDownloaded(widget.song.songId);
     _checkStatus();
   }
 
   Future<void> _checkStatus() async {
     if (widget.song.songId != null) {
       final isLiked = await DatabaseService().isSongLiked(widget.song.songId!);
-      final isDownloaded = await DatabaseService().isSingleDownloaded(widget.song.songId!);
+      final isDownloaded = await DatabaseService().isDownloaded(widget.song.songId!);
+      if (isDownloaded) {
+        DownloadService().downloadedSongIds.add(widget.song.songId!);
+      } else {
+        DownloadService().downloadedSongIds.remove(widget.song.songId!);
+      }
       if (mounted) {
         setState(() {
           _isLiked = isLiked;
@@ -46,12 +56,17 @@ class _SongOptionsSheetState extends State<SongOptionsSheet> {
 
   Future<void> _toggleLike() async {
     if (widget.song.songId == null) return;
-    
+    final bool nextLiked = !_isLiked;
     setState(() {
-      _isLiked = !_isLiked;
+      _isLiked = nextLiked;
+      _likeBounceVersion++;
     });
 
-    if (_isLiked) {
+    if (nextLiked && mounted) {
+      ReelsFloatingHeartBurst.show(context);
+    }
+
+    if (nextLiked) {
       await DatabaseService().likeSong(widget.song);
     } else {
       await DatabaseService().unlikeSong(widget.song.songId!);
@@ -153,13 +168,20 @@ class _SongOptionsSheetState extends State<SongOptionsSheet> {
             child: Column(
               children: [
                 _buildOptionTile(
-                  _isLiked ? Icons.favorite : Icons.favorite_border,
+                  ReelsLikeHeartBounceIcon(
+                    isLiked: _isLiked,
+                    bounceVersion: _likeBounceVersion,
+                    size: 28,
+                    unlikedColor: Colors.white,
+                  ),
                   _isLiked ? 'Liked' : 'Like',
-                  () {
-                    _toggleLike();
-                    Navigator.pop(context);
+                  () async {
+                    await _toggleLike();
+                    await Future.delayed(const Duration(milliseconds: 280));
+                    if (context.mounted) {
+                      Navigator.pop(context);
+                    }
                   },
-                  iconColor: _isLiked ? const Color(0xFFEB1C24) : Colors.white,
                 ),
                 AnimatedBuilder(
                   animation: AudioService(),
@@ -184,31 +206,9 @@ class _SongOptionsSheetState extends State<SongOptionsSheet> {
                 _buildOptionTile(Icons.playlist_add, 'Add to Playlist', () => _showAddToPlaylist(context)),
                 _buildOptionTile(Icons.queue_music, 'Add to Queue', () {
                   AudioService().addToQueue(widget.song);
-                  final scaffoldMessenger = ScaffoldMessenger.of(context);
-                  final navContext = Navigator.of(context, rootNavigator: true).context;
+                  ScaffoldMessenger.of(context).clearSnackBars();
                   Navigator.pop(context);
-                  scaffoldMessenger.showSnackBar(
-                    SnackBar(
-                      content: const Text('Added to Queue', style: TextStyle(color: Colors.black)),
-                      duration: const Duration(seconds: 3),
-                      backgroundColor: Colors.white,
-                      behavior: SnackBarBehavior.floating,
-                      margin: const EdgeInsets.only(bottom: 75.0, left: 16.0, right: 16.0),
-                      action: SnackBarAction(
-                        label: 'Open',
-                        textColor: const Color(0xFF1DB954), // Spotify Green
-                        onPressed: () {
-                          showModalBottomSheet(
-                            context: navContext,
-                            backgroundColor: Colors.transparent,
-                            isScrollControlled: true,
-                            useRootNavigator: true,
-                            builder: (context) => const QueueScreen(),
-                          );
-                        },
-                      ),
-                    ),
-                  );
+                  MainActivity.triggerQueueAddedBanner();
                 }),
                 _buildOptionTile(Icons.queue_play_next, 'Go to Queue', () {
                   final navContext = Navigator.of(context, rootNavigator: true).context;
@@ -221,49 +221,108 @@ class _SongOptionsSheetState extends State<SongOptionsSheet> {
                     builder: (context) => const QueueScreen(),
                   );
                 }),
-                _buildOptionTile(
-                  _isDownloaded ? Icons.download_done : Icons.download_outlined,
-                  _isDownloading 
-                      ? 'Downloading...' 
-                      : (_isDownloaded ? 'Remove from download' : 'Download'),
-                  () async {
-                    if (_isDownloading) return;
-                    
-                    setState(() {
-                      _isDownloading = true;
-                    });
+                AnimatedBuilder(
+                  animation: DownloadService(),
+                  builder: (context, _) {
+                    final String sId = widget.song.songId ?? '';
+                    final bool activeSingle = _isDownloading || DownloadService().isSingleDownloading(sId);
+                    final double singleProg = DownloadService().getSingleProgress(sId);
+                    final int singlePct = (singleProg * 100).clamp(1, 100).toInt();
+                    final bool isDownloaded = _isDownloaded || DownloadService().isSongDownloaded(sId);
 
-                    if (_isDownloaded) {
-                      await DownloadService().removeSingleSong(widget.song);
-                      if (context.mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('Removed from downloads'), backgroundColor: Colors.red),
-                        );
-                      }
-                    } else {
-                      await DownloadService().downloadSingleSong(widget.song);
-                      if (context.mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('Downloaded successfully'), backgroundColor: Colors.green),
-                        );
-                      }
-                    }
+                    return _buildOptionTile(
+                      isDownloaded ? Icons.download_done : Icons.download_outlined,
+                      activeSingle
+                          ? 'Downloading $singlePct%...'
+                          : (isDownloaded
+                              ? 'Remove from download'
+                              : (MonetizationService().canDownload ? 'Download' : 'Download (Premium)')),
+                      () async {
+                        if (activeSingle) return;
 
-                    if (mounted) {
-                      setState(() {
-                        _isDownloading = false;
-                      });
-                      _checkStatus();
-                    }
+                        if (isDownloaded) {
+                          setState(() {
+                            _isDownloaded = false;
+                          });
+                          await DownloadService().removeSingleSong(widget.song);
+                          if (context.mounted) {
+                            final sm = ScaffoldMessenger.of(context);
+                            sm.clearSnackBars();
+                            sm.showSnackBar(
+                              const SnackBar(
+                                content: Text('Removed from downloads'),
+                                backgroundColor: Colors.red,
+                                duration: Duration(seconds: 2),
+                              ),
+                            );
+                          }
+                          if (mounted) {
+                            _checkStatus();
+                          }
+                          return;
+                        }
+
+                        final monetization = MonetizationService();
+                        final navContext = Navigator.of(context, rootNavigator: true).context;
+                        if (!monetization.canDownload) {
+                          Navigator.pop(context);
+                          monetization.showRestrictionSheet(navContext, isForDownload: true);
+                          return;
+                        }
+
+                        setState(() {
+                          _isDownloading = true;
+                        });
+
+                        final ok = await DownloadService().downloadSingleSong(widget.song);
+                        if (context.mounted && ok) {
+                          final sm = ScaffoldMessenger.of(context);
+                          sm.clearSnackBars();
+                          sm.showSnackBar(
+                            const SnackBar(
+                              content: Text('Downloaded successfully'),
+                              backgroundColor: Colors.green,
+                              duration: Duration(seconds: 2),
+                            ),
+                          );
+                        }
+
+                        if (mounted) {
+                          setState(() {
+                            _isDownloading = false;
+                            if (ok) _isDownloaded = true;
+                          });
+                          _checkStatus();
+                        }
+                      },
+                      iconColor: isDownloaded ? const Color(0xFFEB1C24) : Colors.white,
+                      trailing: activeSingle
+                          ? SizedBox(
+                              width: 32,
+                              height: 32,
+                              child: Stack(
+                                alignment: Alignment.center,
+                                children: [
+                                  CircularProgressIndicator(
+                                    value: singleProg.clamp(0.03, 1.0),
+                                    backgroundColor: Colors.white24,
+                                    strokeWidth: 2.4,
+                                    color: const Color(0xFFEB1C24),
+                                  ),
+                                  Text(
+                                    '$singlePct%',
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 8.5,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            )
+                          : null,
+                    );
                   },
-                  iconColor: _isDownloaded ? Colors.green : Colors.white,
-                  trailing: _isDownloading 
-                      ? const SizedBox(
-                          width: 24, 
-                          height: 24, 
-                          child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)
-                        )
-                      : null,
                 ),
                 _buildOptionTile(
                   const AruviWaveIcon(size: 26, color: Colors.white),

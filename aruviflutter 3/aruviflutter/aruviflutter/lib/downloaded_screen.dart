@@ -6,6 +6,7 @@ import 'models/audio_model.dart';
 import 'services/database_service.dart';
 import 'playlist_screen.dart';
 import 'services/audio_service.dart';
+import 'services/monetization_service.dart';
 import 'widgets/song_options_sheet.dart';
 
 class DownloadedScreen extends StatefulWidget {
@@ -30,6 +31,7 @@ class _DownloadedScreenState extends State<DownloadedScreen> {
 
   Future<void> _fetchDownloadedPlaylists() async {
     final playlists = await DatabaseService().getDownloadedPlaylists();
+    if (!mounted) return;
     setState(() {
       _downloadedPlaylists = playlists;
       _isLoadingPlaylists = false;
@@ -38,6 +40,7 @@ class _DownloadedScreenState extends State<DownloadedScreen> {
 
   Future<void> _fetchDownloadedSongs() async {
     final songs = await DatabaseService().getAllDownloads();
+    if (!mounted) return;
     setState(() {
       _downloadedSongs = songs;
       _isLoadingSongs = false;
@@ -47,6 +50,11 @@ class _DownloadedScreenState extends State<DownloadedScreen> {
   Widget _buildPlaylistGridCard(BuildContext context, ArtistCategory category) {
     return GestureDetector(
       onTap: () {
+        final monetization = MonetizationService();
+        if (!monetization.canDownload) {
+          monetization.showRestrictionSheet(context, isForDownload: true);
+          return;
+        }
         Navigator.push(
           context,
           MaterialPageRoute(
@@ -103,7 +111,7 @@ class _DownloadedScreenState extends State<DownloadedScreen> {
                       child: const Center(child: Icon(Icons.broken_image, color: Colors.white54)),
                     ),
                   );
-                }
+                },
               ),
             ),
           ),
@@ -112,9 +120,9 @@ class _DownloadedScreenState extends State<DownloadedScreen> {
             animation: AudioService(),
             builder: (context, child) {
               final audioService = AudioService();
-              final isActive = audioService.currentSong != null && 
-                  (audioService.currentSong?.categoryId == category.categoryId?.toString() || 
-                   audioService.currentSong?.categoryName == category.categoryName);
+              final isActive = audioService.currentSong != null &&
+                  (audioService.currentSong?.categoryId == category.categoryId?.toString() ||
+                      audioService.currentSong?.categoryName == category.categoryName);
               return Text(
                 category.categoryName ?? '',
                 style: TextStyle(
@@ -125,7 +133,7 @@ class _DownloadedScreenState extends State<DownloadedScreen> {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
               );
-            }
+            },
           ),
         ],
       ),
@@ -139,7 +147,6 @@ class _DownloadedScreenState extends State<DownloadedScreen> {
         borderRadius: BorderRadius.circular(8),
         child: FutureBuilder<String>(
           future: () async {
-            // Check if we have a local playlist cover, otherwise use song's image URL
             if (song.categoryId != null) {
               final dir = await getApplicationDocumentsDirectory();
               final file = File('${dir.path}/playlist_${song.categoryId}.jpg');
@@ -212,11 +219,16 @@ class _DownloadedScreenState extends State<DownloadedScreen> {
             isScrollControlled: true,
             builder: (context) => SongOptionsSheet(song: song),
           ).then((_) {
-            _fetchDownloadedSongs(); // Refresh on return in case of deletion
+            _fetchDownloadedSongs();
           });
         },
       ),
       onTap: () {
+        final monetization = MonetizationService();
+        if (!monetization.canDownload) {
+          monetization.showRestrictionSheet(context, isForDownload: true);
+          return;
+        }
         AudioService().playSongs(_downloadedSongs, initialIndex: index, playlistName: 'Downloaded Songs');
       },
     );
@@ -224,69 +236,121 @@ class _DownloadedScreenState extends State<DownloadedScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return DefaultTabController(
-      length: 2,
-      child: Scaffold(
-        backgroundColor: const Color(0xFF151515),
-        appBar: AppBar(
-          backgroundColor: const Color(0xFF151515),
-          title: const Text('Downloaded', style: TextStyle(color: Colors.white)),
-          iconTheme: const IconThemeData(color: Colors.white),
-          bottom: const TabBar(
-            indicatorColor: Color(0xFFEB1C24),
-            labelColor: Color(0xFFEB1C24),
-            unselectedLabelColor: Colors.white54,
-            tabs: [
-              Tab(text: 'Songs'),
-              Tab(text: 'Playlists'),
-            ],
-          ),
-        ),
-        body: TabBarView(
-          children: [
-            // Songs Tab
-            _isLoadingSongs
-                ? const Center(child: CircularProgressIndicator(color: Color(0xFFEB1C24)))
-                : _downloadedSongs.isEmpty
-                    ? const Center(
-                        child: Text(
-                          'No downloaded songs yet.',
-                          style: TextStyle(color: Colors.white54, fontSize: 16),
+    return AnimatedBuilder(
+      animation: MonetizationService(),
+      builder: (context, _) {
+        final monetization = MonetizationService();
+        return DefaultTabController(
+          length: 2,
+          child: Scaffold(
+            backgroundColor: const Color(0xFF151515),
+            appBar: AppBar(
+              backgroundColor: const Color(0xFF151515),
+              title: const Text('Downloaded', style: TextStyle(color: Colors.white)),
+              iconTheme: const IconThemeData(color: Colors.white),
+              bottom: const TabBar(
+                indicatorColor: Color(0xFFEB1C24),
+                labelColor: Color(0xFFEB1C24),
+                unselectedLabelColor: Colors.white54,
+                tabs: [
+                  Tab(text: 'Songs'),
+                  Tab(text: 'Playlists'),
+                ],
+              ),
+            ),
+            body: Column(
+              children: [
+                if (!monetization.canDownload)
+                  Container(
+                    width: double.infinity,
+                    margin: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF231C1E),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: const Color(0xFFEB1C24).withOpacity(0.45)),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.workspace_premium, color: Color(0xFFEB1C24), size: 26),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Text(
+                            monetization.downloadReason ??
+                                'Offline downloads require an active Premium subscription.',
+                            style: const TextStyle(color: Colors.white70, fontSize: 12.5, height: 1.35),
+                          ),
                         ),
-                      )
-                    : ListView.builder(
-                        itemCount: _downloadedSongs.length,
-                        itemBuilder: (context, index) {
-                          return _buildSongRow(context, _downloadedSongs[index], index);
-                        },
-                      ),
+                        const SizedBox(width: 10),
+                        TextButton(
+                          style: TextButton.styleFrom(
+                            backgroundColor: const Color(0xFFEB1C24),
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+                          ),
+                          onPressed: () {
+                            monetization.showRestrictionSheet(context, isForDownload: true);
+                          },
+                          child: const Text(
+                            'Get Premium',
+                            style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                Expanded(
+                  child: TabBarView(
+                    children: [
+                      // Songs Tab
+                      _isLoadingSongs
+                          ? const Center(child: CircularProgressIndicator(color: Color(0xFFEB1C24)))
+                          : _downloadedSongs.isEmpty
+                              ? const Center(
+                                  child: Text(
+                                    'No downloaded songs yet.',
+                                    style: TextStyle(color: Colors.white54, fontSize: 16),
+                                  ),
+                                )
+                              : ListView.builder(
+                                  itemCount: _downloadedSongs.length,
+                                  itemBuilder: (context, index) {
+                                    return _buildSongRow(context, _downloadedSongs[index], index);
+                                  },
+                                ),
 
-            // Playlists Tab
-            _isLoadingPlaylists
-                ? const Center(child: CircularProgressIndicator(color: Color(0xFFEB1C24)))
-                : _downloadedPlaylists.isEmpty
-                    ? const Center(
-                        child: Text(
-                          'No downloaded playlists yet.',
-                          style: TextStyle(color: Colors.white54, fontSize: 16),
-                        ),
-                      )
-                    : GridView.builder(
-                        padding: const EdgeInsets.all(16),
-                        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                          crossAxisCount: 2,
-                          childAspectRatio: 0.8, // Adjust to leave room for text
-                          crossAxisSpacing: 16,
-                          mainAxisSpacing: 16,
-                        ),
-                        itemCount: _downloadedPlaylists.length,
-                        itemBuilder: (context, index) {
-                          return _buildPlaylistGridCard(context, _downloadedPlaylists[index]);
-                        },
-                      ),
-          ],
-        ),
-      ),
+                      // Playlists Tab
+                      _isLoadingPlaylists
+                          ? const Center(child: CircularProgressIndicator(color: Color(0xFFEB1C24)))
+                          : _downloadedPlaylists.isEmpty
+                              ? const Center(
+                                  child: Text(
+                                    'No downloaded playlists yet.',
+                                    style: TextStyle(color: Colors.white54, fontSize: 16),
+                                  ),
+                                )
+                              : GridView.builder(
+                                  padding: const EdgeInsets.all(16),
+                                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                                    crossAxisCount: 2,
+                                    childAspectRatio: 0.8,
+                                    crossAxisSpacing: 16,
+                                    mainAxisSpacing: 16,
+                                  ),
+                                  itemCount: _downloadedPlaylists.length,
+                                  itemBuilder: (context, index) {
+                                    return _buildPlaylistGridCard(context, _downloadedPlaylists[index]);
+                                  },
+                                ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 }

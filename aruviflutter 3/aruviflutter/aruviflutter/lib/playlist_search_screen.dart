@@ -104,26 +104,64 @@ class _PlaylistSearchScreenState extends State<PlaylistSearchScreen> {
                     child: SizedBox(
                       width: 50,
                       height: 50,
-                      child: song.imageUrl != null
-                          ? SafeNetworkImage(
-                              url: song.imageUrl!,
-                              fit: BoxFit.cover,
-                            )
-                          : Container(
-                              color: const Color(0xFF2B2B2B),
-                              child: const Icon(Icons.music_note, color: Colors.white54),
-                            ),
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          song.imageUrl != null
+                              ? SafeNetworkImage(
+                                  url: song.imageUrl!,
+                                  fit: BoxFit.cover,
+                                )
+                              : Container(
+                                  color: const Color(0xFF2B2B2B),
+                                  child: const Icon(Icons.music_note, color: Colors.white54),
+                                ),
+                          AnimatedBuilder(
+                            animation: AudioService().songOrStateChanged,
+                            builder: (context, _) {
+                              if (!AudioService().isSongLoading(song)) {
+                                return const SizedBox.shrink();
+                              }
+                              return Container(
+                                color: Colors.black45,
+                                alignment: Alignment.center,
+                                child: const SizedBox(
+                                  width: 14,
+                                  height: 14,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2.0,
+                                    color: Color(0xFFEB1C24),
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+                        ],
+                      ),
                     ),
                   ),
-                  title: Text(
-                    song.audioName ?? 'Unknown Title',
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 16,
-                      fontWeight: FontWeight.w500,
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                  title: AnimatedBuilder(
+                    animation: AudioService().songOrStateChanged,
+                    builder: (context, _) {
+                      final active = AudioService().currentSong;
+                      final isPlaying = active != null &&
+                          ((song.songId != null &&
+                                  song.songId!.isNotEmpty &&
+                                  active.songId == song.songId) ||
+                              (song.audioUrl != null &&
+                                  song.audioUrl!.isNotEmpty &&
+                                  active.audioUrl == song.audioUrl));
+                      return Text(
+                        song.audioName ?? 'Unknown Title',
+                        style: TextStyle(
+                          color: isPlaying ? const Color(0xFFEB1C24) : Colors.white,
+                          fontSize: 16,
+                          fontWeight: FontWeight.w500,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      );
+                    },
                   ),
                   subtitle: Text(
                     song.displaySubtitle,

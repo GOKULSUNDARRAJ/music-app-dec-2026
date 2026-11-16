@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'dart:async';
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -13,11 +14,16 @@ import 'models/playlist_section.dart';
 import 'services/audio_service.dart';
 import 'services/download_service.dart';
 import 'services/database_service.dart';
+import 'services/monetization_service.dart';
+import 'services/dj_api_service.dart';
+import 'services/listen_together_service.dart';
 import 'widgets/song_options_sheet.dart';
 import 'widgets/safe_network_image.dart';
+import 'widgets/reels_like_heart.dart';
 import 'playlist_search_screen.dart';
 import 'aruvi_code_generator_sheet.dart';
 import 'select_songs_screen.dart';
+import 'main_activity.dart';
 import 'queue_screen.dart';
 import 'package:share_plus/share_plus.dart';
 import 'services/deep_link_service.dart';
@@ -31,6 +37,7 @@ class PlaylistScreen extends StatefulWidget {
   final bool isLocal;
   final bool isCustomPlaylist;
   final bool isArtist;
+  final bool isDjPlaylist;
 
   const PlaylistScreen({
     super.key,
@@ -42,6 +49,7 @@ class PlaylistScreen extends StatefulWidget {
     this.isLocal = false,
     this.isCustomPlaylist = false,
     this.isArtist = false,
+    this.isDjPlaylist = false,
   });
 
   /// Shared in-memory category pool so "More like this" renders in 0ms without network loading.
@@ -69,6 +77,9 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
   Color _dominantColor = const Color(0xFF181A20); // Default dark background
   bool _isLiked = false;
   bool _isLoadingLike = true;
+  int _likeBounceVersion = 0;
+  final GlobalKey _heartButtonKey = GlobalKey();
+  Offset? _lastAlbumDoubleTapGlobalPos;
   bool _isAddedToPlaylist = false;
   bool _isLoadingPlaylistStatus = true;
   
@@ -88,6 +99,28 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
   Set<String> _downloadedSongIds = {};
 
   List<ArtistCategory>? _recommendedPlaylists;
+
+  // DJ Playlist Mixing State
+  bool _isMixingDj = false;
+  int _djMixProgress = 0;
+  String _djMixStageMessage = 'AI Listening to Songs';
+  int? _djMixEtaSec;
+  String? _djMixedAudioUrl;
+  Timer? _djMixPollTimer;
+
+  // User-configurable DJ Mix Settings (Cut Portion, Sound Loudness, Bass, Beat, Style)
+  bool _djAutoMode = true;
+  String _djMixStyle = 'Tamil DJ Kuthu';
+  double _djStartOffsetSec = 0.0; // Cut song starting from this second
+  double _djMaxPerSongSec = 60.0; // Play this many seconds of each song (0 = Full song)
+  int _djTransitionSec = 10;
+  int _djBassIntensity = 85;
+  int _djBeatIntensity = 90;
+  int _djSoundVolumePct = 110; // 50% - 150% master sound loudness
+  int _djCutsPerSong = 2; // Cut & mix each song multiple times (2 = Multi-Cut Mashup)
+  Map<String, Map<String, double>> _djSongCuts = {}; // Per-song {start_sec, duration_sec}
+
+  bool get _isDj => widget.isDjPlaylist || widget.categoryId.startsWith('dj_');
 
   @override
   void initState() {
@@ -263,6 +296,7 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
         localPlaylistCover = playlistFile.path;
       }
       allDownloaded = await DatabaseService().getAllDownloadedSongIds();
+      DownloadService().syncDownloadedSongIds(allDownloaded);
       for (final song in orderedSongs) {
         final sid = song.songId;
         if (sid != null && allDownloaded.contains(sid)) {
@@ -303,10 +337,894 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
     if (widget.categoryId.startsWith('blend_')) {
       _fetchBlendSongs();
     }
+    if (_isDj) {
+      _loadSavedDjMixUrl();
+    }
+  }
+
+  Future<void> _loadSavedDjMixUrl() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final savedUrl = prefs.getString('dj_mix_url_${widget.categoryId}');
+      final savedCfgStr = prefs.getString('dj_mix_cfg_${widget.categoryId}');
+      if (savedCfgStr != null && savedCfgStr.isNotEmpty) {
+        final cfg = jsonDecode(savedCfgStr) as Map<String, dynamic>;
+        _djAutoMode = cfg['auto_dj'] as bool? ?? true;
+        _djMixStyle = cfg['mix_style'] as String? ?? 'Tamil DJ Kuthu';
+        _djStartOffsetSec = (cfg['start_offset_sec'] as num?)?.toDouble() ?? 0.0;
+        _djMaxPerSongSec = (cfg['max_per_song_sec'] as num?)?.toDouble() ?? 60.0;
+        _djTransitionSec = (cfg['transition_sec'] as num?)?.toInt() ?? 10;
+        _djBassIntensity = (cfg['bass_intensity'] as num?)?.toInt() ?? 85;
+        _djBeatIntensity = (cfg['beat_intensity'] as num?)?.toInt() ?? 90;
+        _djSoundVolumePct = (cfg['sound_volume_pct'] as num?)?.toInt() ?? 110;
+        _djCutsPerSong = (cfg['cuts_per_song'] as num?)?.toInt() ?? 2;
+        if (cfg['song_cuts'] is Map) {
+          final rawCuts = cfg['song_cuts'] as Map;
+          _djSongCuts = rawCuts.map((k, v) {
+            final m = (v as Map?) ?? {};
+            return MapEntry(
+              k.toString(),
+              {
+                'start_sec': (m['start_sec'] as num?)?.toDouble() ?? _djStartOffsetSec,
+                'duration_sec': (m['duration_sec'] as num?)?.toDouble() ?? _djMaxPerSongSec,
+              },
+            );
+          });
+        }
+      }
+      if (mounted) {
+        setState(() {
+          if (savedUrl != null && savedUrl.isNotEmpty) {
+            _djMixedAudioUrl = savedUrl;
+          }
+        });
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _saveDjMixSettings() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        'dj_mix_cfg_${widget.categoryId}',
+        jsonEncode({
+          'auto_dj': _djAutoMode,
+          'mix_style': _djMixStyle,
+          'start_offset_sec': _djStartOffsetSec,
+          'max_per_song_sec': _djMaxPerSongSec,
+          'transition_sec': _djTransitionSec,
+          'bass_intensity': _djBassIntensity,
+          'beat_intensity': _djBeatIntensity,
+          'sound_volume_pct': _djSoundVolumePct,
+          'cuts_per_song': _djCutsPerSong,
+          'song_cuts': _djSongCuts,
+        }),
+      );
+    } catch (_) {}
+  }
+
+  String _formatCutSec(double sec) {
+    final total = sec.round();
+    final m = total ~/ 60;
+    final s = total % 60;
+    if (m > 0) {
+      return '${m}m ${s}s';
+    }
+    return '${s}s';
+  }
+
+  void _openDjMixSettingsSheet() {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      useRootNavigator: true,
+      backgroundColor: const Color(0xFF0E0E0E),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (ctx, setModalState) {
+            const styles = [
+              'Tamil DJ Kuthu',
+              'Bass Boost',
+              'Club Mix',
+              'Fast Beat Mix',
+              'Smooth Transition',
+              'Melody Mix',
+            ];
+            const startPresets = [0.0, 15.0, 30.0, 45.0, 60.0, 90.0];
+            const durationPresets = [0.0, 30.0, 45.0, 60.0, 90.0, 120.0];
+            const transOptions = [5, 10, 15, 20, 30];
+
+            final thinBwSliderTheme = SliderTheme.of(ctx).copyWith(
+              trackHeight: 1.8,
+              activeTrackColor: Colors.white,
+              inactiveTrackColor: Colors.white24,
+              thumbColor: Colors.white,
+              overlayColor: Colors.white12,
+              thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 5.5),
+              overlayShape: const RoundSliderOverlayShape(overlayRadius: 12.0),
+              tickMarkShape: SliderTickMarkShape.noTickMark,
+            );
+
+            return SliderTheme(
+              data: thinBwSliderTheme,
+              child: DraggableScrollableSheet(
+                expand: false,
+                initialChildSize: 0.82,
+                minChildSize: 0.55,
+                maxChildSize: 0.94,
+                builder: (_, scrollCtrl) {
+                  return ListView(
+                    controller: scrollCtrl,
+                    padding: const EdgeInsets.fromLTRB(18, 10, 18, 32),
+                    children: [
+                      Center(
+                        child: Container(
+                          width: 36,
+                          height: 3,
+                          decoration: BoxDecoration(
+                            color: Colors.white24,
+                            borderRadius: BorderRadius.circular(2),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          const Text(
+                            'DJ Mix Settings',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 17,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          Row(
+                            children: [
+                              const Text(
+                                'Auto AI DJ',
+                                style: TextStyle(color: Colors.white70, fontSize: 12),
+                              ),
+                              Transform.scale(
+                                scale: 0.8,
+                                child: Switch(
+                                  value: _djAutoMode,
+                                  activeColor: Colors.black,
+                                  activeTrackColor: Colors.white,
+                                  inactiveThumbColor: Colors.white54,
+                                  inactiveTrackColor: Colors.white12,
+                                  onChanged: (v) {
+                                    setModalState(() => _djAutoMode = v);
+                                    setState(() {});
+                                  },
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      const Text(
+                        'DJ Mix Style',
+                        style: TextStyle(
+                          color: Colors.white70,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: styles.map((st) {
+                          final selected = _djMixStyle == st;
+                          return InkWell(
+                            onTap: () {
+                              setModalState(() => _djMixStyle = st);
+                              setState(() {});
+                            },
+                            borderRadius: BorderRadius.circular(16),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                              decoration: BoxDecoration(
+                                color: selected ? Colors.white : const Color(0xFF181818),
+                                borderRadius: BorderRadius.circular(16),
+                                border: Border.all(
+                                  color: selected ? Colors.white : Colors.white12,
+                                  width: 0.8,
+                                ),
+                              ),
+                              child: Text(
+                                st,
+                                style: TextStyle(
+                                  color: selected ? Colors.black : Colors.white70,
+                                  fontSize: 12,
+                                  fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
+                                ),
+                              ),
+                            ),
+                          );
+                        }).toList(),
+                      ),
+                      const SizedBox(height: 14),
+                      Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF141414),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: Colors.white12, width: 0.7),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              'Song Cut Portion & Multi-Cut Mashup',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            const Text(
+                              'Cuts Per Song (Multi-Cut & Interleaved DJ Mix)',
+                              style: TextStyle(color: Colors.white54, fontSize: 11),
+                            ),
+                            const SizedBox(height: 6),
+                            Row(
+                              children: [1, 2, 3].map((cutsCount) {
+                                final selected = _djCutsPerSong == cutsCount;
+                                final label = cutsCount == 1
+                                    ? '1 Cut'
+                                    : (cutsCount == 2 ? '2 Cuts (Mashup)' : '3 Cuts (Mega)');
+                                return Expanded(
+                                  child: Padding(
+                                    padding: const EdgeInsets.only(right: 6),
+                                    child: InkWell(
+                                      onTap: () {
+                                        setModalState(() => _djCutsPerSong = cutsCount);
+                                        setState(() {});
+                                      },
+                                      borderRadius: BorderRadius.circular(8),
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(vertical: 6),
+                                        alignment: Alignment.center,
+                                        decoration: BoxDecoration(
+                                          color: selected
+                                              ? Colors.white
+                                              : const Color(0xFF1E1E1E),
+                                          borderRadius: BorderRadius.circular(8),
+                                          border: Border.all(
+                                            color: selected ? Colors.white : Colors.white12,
+                                            width: 0.7,
+                                          ),
+                                        ),
+                                        child: Text(
+                                          label,
+                                          style: TextStyle(
+                                            color: selected ? Colors.black : Colors.white70,
+                                            fontWeight: FontWeight.w600,
+                                            fontSize: 11,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                );
+                              }).toList(),
+                            ),
+                            const SizedBox(height: 12),
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                const Text(
+                                  'Cut Song Start From',
+                                  style: TextStyle(color: Colors.white70, fontSize: 12),
+                                ),
+                                Text(
+                                  _djStartOffsetSec <= 0
+                                      ? '0s (Beginning)'
+                                      : 'From ${_formatCutSec(_djStartOffsetSec)}',
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.w600,
+                                    fontSize: 12,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            SizedBox(
+                              height: 28,
+                              child: Slider(
+                                value: _djStartOffsetSec.clamp(0.0, 120.0),
+                                min: 0.0,
+                                max: 120.0,
+                                onChanged: (v) {
+                                  setModalState(() => _djStartOffsetSec = (v / 5).round() * 5.0);
+                                  setState(() {});
+                                },
+                              ),
+                            ),
+                            Wrap(
+                              spacing: 6,
+                              runSpacing: 6,
+                              children: startPresets.map((sec) {
+                                final active = (_djStartOffsetSec - sec).abs() < 1.0;
+                                return InkWell(
+                                  onTap: () {
+                                    setModalState(() => _djStartOffsetSec = sec);
+                                    setState(() {});
+                                  },
+                                  borderRadius: BorderRadius.circular(12),
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                                    decoration: BoxDecoration(
+                                      color: active ? Colors.white : const Color(0xFF1E1E1E),
+                                      borderRadius: BorderRadius.circular(12),
+                                      border: Border.all(
+                                        color: active ? Colors.white : Colors.white12,
+                                        width: 0.6,
+                                      ),
+                                    ),
+                                    child: Text(
+                                      sec == 0 ? '0s' : '${sec.toInt()}s',
+                                      style: TextStyle(
+                                        color: active ? Colors.black : Colors.white70,
+                                        fontSize: 11,
+                                        fontWeight: active ? FontWeight.w600 : FontWeight.normal,
+                                      ),
+                                    ),
+                                  ),
+                                );
+                              }).toList(),
+                            ),
+                            const SizedBox(height: 12),
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                const Text(
+                                  'Play Duration Per Cut',
+                                  style: TextStyle(color: Colors.white70, fontSize: 12),
+                                ),
+                                Text(
+                                  _djMaxPerSongSec <= 0
+                                      ? 'Full Song'
+                                      : '${_djMaxPerSongSec.toInt()}s (${_formatCutSec(_djMaxPerSongSec)})',
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.w600,
+                                    fontSize: 12,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            SizedBox(
+                              height: 28,
+                              child: Slider(
+                                value: _djMaxPerSongSec.clamp(0.0, 180.0),
+                                min: 0.0,
+                                max: 180.0,
+                                onChanged: (v) {
+                                  setModalState(() => _djMaxPerSongSec = (v / 5).round() * 5.0);
+                                  setState(() {});
+                                },
+                              ),
+                            ),
+                            Wrap(
+                              spacing: 6,
+                              runSpacing: 6,
+                              children: durationPresets.map((sec) {
+                                final active = (_djMaxPerSongSec - sec).abs() < 1.0;
+                                return InkWell(
+                                  onTap: () {
+                                    setModalState(() => _djMaxPerSongSec = sec);
+                                    setState(() {});
+                                  },
+                                  borderRadius: BorderRadius.circular(12),
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                                    decoration: BoxDecoration(
+                                      color: active ? Colors.white : const Color(0xFF1E1E1E),
+                                      borderRadius: BorderRadius.circular(12),
+                                      border: Border.all(
+                                        color: active ? Colors.white : Colors.white12,
+                                        width: 0.6,
+                                      ),
+                                    ),
+                                    child: Text(
+                                      sec == 0 ? 'Full' : '${sec.toInt()}s',
+                                      style: TextStyle(
+                                        color: active ? Colors.black : Colors.white70,
+                                        fontSize: 11,
+                                        fontWeight: active ? FontWeight.w600 : FontWeight.normal,
+                                      ),
+                                    ),
+                                  ),
+                                );
+                              }).toList(),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF141414),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: Colors.white12, width: 0.7),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              'Sound Loudness, Bass & Beats',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            const SizedBox(height: 10),
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                const Text(
+                                  'Sound Loudness (Volume)',
+                                  style: TextStyle(color: Colors.white70, fontSize: 12),
+                                ),
+                                Text(
+                                  '$_djSoundVolumePct%',
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.w600,
+                                    fontSize: 12,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            SizedBox(
+                              height: 26,
+                              child: Slider(
+                                value: _djSoundVolumePct.toDouble().clamp(50.0, 150.0),
+                                min: 50.0,
+                                max: 150.0,
+                                onChanged: (v) {
+                                  setModalState(() => _djSoundVolumePct = v.round());
+                                  setState(() {});
+                                },
+                              ),
+                            ),
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                const Text(
+                                  'Bass Boost Level',
+                                  style: TextStyle(color: Colors.white70, fontSize: 12),
+                                ),
+                                Text(
+                                  '$_djBassIntensity%',
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.w600,
+                                    fontSize: 12,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            SizedBox(
+                              height: 26,
+                              child: Slider(
+                                value: _djBassIntensity.toDouble().clamp(0.0, 100.0),
+                                min: 0.0,
+                                max: 100.0,
+                                onChanged: (v) {
+                                  setModalState(() => _djBassIntensity = v.round());
+                                  setState(() {});
+                                },
+                              ),
+                            ),
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                const Text(
+                                  'DJ Beat / Kick Drop',
+                                  style: TextStyle(color: Colors.white70, fontSize: 12),
+                                ),
+                                Text(
+                                  '$_djBeatIntensity%',
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.w600,
+                                    fontSize: 12,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            SizedBox(
+                              height: 26,
+                              child: Slider(
+                                value: _djBeatIntensity.toDouble().clamp(0.0, 100.0),
+                                min: 0.0,
+                                max: 100.0,
+                                onChanged: (v) {
+                                  setModalState(() => _djBeatIntensity = v.round());
+                                  setState(() {});
+                                },
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            const Text(
+                              'Transition Crossfade Duration',
+                              style: TextStyle(color: Colors.white70, fontSize: 12),
+                            ),
+                            const SizedBox(height: 6),
+                            Row(
+                              children: transOptions.map((sec) {
+                                final selected = _djTransitionSec == sec;
+                                return Expanded(
+                                  child: Padding(
+                                    padding: const EdgeInsets.only(right: 6),
+                                    child: InkWell(
+                                      onTap: () {
+                                        setModalState(() => _djTransitionSec = sec);
+                                        setState(() {});
+                                      },
+                                      borderRadius: BorderRadius.circular(8),
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(vertical: 6),
+                                        alignment: Alignment.center,
+                                        decoration: BoxDecoration(
+                                          color: selected
+                                              ? Colors.white
+                                              : const Color(0xFF1E1E1E),
+                                          borderRadius: BorderRadius.circular(8),
+                                          border: Border.all(
+                                            color: selected ? Colors.white : Colors.white12,
+                                            width: 0.7,
+                                          ),
+                                        ),
+                                        child: Text(
+                                          '${sec}s',
+                                          style: TextStyle(
+                                            color: selected ? Colors.black : Colors.white70,
+                                            fontWeight: FontWeight.w600,
+                                            fontSize: 11,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                );
+                              }).toList(),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (_songs.isNotEmpty) ...[
+                        const SizedBox(height: 12),
+                        Container(
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF141414),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: Colors.white12, width: 0.7),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text(
+                                'Per-Song Custom Cut (Optional)',
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              const Text(
+                                'Adjust start time & duration for individual songs',
+                                style: TextStyle(color: Colors.white54, fontSize: 11),
+                              ),
+                              const SizedBox(height: 8),
+                              ...List.generate(_songs.length, (i) {
+                                final s = _songs[i];
+                                final key = s.songId ?? '$i';
+                                final curStart = _djSongCuts[key]?['start_sec'] ?? _djStartOffsetSec;
+                                final curDur = _djSongCuts[key]?['duration_sec'] ?? _djMaxPerSongSec;
+                                return Padding(
+                                  padding: const EdgeInsets.only(bottom: 8),
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xFF0E0E0E),
+                                      borderRadius: BorderRadius.circular(8),
+                                      border: Border.all(color: Colors.white10, width: 0.6),
+                                    ),
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          '${i + 1}. ${s.audioName ?? "Song"}',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                            color: Colors.white,
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w500,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 4),
+                                        Row(
+                                          children: [
+                                            Expanded(
+                                              child: Column(
+                                                crossAxisAlignment: CrossAxisAlignment.start,
+                                                children: [
+                                                  Text(
+                                                    'Start: ${curStart.toInt()}s',
+                                                    style: const TextStyle(
+                                                      color: Colors.white70,
+                                                      fontSize: 11,
+                                                    ),
+                                                  ),
+                                                  SizedBox(
+                                                    height: 24,
+                                                    child: Slider(
+                                                      value: curStart.clamp(0.0, 120.0),
+                                                      min: 0.0,
+                                                      max: 120.0,
+                                                      onChanged: (v) {
+                                                        setModalState(() {
+                                                          _djSongCuts[key] = {
+                                                            'start_sec': (v / 5).round() * 5.0,
+                                                            'duration_sec': curDur,
+                                                          };
+                                                        });
+                                                        setState(() {});
+                                                      },
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                            Expanded(
+                                              child: Column(
+                                                crossAxisAlignment: CrossAxisAlignment.start,
+                                                children: [
+                                                  Text(
+                                                    curDur <= 0
+                                                        ? 'Play: Full'
+                                                        : 'Play: ${curDur.toInt()}s',
+                                                    style: const TextStyle(
+                                                      color: Colors.white70,
+                                                      fontSize: 11,
+                                                    ),
+                                                  ),
+                                                  SizedBox(
+                                                    height: 24,
+                                                    child: Slider(
+                                                      value: curDur.clamp(0.0, 180.0),
+                                                      min: 0.0,
+                                                      max: 180.0,
+                                                      onChanged: (v) {
+                                                        setModalState(() {
+                                                          _djSongCuts[key] = {
+                                                            'start_sec': curStart,
+                                                            'duration_sec': (v / 5).round() * 5.0,
+                                                          };
+                                                        });
+                                                        setState(() {});
+                                                      },
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                );
+                              }),
+                            ],
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 16),
+                      SizedBox(
+                        height: 44,
+                        child: ElevatedButton.icon(
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: Colors.white,
+                            foregroundColor: Colors.black,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(22),
+                            ),
+                          ),
+                          onPressed: () async {
+                            await _saveDjMixSettings();
+                            if (ctx.mounted) Navigator.pop(ctx);
+                            _startDjMix();
+                          },
+                          icon: const Icon(Icons.auto_fix_high, color: Colors.black, size: 18),
+                          label: const Text(
+                            'SAVE & MIX PLAYLIST',
+                            style: TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 13,
+                              letterSpacing: 0.4,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  );
+                },
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  AudioModel _buildMixedAudioModel(String mixUrl) {
+    final coverArt = widget.imageUrl.trim().isNotEmpty
+        ? widget.imageUrl.trim()
+        : (_songs.isNotEmpty ? (_songs.first.imageUrl ?? '') : '');
+    return AudioModel(
+      songId: 'djmix_${widget.categoryId}',
+      audioName: '${widget.title} (DJ Mix)',
+      audioUrl: mixUrl,
+      categoryName: 'DJ Mix • ${_songs.length} Songs',
+      categoryId: widget.categoryId,
+      imageUrl: coverArt,
+    );
+  }
+
+  Future<void> _startDjMix() async {
+    if (_isMixingDj || _songs.isEmpty) return;
+    setState(() {
+      _isMixingDj = true;
+      _djMixProgress = 0;
+      _djMixStageMessage = 'AI Listening to Songs';
+      _djMixEtaSec = null;
+    });
+
+    try {
+      final coverArt = widget.imageUrl.trim().isNotEmpty
+          ? widget.imageUrl.trim()
+          : (_songs.isNotEmpty ? (_songs.first.imageUrl ?? '') : '');
+      final songPayload = _songs
+          .where((s) => s.audioUrl != null && s.audioUrl!.isNotEmpty)
+          .map((s) => {
+                'song_id': s.songId ?? s.audioName ?? 'song',
+                'title': s.audioName ?? 'Song',
+                'artist': s.displaySubtitle,
+                'audio_url': s.audioUrl ?? '',
+                'cover_url': s.imageUrl ?? coverArt,
+              })
+          .toList();
+      final selectedSongIds = songPayload.map((s) => s['song_id'].toString()).toList();
+
+      final createdPl = await DjApiService().createPlaylist(
+        name: widget.title,
+        coverUrl: coverArt,
+        songs: songPayload,
+      );
+
+      if (createdPl == null || createdPl['id'] == null) {
+        if (mounted) {
+          setState(() => _isMixingDj = false);
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Could not start DJ mix. Please try again.')),
+          );
+        }
+        return;
+      }
+
+      final mix = await DjApiService().startPlaylistMix(
+        createdPl['id'].toString(),
+        mixName: '${widget.title} (DJ Mix)',
+        mixStyle: _djMixStyle,
+        autoDj: _djAutoMode,
+        transitionDuration: _djTransitionSec,
+        bassIntensity: _djBassIntensity,
+        beatIntensity: _djBeatIntensity,
+        startOffsetSec: _djStartOffsetSec,
+        maxPerSongSec: _djMaxPerSongSec,
+        masterGain: _djSoundVolumePct / 100.0,
+        cutsPerSong: _djCutsPerSong,
+        songCuts: _djSongCuts,
+        selectedSongIds: selectedSongIds,
+      );
+
+      if (mix == null || mix['id'] == null) {
+        if (mounted) setState(() => _isMixingDj = false);
+        return;
+      }
+
+      if (mounted) {
+        setState(() {
+          _djMixProgress = (mix['progress'] as num?)?.toInt() ?? 0;
+          final initStage = mix['current_stage']?.toString() ?? '';
+          if (initStage.isNotEmpty) {
+            _djMixStageMessage = initStage;
+          }
+          _djMixEtaSec = (mix['eta_seconds'] as num?)?.toInt();
+        });
+      }
+
+      final String mixId = mix['id'].toString();
+      _djMixPollTimer?.cancel();
+      _djMixPollTimer = Timer.periodic(const Duration(milliseconds: 1500), (timer) async {
+        final statusObj = await DjApiService().getMix(mixId);
+        if (!mounted) {
+          timer.cancel();
+          return;
+        }
+        if (statusObj != null) {
+          final st = statusObj['status']?.toString() ?? 'processing';
+          final prog = (statusObj['progress'] as num?)?.toInt() ?? _djMixProgress;
+          final liveStage = statusObj['current_stage']?.toString() ?? '';
+          final liveMsg = statusObj['status_message']?.toString() ?? '';
+          final etaVal = (statusObj['eta_seconds'] as num?)?.toInt();
+          setState(() {
+            _djMixProgress = prog.clamp(0, 100);
+            if (liveStage.isNotEmpty && liveStage != 'Completed') {
+              _djMixStageMessage = liveStage;
+            } else if (liveMsg.isNotEmpty) {
+              _djMixStageMessage = liveMsg;
+            }
+            _djMixEtaSec = etaVal;
+          });
+          if (st == 'completed') {
+            timer.cancel();
+            final mixUrl = statusObj['audio_url']?.toString() ?? '';
+            if (mixUrl.isNotEmpty) {
+              final prefs = await SharedPreferences.getInstance();
+              await prefs.setString('dj_mix_url_${widget.categoryId}', mixUrl);
+              if (mounted) {
+                setState(() {
+                  _isMixingDj = false;
+                  _djMixProgress = 100;
+                  _djMixedAudioUrl = mixUrl;
+                });
+                final mixedTrack = _buildMixedAudioModel(mixUrl);
+                AudioService().playSongs(
+                  [mixedTrack, ..._songs],
+                  initialIndex: 0,
+                  playlistName: '${widget.title} (DJ Mix)',
+                  playlistId: widget.categoryId,
+                );
+              }
+            } else {
+              setState(() => _isMixingDj = false);
+            }
+          } else if (st == 'failed') {
+            timer.cancel();
+            setState(() => _isMixingDj = false);
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(statusObj['status_message']?.toString() ?? 'Mix failed'),
+              ),
+            );
+          }
+        }
+      });
+    } catch (e) {
+      if (mounted) setState(() => _isMixingDj = false);
+    }
   }
 
   @override
   void dispose() {
+    _djMixPollTimer?.cancel();
     _scrollController.dispose();
     super.dispose();
   }
@@ -490,10 +1408,26 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
     }
   }
 
-  Future<void> _toggleLike() async {
+  Future<void> _toggleLike({Offset? burstPosition}) async {
+    final bool nextLiked = !_isLiked;
     setState(() {
-      _isLiked = !_isLiked; // Optimistic UI update
+      _isLiked = nextLiked; // Optimistic UI update
+      _likeBounceVersion++;
     });
+
+    if (nextLiked && mounted) {
+      Offset? pos = burstPosition;
+      if (pos == null) {
+        final heartBox =
+            _heartButtonKey.currentContext?.findRenderObject() as RenderBox?;
+        if (heartBox != null && heartBox.hasSize) {
+          pos = heartBox.localToGlobal(
+            Offset(heartBox.size.width / 2, heartBox.size.height / 2),
+          );
+        }
+      }
+      ReelsFloatingHeartBurst.show(context, globalPosition: pos);
+    }
 
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -759,53 +1693,77 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
                               child: Opacity(
                                 opacity: opacity,
                                 child: Center(
-                                  child: Container(
-                                    width: imageSize,
-                                    height: imageSize,
-                                    decoration: BoxDecoration(
-                                      color: const Color(0xFF2B2B2B),
-                                      borderRadius: BorderRadius.circular(12),
-                                      boxShadow: [
-                                        BoxShadow(
-                                          color: Colors.black.withOpacity(0.4),
-                                          blurRadius: 12,
-                                          offset: const Offset(0, 6),
-                                        ),
-                                      ],
-                                    ),
-                                    child: _localPlaylistCoverPath.isNotEmpty
-                                        ? ClipRRect(
-                                            borderRadius: BorderRadius.circular(12),
-                                            child: Image.file(
-                                              File(_localPlaylistCoverPath),
-                                              fit: BoxFit.cover,
-                                              errorBuilder: (context, error, stackTrace) => Icon(
-                                                Icons.movie_creation_outlined,
-                                                size: imageSize * 0.4,
-                                                color: Colors.white24,
-                                              ),
-                                            ),
-                                          )
-                                        : (widget.imageUrl.isNotEmpty
-                                            ? ClipRRect(
-                                                borderRadius: BorderRadius.circular(12),
-                                                child: CachedNetworkImage(
-                                                  imageUrl: SafeNetworkImage.normalizeUrl(widget.imageUrl),
-                                                  fit: BoxFit.cover,
-                                                  fadeInDuration: Duration.zero,
-                                                  fadeOutDuration: Duration.zero,
-                                                  errorWidget: (context, url, error) => Icon(
-                                                    Icons.movie_creation_outlined,
-                                                    size: imageSize * 0.4,
-                                                    color: Colors.white24,
-                                                  ),
+                                  child: GestureDetector(
+                                    onDoubleTapDown: (details) {
+                                      _lastAlbumDoubleTapGlobalPos =
+                                          details.globalPosition;
+                                    },
+                                    onDoubleTap: () {
+                                      if (_isLoadingLike) return;
+                                      if (!_isLiked) {
+                                        _toggleLike(
+                                          burstPosition:
+                                              _lastAlbumDoubleTapGlobalPos,
+                                        );
+                                      } else {
+                                        setState(() {
+                                          _likeBounceVersion++;
+                                        });
+                                        ReelsFloatingHeartBurst.show(
+                                          context,
+                                          globalPosition:
+                                              _lastAlbumDoubleTapGlobalPos,
+                                        );
+                                      }
+                                    },
+                                    child: Container(
+                                      width: imageSize,
+                                      height: imageSize,
+                                      decoration: BoxDecoration(
+                                        color: const Color(0xFF2B2B2B),
+                                        borderRadius: BorderRadius.circular(12),
+                                        boxShadow: [
+                                          BoxShadow(
+                                            color: Colors.black.withOpacity(0.4),
+                                            blurRadius: 12,
+                                            offset: const Offset(0, 6),
+                                          ),
+                                        ],
+                                      ),
+                                      child: _localPlaylistCoverPath.isNotEmpty
+                                          ? ClipRRect(
+                                              borderRadius: BorderRadius.circular(12),
+                                              child: Image.file(
+                                                File(_localPlaylistCoverPath),
+                                                fit: BoxFit.cover,
+                                                errorBuilder: (context, error, stackTrace) => Icon(
+                                                  Icons.movie_creation_outlined,
+                                                  size: imageSize * 0.4,
+                                                  color: Colors.white24,
                                                 ),
-                                              )
-                                            : Icon(
-                                                Icons.movie_creation_outlined,
-                                                size: imageSize * 0.4,
-                                                color: Colors.white24,
-                                              )),
+                                              ),
+                                            )
+                                          : (widget.imageUrl.isNotEmpty
+                                              ? ClipRRect(
+                                                  borderRadius: BorderRadius.circular(12),
+                                                  child: CachedNetworkImage(
+                                                    imageUrl: SafeNetworkImage.normalizeUrl(widget.imageUrl),
+                                                    fit: BoxFit.cover,
+                                                    fadeInDuration: Duration.zero,
+                                                    fadeOutDuration: Duration.zero,
+                                                    errorWidget: (context, url, error) => Icon(
+                                                      Icons.movie_creation_outlined,
+                                                      size: imageSize * 0.4,
+                                                      color: Colors.white24,
+                                                    ),
+                                                  ),
+                                                )
+                                              : Icon(
+                                                  Icons.movie_creation_outlined,
+                                                  size: imageSize * 0.4,
+                                                  color: Colors.white24,
+                                                )),
+                                    ),
                                   ),
                                 ),
                               ),
@@ -882,8 +1840,12 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
                         builder: (context, child) {
                           final isDownloading = DownloadService().isDownloading(widget.categoryId);
                           if (isDownloading) {
-                            return Padding(
-                              padding: const EdgeInsets.only(right: 12.0),
+                            final double progress = DownloadService().getProgress(widget.categoryId);
+                            final int percent = (progress * 100).clamp(1, 100).toInt();
+                            return Container(
+                              margin: const EdgeInsets.only(right: 8.0),
+                              width: 38,
+                              height: 38,
                               child: Stack(
                                 alignment: Alignment.center,
                                 children: [
@@ -891,25 +1853,51 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
                                     width: 38,
                                     height: 38,
                                     child: CircularProgressIndicator(
-                                      value: DownloadService().getProgress(widget.categoryId),
+                                      value: progress.clamp(0.03, 1.0),
+                                      backgroundColor: Colors.white24,
                                       color: const Color(0xFFEB1C24),
-                                      strokeWidth: 2,
+                                      strokeWidth: 2.6,
                                     ),
                                   ),
-                                  const Icon(Icons.arrow_downward, color: Colors.white, size: 16),
+                                  Text(
+                                    '$percent%',
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
                                 ],
                               ),
                             );
                           }
                           
-                          // Fast in-memory check using _downloadedSongIds instead of N SQLite queries per build
-                          final isAllDownloaded = _songs.isNotEmpty &&
-                              _songs.every((s) => s.songId != null && _downloadedSongIds.contains(s.songId));
+                          // Fast reactive in-memory check via DownloadService().downloadedSongIds
+                          final isAllDownloaded = MonetizationService().canDownload &&
+                              _songs.isNotEmpty &&
+                              _songs.every((s) => s.songId != null && DownloadService().isSongDownloaded(s.songId));
                           if (isAllDownloaded) {
                             return _buildIconButton(Icons.download_done, () {});
                           }
-                          return _buildIconButton(Icons.download_outlined, () {
-                            DownloadService().downloadPlaylist(widget.categoryId, widget.title, _songs);
+                          return _buildIconButton(Icons.download_outlined, () async {
+                            final monetization = MonetizationService();
+                            if (!monetization.canDownload) {
+                              monetization.showRestrictionSheet(context, isForDownload: true);
+                              return;
+                            }
+                            final ok = await DownloadService().downloadPlaylist(
+                              widget.categoryId,
+                              widget.title,
+                              _songs,
+                            );
+                            if (ok && mounted) {
+                              final allDownloaded = await DownloadService().refreshDownloadedSongIds();
+                              if (mounted) {
+                                setState(() {
+                                  _downloadedSongIds = Set<String>.from(allDownloaded);
+                                });
+                              }
+                            }
                           });
                         }
                       ),
@@ -964,12 +1952,14 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
                           )
                         else
                           IconButton(
-                            icon: Icon(
-                              _isLoadingLike ? Icons.favorite_border : (_isLiked ? Icons.favorite : Icons.favorite_border),
-                              color: _isLoadingLike ? Colors.white54 : (_isLiked ? const Color(0xFFEB1C24) : Colors.white),
+                            key: _heartButtonKey,
+                            icon: ReelsLikeHeartBounceIcon(
+                              isLiked: !_isLoadingLike && _isLiked,
+                              bounceVersion: _likeBounceVersion,
                               size: 28,
+                              unlikedColor: _isLoadingLike ? Colors.white54 : Colors.white,
                             ),
-                            onPressed: _isLoadingLike ? null : _toggleLike,
+                            onPressed: _isLoadingLike ? null : () => _toggleLike(),
                           ),
                       const SizedBox(width: 4),
                       // Invisible 56x56 anchor slot for the scroll-linked Play button overlay
@@ -980,6 +1970,233 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
                       ),
                     ],
                   ),
+                  if (_isDj) ...[
+                    const SizedBox(height: 16),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: SizedBox(
+                            height: 46,
+                            child: ElevatedButton.icon(
+                              onPressed: (_isMixingDj || _songs.isEmpty) ? null : _startDjMix,
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: const Color(0xFFEB1C24),
+                                disabledBackgroundColor: const Color(0xFFEB1C24).withOpacity(0.55),
+                                foregroundColor: Colors.white,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(24),
+                                ),
+                              ),
+                              icon: _isMixingDj
+                                  ? const SizedBox(
+                                      width: 16,
+                                      height: 16,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        color: Colors.white,
+                                      ),
+                                    )
+                                  : const Icon(Icons.auto_fix_high, color: Colors.white, size: 20),
+                              label: Text(
+                                _isMixingDj
+                                    ? '$_djMixStageMessage... $_djMixProgress%'
+                                    : (_djMixedAudioUrl != null && _djMixedAudioUrl!.isNotEmpty
+                                        ? 'AI GENERATE DJ MIX AGAIN'
+                                        : 'AI GENERATE DJ MIX'),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.bold,
+                                  letterSpacing: 0.4,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        InkWell(
+                          onTap: _openDjMixSettingsSheet,
+                          borderRadius: BorderRadius.circular(23),
+                          child: Container(
+                            width: 46,
+                            height: 46,
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF222222),
+                              shape: BoxShape.circle,
+                              border: Border.all(color: Colors.white24),
+                            ),
+                            child: const Icon(Icons.tune, color: Colors.white, size: 20),
+                          ),
+                        ),
+                      ],
+                    ),
+                    if (_isMixingDj) ...[
+                      const SizedBox(height: 8),
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(2),
+                        child: LinearProgressIndicator(
+                          value: (_djMixProgress / 100.0).clamp(0.0, 1.0),
+                          minHeight: 2.0,
+                          backgroundColor: Colors.white12,
+                          color: Colors.white,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Expanded(
+                            child: Text(
+                              _djMixStageMessage,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Colors.white70,
+                                fontSize: 11.5,
+                              ),
+                            ),
+                          ),
+                          Text(
+                            _djMixEtaSec != null && _djMixEtaSec! > 0
+                                ? '$_djMixProgress% • ~${_djMixEtaSec}s left'
+                                : '$_djMixProgress%',
+                            style: const TextStyle(
+                              color: Colors.white70,
+                              fontSize: 11.5,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                    if (_djMixedAudioUrl != null && _djMixedAudioUrl!.isNotEmpty) ...[
+                      const SizedBox(height: 12),
+                      Builder(
+                        builder: (context) {
+                          final mixedTrack = _buildMixedAudioModel(_djMixedAudioUrl!);
+                          final coverArt = widget.imageUrl.trim().isNotEmpty
+                              ? widget.imageUrl.trim()
+                              : (_songs.isNotEmpty ? (_songs.first.imageUrl ?? '') : '');
+                          return ListTile(
+                            contentPadding: const EdgeInsets.symmetric(horizontal: 0, vertical: 4),
+                            leading: Container(
+                              width: 50,
+                              height: 50,
+                              decoration: BoxDecoration(
+                                color: const Color(0xFF2A2A2A),
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: Stack(
+                                fit: StackFit.expand,
+                                children: [
+                                  if (_localPlaylistCoverPath.isNotEmpty)
+                                    ClipRRect(
+                                      borderRadius: BorderRadius.circular(8),
+                                      child: Image.file(
+                                        File(_localPlaylistCoverPath),
+                                        fit: BoxFit.cover,
+                                        errorBuilder: (_, __, ___) => const Icon(
+                                          Icons.movie_creation_outlined,
+                                          color: Colors.white24,
+                                        ),
+                                      ),
+                                    )
+                                  else if (coverArt.isNotEmpty)
+                                    ClipRRect(
+                                      borderRadius: BorderRadius.circular(8),
+                                      child: SafeNetworkImage(
+                                        url: coverArt,
+                                        fit: BoxFit.cover,
+                                      ),
+                                    )
+                                  else
+                                    const Icon(
+                                      Icons.movie_creation_outlined,
+                                      color: Colors.white24,
+                                    ),
+                                  AnimatedBuilder(
+                                    animation: AudioService().songOrStateChanged,
+                                    builder: (context, _) {
+                                      if (!AudioService().isSongLoading(mixedTrack)) {
+                                        return const SizedBox.shrink();
+                                      }
+                                      return Container(
+                                        decoration: BoxDecoration(
+                                          color: Colors.black.withOpacity(0.45),
+                                          borderRadius: BorderRadius.circular(8),
+                                        ),
+                                        alignment: Alignment.center,
+                                        child: const SizedBox(
+                                          width: 14,
+                                          height: 14,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2.0,
+                                            color: Color(0xFFEB1C24),
+                                          ),
+                                        ),
+                                      );
+                                    },
+                                  ),
+                                ],
+                              ),
+                            ),
+                            title: AnimatedBuilder(
+                              animation: AudioService().songOrStateChanged,
+                              builder: (context, _) {
+                                final isPlayingMix =
+                                    AudioService().currentSong?.audioUrl == _djMixedAudioUrl;
+                                return Text(
+                                  mixedTrack.audioName ?? '${widget.title} (DJ Mix)',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: isPlayingMix
+                                        ? const Color(0xFFEB1C24)
+                                        : Colors.white,
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w500,
+                                  ),
+                                );
+                              },
+                            ),
+                            subtitle: Padding(
+                              padding: const EdgeInsets.only(top: 4.0),
+                              child: Text(
+                                mixedTrack.displaySubtitle,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: Colors.white.withOpacity(0.6),
+                                  fontSize: 13,
+                                ),
+                              ),
+                            ),
+                            trailing: IconButton(
+                              icon: const Icon(Icons.more_vert, color: Colors.white54, size: 20),
+                              onPressed: () {
+                                showModalBottomSheet(
+                                  context: context,
+                                  backgroundColor: Colors.transparent,
+                                  isScrollControlled: true,
+                                  useRootNavigator: true,
+                                  builder: (context) => SongOptionsSheet(song: mixedTrack),
+                                );
+                              },
+                            ),
+                            onTap: () {
+                              AudioService().playSongs(
+                                [mixedTrack, ..._songs],
+                                initialIndex: 0,
+                                playlistName: '${widget.title} (DJ Mix)',
+                                playlistId: widget.categoryId,
+                              );
+                            },
+                          );
+                        },
+                      ),
+                    ],
+                  ],
                   const SizedBox(height: 20),
                 ],
               ),
@@ -1064,28 +2281,8 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
                     ),
                     confirmDismiss: (direction) async {
                       AudioService().addToQueue(song);
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          content: const Text('Added to Queue', style: TextStyle(color: Colors.black)),
-                          duration: const Duration(seconds: 3),
-                          backgroundColor: Colors.white,
-                          behavior: SnackBarBehavior.floating,
-                          margin: const EdgeInsets.only(bottom: 75.0, left: 16.0, right: 16.0),
-                          action: SnackBarAction(
-                            label: 'Open',
-                            textColor: const Color(0xFF1DB954),
-                            onPressed: () {
-                              showModalBottomSheet(
-                                context: context,
-                                backgroundColor: Colors.transparent,
-                                isScrollControlled: true,
-                                useRootNavigator: true,
-                                builder: (context) => const QueueScreen(),
-                              );
-                            },
-                          ),
-                        ),
-                      );
+                      ScaffoldMessenger.of(context).clearSnackBars();
+                      MainActivity.triggerQueueAddedBanner();
                       return false;
                     },
                     child: ListTile(
@@ -1097,39 +2294,67 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
                           color: const Color(0xFF2A2A2A),
                           borderRadius: BorderRadius.circular(8),
                         ),
-                        child: Builder(
-                          builder: (context) {
-                            String localPath = '';
-                            if (song.songId != null && _localSongCoverPaths.containsKey(song.songId)) {
-                              localPath = _localSongCoverPaths[song.songId]!;
-                            } else if (_localPlaylistCoverPath.isNotEmpty) {
-                              localPath = _localPlaylistCoverPath;
-                            }
-                            
-                            if (localPath.isNotEmpty) {
-                              return ClipRRect(
-                                borderRadius: BorderRadius.circular(8),
-                                child: Image.file(
-                                  File(localPath), 
-                                  fit: BoxFit.cover,
-                                  errorBuilder: (context, error, stackTrace) => const Icon(Icons.movie_creation_outlined, color: Colors.white24),
-                                ),
-                              );
-                            }
-                            final imgUrl = (song.imageUrl != null && song.imageUrl!.trim().isNotEmpty)
-                                ? song.imageUrl!.trim()
-                                : widget.imageUrl.trim();
-                            if (imgUrl.isNotEmpty) {
-                              return ClipRRect(
-                                borderRadius: BorderRadius.circular(8),
-                                child: SafeNetworkImage(
-                                  url: imgUrl,
-                                  fit: BoxFit.cover,
-                                ),
-                              );
-                            }
-                            return const Icon(Icons.movie_creation_outlined, color: Colors.white24);
-                          }
+                        child: Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            Builder(
+                              builder: (context) {
+                                String localPath = '';
+                                if (song.songId != null && _localSongCoverPaths.containsKey(song.songId)) {
+                                  localPath = _localSongCoverPaths[song.songId]!;
+                                } else if (_localPlaylistCoverPath.isNotEmpty) {
+                                  localPath = _localPlaylistCoverPath;
+                                }
+                                
+                                if (localPath.isNotEmpty) {
+                                  return ClipRRect(
+                                    borderRadius: BorderRadius.circular(8),
+                                    child: Image.file(
+                                      File(localPath), 
+                                      fit: BoxFit.cover,
+                                      errorBuilder: (context, error, stackTrace) => const Icon(Icons.movie_creation_outlined, color: Colors.white24),
+                                    ),
+                                  );
+                                }
+                                final imgUrl = (song.imageUrl != null && song.imageUrl!.trim().isNotEmpty)
+                                    ? song.imageUrl!.trim()
+                                    : widget.imageUrl.trim();
+                                if (imgUrl.isNotEmpty) {
+                                  return ClipRRect(
+                                    borderRadius: BorderRadius.circular(8),
+                                    child: SafeNetworkImage(
+                                      url: imgUrl,
+                                      fit: BoxFit.cover,
+                                    ),
+                                  );
+                                }
+                                return const Icon(Icons.movie_creation_outlined, color: Colors.white24);
+                              }
+                            ),
+                            AnimatedBuilder(
+                              animation: AudioService().songOrStateChanged,
+                              builder: (context, _) {
+                                if (!AudioService().isSongLoading(song)) {
+                                  return const SizedBox.shrink();
+                                }
+                                return Container(
+                                  decoration: BoxDecoration(
+                                    color: Colors.black.withOpacity(0.45),
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                  alignment: Alignment.center,
+                                  child: const SizedBox(
+                                    width: 14,
+                                    height: 14,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2.0,
+                                      color: Color(0xFFEB1C24),
+                                    ),
+                                  ),
+                                );
+                              },
+                            ),
+                          ],
                         ),
                       ),
                       title: AnimatedBuilder(
@@ -1163,11 +2388,38 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
                       trailing: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          if (song.songId != null && _downloadedSongIds.contains(song.songId))
-                            const Padding(
-                              padding: EdgeInsets.only(right: 8.0),
-                              child: Icon(Icons.download_done, color: Color(0xFFEB1C24), size: 18),
-                            ),
+                          AnimatedBuilder(
+                            animation: DownloadService(),
+                            builder: (context, _) {
+                              final String? sid = song.songId;
+                              if (sid == null || sid.isEmpty) {
+                                return const SizedBox.shrink();
+                              }
+                              if (DownloadService().isSingleDownloading(sid)) {
+                                final double prog = DownloadService().getSingleProgress(sid);
+                                return Padding(
+                                  padding: const EdgeInsets.only(right: 8.0),
+                                  child: SizedBox(
+                                    width: 18,
+                                    height: 18,
+                                    child: CircularProgressIndicator(
+                                      value: prog.clamp(0.05, 1.0),
+                                      backgroundColor: Colors.white24,
+                                      color: const Color(0xFFEB1C24),
+                                      strokeWidth: 2.0,
+                                    ),
+                                  ),
+                                );
+                              }
+                              if (DownloadService().isSongDownloaded(sid)) {
+                                return const Padding(
+                                  padding: EdgeInsets.only(right: 8.0),
+                                  child: Icon(Icons.download_done, color: Color(0xFFEB1C24), size: 18),
+                                );
+                              }
+                              return const SizedBox.shrink();
+                            },
+                          ),
                           IconButton(
                             icon: const Icon(Icons.more_vert, color: Colors.white54, size: 20),
                             onPressed: () {
@@ -1183,7 +2435,12 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
                         ],
                       ),
                       onTap: () {
-                        AudioService().playSongs(_songs, initialIndex: index, playlistName: widget.title);
+                        AudioService().playSongs(
+                          _songs,
+                          initialIndex: index,
+                          playlistName: widget.title,
+                          playlistId: widget.categoryId,
+                        );
                       },
                     ),
                   ),
@@ -1343,12 +2600,18 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
             animation: _scrollController,
             child: RepaintBoundary(
               child: AnimatedBuilder(
-                animation: AudioService().songOrStateChanged,
+                animation: Listenable.merge([
+                  AudioService().songOrStateChanged,
+                  ListenTogetherService(),
+                ]),
                 builder: (context, child) {
                   final audioService = AudioService();
                   final isThisPlaylistActive = _songs.isNotEmpty &&
                       audioService.currentSong != null &&
-                      _songs.any((s) => s.audioUrl == audioService.currentSong!.audioUrl);
+                      !ListenTogetherService().isInSession &&
+                      (_songs.any((s) => s.audioUrl == audioService.currentSong!.audioUrl) ||
+                          (_djMixedAudioUrl != null &&
+                              audioService.currentSong!.audioUrl == _djMixedAudioUrl));
                   final isPlaying = isThisPlaylistActive && audioService.isPlaying;
 
                   return Container(
@@ -1366,13 +2629,29 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
                       ],
                     ),
                     child: IconButton(
-                      icon: Icon(isPlaying ? Icons.pause : Icons.play_arrow, color: Colors.white, size: 30),
+                      icon: Icon(
+                        isPlaying ? Icons.pause : Icons.play_arrow,
+                        color: Colors.white,
+                        size: 30,
+                      ),
                       onPressed: () {
                         if (_songs.isNotEmpty) {
                           if (isThisPlaylistActive) {
                             audioService.togglePlayPause();
+                          } else if (_isDj && _djMixedAudioUrl != null && _djMixedAudioUrl!.isNotEmpty) {
+                            final mixedTrack = _buildMixedAudioModel(_djMixedAudioUrl!);
+                            audioService.playSongs(
+                              [mixedTrack, ..._songs],
+                              initialIndex: 0,
+                              playlistName: '${widget.title} (DJ Mix)',
+                              playlistId: widget.categoryId,
+                            );
                           } else {
-                            audioService.playSongs(_songs);
+                            audioService.playSongs(
+                              _songs,
+                              playlistName: widget.title,
+                              playlistId: widget.categoryId,
+                            );
                           }
                         }
                       },

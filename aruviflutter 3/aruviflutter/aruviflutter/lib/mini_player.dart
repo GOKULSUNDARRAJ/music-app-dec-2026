@@ -7,6 +7,7 @@ import 'color_utils.dart';
 class MiniPlayer extends StatefulWidget {
   final bool isBluetoothConnected;
   final bool isPlaying;
+  final bool isLoading;
   final double progress;
   final String songTitle;
   final String artistName;
@@ -25,6 +26,7 @@ class MiniPlayer extends StatefulWidget {
     this.isBluetoothConnected = false,
     this.isOffline = false,
     this.isPlaying = false,
+    this.isLoading = false,
     this.progress = 0.0,
     this.songTitle = 'Song Name',
     this.artistName = 'Artist',

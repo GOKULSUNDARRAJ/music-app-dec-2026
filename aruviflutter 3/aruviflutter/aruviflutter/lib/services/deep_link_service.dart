@@ -2,10 +2,13 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../models/audio_model.dart';
+import '../listen_together_screen.dart';
 import '../playlist_screen.dart';
 import '../link_tv_screen.dart';
 import 'audio_service.dart';
+import 'collab_api_service.dart';
 import 'database_service.dart';
+import 'listen_together_service.dart';
 
 class DeepLinkService {
   static final DeepLinkService _instance = DeepLinkService._internal();
@@ -111,15 +114,18 @@ class DeepLinkService {
       bool isSong = false;
       bool isPlaylist = false;
       bool isLinkTv = false;
+      bool isCollab = false;
 
       if (scheme == 'aruvi') {
         if (host == 'song' || path.startsWith('/song')) isSong = true;
         if (host == 'playlist' || path.startsWith('/playlist')) isPlaylist = true;
         if (host == 'link-tv' || path.startsWith('/link-tv')) isLinkTv = true;
+        if (host == 'collab' || path.startsWith('/collab')) isCollab = true;
       } else if (host.contains('aruvi.thirai.net')) {
         if (path.startsWith('/song')) isSong = true;
         if (path.startsWith('/playlist')) isPlaylist = true;
         if (path.startsWith('/tv/activate') || path.startsWith('/link-tv')) isLinkTv = true;
+        if (path.startsWith('/collab')) isCollab = true;
       }
 
       if (isLinkTv) {
@@ -130,6 +136,11 @@ class DeepLinkService {
         return;
       }
 
+      if (isCollab) {
+        await _handleCollabLink(uri);
+        return;
+      }
+
       if (isSong) {
         await _handleSongLink(uri);
       } else if (isPlaylist) {
@@ -137,6 +148,92 @@ class DeepLinkService {
       }
     } catch (e, st) {
       debugPrint('❌ [DeepLink] handleLink error: $e\n$st');
+    }
+  }
+
+  Future<void> _handleCollabLink(Uri uri) async {
+    String code = (uri.queryParameters['code'] ?? '').trim();
+    final sessionParam = (uri.queryParameters['session'] ?? '').trim();
+
+    if (code.isEmpty && uri.pathSegments.isNotEmpty) {
+      final idx = uri.pathSegments.indexWhere((s) => s.toLowerCase() == 'collab');
+      if (idx != -1 && idx + 1 < uri.pathSegments.length) {
+        code = uri.pathSegments[idx + 1].trim();
+      } else {
+        code = uri.pathSegments.last.trim();
+      }
+    }
+
+    if (code.isEmpty && sessionParam.isEmpty) {
+      _showFeedback('Invalid collaborative invite link', isError: true);
+      return;
+    }
+
+    final nav = navigatorKey?.currentState;
+    if (nav == null) return;
+
+    // Direct Listen Together session code (LT-XXXXXX)
+    if (sessionParam.isNotEmpty || code.toUpperCase().startsWith('LT-')) {
+      final targetSessionCode = sessionParam.isNotEmpty ? sessionParam : code;
+      final res = await ListenTogetherService().joinSession(
+        sessionCode: targetSessionCode,
+        inviteCode: code.isNotEmpty && !code.toUpperCase().startsWith('LT-') ? code : null,
+      );
+      if (res['status'] == true) {
+        final sessionMap = res['session'] is Map
+            ? Map<String, dynamic>.from(res['session'] as Map)
+            : const <String, dynamic>{};
+        final pid = sessionMap['playlistId']?.toString() ?? '';
+        final pName = sessionMap['playlistName']?.toString() ?? 'Listen Together';
+        final invCode = sessionMap['inviteCode']?.toString() ?? code;
+        _showFeedback('Joined Listen Together session!');
+        if (pid.isNotEmpty) {
+          nav.push(
+            MaterialPageRoute(
+              builder: (_) => ListenTogetherRoomScreen(
+                playlistId: pid,
+                playlistName: pName,
+                isOwner: false,
+                inviteCode: invCode,
+              ),
+            ),
+          );
+        }
+      } else {
+        _showFeedback(
+          res['message']?.toString() ?? 'Unable to join live session',
+          isError: true,
+        );
+      }
+      return;
+    }
+
+    // Standard Listen Together / Invite Link code
+    final joinRes = await CollabApiService.joinPlaylist(inviteCodeOrLink: code);
+    if (joinRes['status'] == true && joinRes['playlist'] is Map) {
+      final pl = Map<String, dynamic>.from(joinRes['playlist'] as Map);
+      final currentUserId = await CollabApiService.getCurrentUserId();
+      final isOwner = currentUserId != null && pl['ownerId'] == currentUserId;
+      final playlistId = pl['id']?.toString() ?? '';
+      final playlistName = pl['name']?.toString() ?? 'Listen Together';
+      final inviteCode = pl['inviteCode']?.toString() ?? code;
+
+      _showFeedback('Joined "$playlistName"');
+      nav.push(
+        MaterialPageRoute(
+          builder: (_) => ListenTogetherRoomScreen(
+            playlistId: playlistId,
+            playlistName: playlistName,
+            isOwner: isOwner,
+            inviteCode: inviteCode,
+          ),
+        ),
+      );
+    } else {
+      _showFeedback(
+        joinRes['message']?.toString() ?? 'Unable to join collaborative playlist',
+        isError: true,
+      );
     }
   }
 

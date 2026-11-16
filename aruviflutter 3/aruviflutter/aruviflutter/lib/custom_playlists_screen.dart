@@ -5,7 +5,12 @@ import 'create_playlist_screen.dart';
 import 'select_songs_screen.dart';
 
 class CustomPlaylistsScreen extends StatefulWidget {
-  const CustomPlaylistsScreen({super.key});
+  final bool onlyDjPlaylists;
+
+  const CustomPlaylistsScreen({
+    super.key,
+    this.onlyDjPlaylists = false,
+  });
 
   @override
   State<CustomPlaylistsScreen> createState() => _CustomPlaylistsScreenState();
@@ -22,10 +27,15 @@ class _CustomPlaylistsScreenState extends State<CustomPlaylistsScreen> {
   }
 
   Future<void> _loadPlaylists() async {
-    final playlists = await DatabaseService().getCustomPlaylists();
+    final allPlaylists = await DatabaseService().getCustomPlaylists();
+    final filtered = allPlaylists.where((p) {
+      final id = (p['playlistId'] as String?) ?? '';
+      final isDj = id.startsWith('dj_');
+      return widget.onlyDjPlaylists ? isDj : !isDj;
+    }).toList();
     if (mounted) {
       setState(() {
-        _playlists = playlists;
+        _playlists = filtered;
         _isLoading = false;
       });
     }
@@ -33,6 +43,7 @@ class _CustomPlaylistsScreenState extends State<CustomPlaylistsScreen> {
 
   Future<void> _openPlaylist(String id, String name, String? imageUrl) async {
     final songs = await DatabaseService().getCustomPlaylistSongs(id);
+    final isDj = id.startsWith('dj_');
     if (mounted) {
       Navigator.push(
         context,
@@ -45,6 +56,7 @@ class _CustomPlaylistsScreenState extends State<CustomPlaylistsScreen> {
             songs: songs,
             isLocal: true,
             isCustomPlaylist: true,
+            isDjPlaylist: isDj,
           ),
         ),
       ).then((_) => _loadPlaylists()); // Refresh if they changed it
@@ -62,9 +74,9 @@ class _CustomPlaylistsScreenState extends State<CustomPlaylistsScreen> {
           icon: const Icon(Icons.arrow_back, color: Colors.white),
           onPressed: () => Navigator.pop(context),
         ),
-        title: const Text(
-          'Albums & Playlists',
-          style: TextStyle(color: Colors.white, fontSize: 18),
+        title: Text(
+          widget.onlyDjPlaylists ? 'DJ Playlist' : 'Albums & Playlists',
+          style: const TextStyle(color: Colors.white, fontSize: 18),
         ),
         actions: [
           IconButton(
@@ -72,10 +84,17 @@ class _CustomPlaylistsScreenState extends State<CustomPlaylistsScreen> {
             onPressed: () async {
               final name = await Navigator.push<String>(
                 context,
-                MaterialPageRoute(builder: (context) => const CreatePlaylistScreen()),
+                MaterialPageRoute(
+                  builder: (context) => CreatePlaylistScreen(
+                    title: widget.onlyDjPlaylists ? 'New DJ Playlist' : 'New Playlist',
+                  ),
+                ),
               );
               if (name != null && name.isNotEmpty) {
-                final playlistId = await DatabaseService().createCustomPlaylist(name);
+                final playlistId = await DatabaseService().createCustomPlaylist(
+                  name,
+                  isDj: widget.onlyDjPlaylists,
+                );
                 
                 if (mounted) {
                   await Navigator.push(
@@ -98,10 +117,10 @@ class _CustomPlaylistsScreenState extends State<CustomPlaylistsScreen> {
       body: _isLoading
           ? const Center(child: CircularProgressIndicator(color: Color(0xFFEB1C24)))
           : _playlists.isEmpty
-              ? const Center(
+              ? Center(
                   child: Text(
-                    'No custom playlists found.',
-                    style: TextStyle(color: Colors.white70, fontSize: 16),
+                    widget.onlyDjPlaylists ? 'No DJ playlists found.' : 'No custom playlists found.',
+                    style: const TextStyle(color: Colors.white70, fontSize: 16),
                   ),
                 )
               : ListView.builder(
@@ -130,11 +149,11 @@ class _CustomPlaylistsScreenState extends State<CustomPlaylistsScreen> {
                         name,
                         style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w500),
                       ),
-                      subtitle: const Padding(
-                        padding: EdgeInsets.only(top: 4.0),
+                      subtitle: Padding(
+                        padding: const EdgeInsets.only(top: 4.0),
                         child: Text(
-                          'Local Custom Playlist',
-                          style: TextStyle(color: Colors.white54, fontSize: 13),
+                          id.startsWith('dj_') ? 'DJ Playlist' : 'Local Custom Playlist',
+                          style: const TextStyle(color: Colors.white54, fontSize: 13),
                         ),
                       ),
                       trailing: const Icon(Icons.chevron_right, color: Colors.white54),

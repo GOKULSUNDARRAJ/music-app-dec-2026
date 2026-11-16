@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:speech_to_text/speech_to_text.dart' as stt;
@@ -154,6 +155,10 @@ class VoiceCommandService extends ChangeNotifier {
       if (call.method == 'onEarPodStateChanged') {
         final connected = call.arguments == true;
         _handleEarPodStateChanged(connected);
+      } else if (call.method == 'onIosAudioSessionRestored') {
+        if (Platform.isIOS && AudioService().isPlaying) {
+          await AudioService().kickIosPlayerRateIfPlaying();
+        }
       }
       return null;
     });
@@ -242,11 +247,56 @@ class VoiceCommandService extends ChangeNotifier {
   void setAppForegroundState(bool inForeground) {
     _isAppInForeground = inForeground;
     debugPrint('[ARUVI_VOICE] setAppForegroundState: inForeground=$inForeground (isListening=$_isListening, isEnabled=$_isEnabled, mode=$_listeningMode)');
+
+    if (Platform.isIOS) {
+      if (!inForeground) {
+        // On iOS, SFSpeechRecognizer / AVAudioEngine cannot start new mic taps from the background,
+        // and SpeechToTextPlugin.stopCurrentListen() calls AVAudioSession.setActive(false) which silences background music.
+        // Stop speech cleanly and switch AVAudioSession to pure `.playback` mode so background audio plays uninterrupted.
+        _restartTimer?.cancel();
+        _partialPlayTimer?.cancel();
+        _pendingPartialAction = null;
+        _pendingPartialWords = null;
+        _isStartingListening = false;
+        _isListening = false;
+        notifyListeners();
+        Future.microtask(() async {
+          try {
+            await _speech.stop();
+            await _speech.cancel();
+          } catch (_) {}
+          try {
+            await _speechAudioChannel.invokeMethod('onAppBackgrounded');
+          } catch (_) {}
+          await AudioService().ensureIosPlaybackActive(
+            forceKickRate: true,
+            voiceActive: false,
+            inBackground: true,
+          );
+        });
+      } else {
+        Future.microtask(() async {
+          try {
+            await _speechAudioChannel.invokeMethod('onAppForegrounded');
+          } catch (_) {}
+          await AudioService().ensureIosPlaybackActive(
+            forceKickRate: true,
+            voiceActive: isEffectivelyAllowed && !_isPausedTemporarily,
+            inBackground: false,
+          );
+        });
+        if (isEffectivelyAllowed && !_isPausedTemporarily && !_isExecuting && !_isListening && !_speech.isListening) {
+          _scheduleRestart(delayMs: 450);
+        }
+      }
+      return;
+    }
+
     if (!inForeground && isEffectivelyAllowed) {
       // Refresh native CPU & Wi-Fi wake locks and keep notification/system beep muted when screen locks
       _muteBeep();
     }
-    // Keep ambient listening active even in background / lock screen!
+    // Keep ambient listening active even in background / lock screen on Android!
     if (isEffectivelyAllowed && !_isPausedTemporarily && !_isExecuting && !_isListening && !_speech.isListening) {
       _scheduleRestart(delayMs: 250);
     }
@@ -265,6 +315,13 @@ class VoiceCommandService extends ChangeNotifier {
       _muteBeep();
       _speech.cancel();
     } catch (_) {}
+    if (Platform.isIOS) {
+      AudioService().ensureIosPlaybackActive(
+        forceKickRate: true,
+        voiceActive: true,
+        inBackground: !_isAppInForeground,
+      );
+    }
     _isListening = false;
     notifyListeners();
   }
@@ -282,6 +339,11 @@ class VoiceCommandService extends ChangeNotifier {
   Future<void> startAmbientListening() async {
     if (!isEffectivelyAllowed || _isPausedTemporarily || _isExecuting) {
       debugPrint('[ARUVI_VOICE] Ambient listening skipped (allowed: $isEffectivelyAllowed, enabled: $_isEnabled, mode: $_listeningMode, earPod: $_isEarPodConnected)');
+      return;
+    }
+
+    if (Platform.isIOS && !_isAppInForeground) {
+      debugPrint('[ARUVI_VOICE] Skipping iOS ambient listening because app is in background');
       return;
     }
 
@@ -335,8 +397,8 @@ class VoiceCommandService extends ChangeNotifier {
         listenOptions: stt.SpeechListenOptions(
           listenMode: stt.ListenMode.dictation,
           localeId: _cachedLocaleId,
-          listenFor: const Duration(seconds: 45),
-          pauseFor: const Duration(seconds: 12),
+          listenFor: Platform.isIOS ? const Duration(seconds: 58) : const Duration(seconds: 45),
+          pauseFor: Platform.isIOS ? const Duration(seconds: 55) : const Duration(seconds: 12),
           partialResults: true,
           cancelOnError: false,
           onDevice: false,
@@ -344,11 +406,30 @@ class VoiceCommandService extends ChangeNotifier {
       );
       _isListening = true;
       notifyListeners();
+      if (Platform.isIOS && AudioService().isPlaying) {
+        await AudioService().ensureIosPlaybackActive(
+          forceKickRate: true,
+          voiceActive: true,
+          inBackground: false,
+        );
+        Future.delayed(const Duration(milliseconds: 220), () {
+          if (AudioService().isPlaying) {
+            AudioService().kickIosPlayerRateIfPlaying();
+          }
+        });
+      }
       debugPrint('[ARUVI_VOICE] Hands-free ambient listening active.');
     } catch (e) {
       debugPrint('[ARUVI_VOICE] Ambient listen start error: $e');
       _isListening = false;
       notifyListeners();
+      if (Platform.isIOS) {
+        AudioService().ensureIosPlaybackActive(
+          forceKickRate: true,
+          voiceActive: isEffectivelyAllowed && _isAppInForeground,
+          inBackground: !_isAppInForeground,
+        );
+      }
       _scheduleRestart(delayMs: 2000);
     } finally {
       _isStartingListening = false;
@@ -367,7 +448,22 @@ class VoiceCommandService extends ChangeNotifier {
       await _speech.stop();
       await _speech.cancel();
       if (!isEffectivelyAllowed) {
-        Future.delayed(const Duration(milliseconds: 500), _unmuteBeep);
+        if (Platform.isIOS) {
+          await _unmuteBeep();
+          await AudioService().ensureIosPlaybackActive(
+            forceKickRate: true,
+            voiceActive: false,
+            inBackground: !_isAppInForeground,
+          );
+        } else {
+          Future.delayed(const Duration(milliseconds: 500), _unmuteBeep);
+        }
+      } else if (Platform.isIOS) {
+        await AudioService().ensureIosPlaybackActive(
+          forceKickRate: true,
+          voiceActive: _isAppInForeground,
+          inBackground: !_isAppInForeground,
+        );
       }
     } catch (_) {}
     _isListening = false;
@@ -379,10 +475,26 @@ class VoiceCommandService extends ChangeNotifier {
     if (status == 'listening') {
       _isListening = true;
       notifyListeners();
-    } else if (status == 'notListening' || status == 'done') {
+      if (Platform.isIOS && AudioService().isPlaying) {
+        AudioService().kickIosPlayerRateIfPlaying();
+      }
+    } else if (status == 'notListening' || status == 'done' || status == 'doneNoResult') {
       _isListening = false;
       notifyListeners();
-      if (status == 'done' && isEffectivelyAllowed && !_isPausedTemporarily && !_isExecuting) {
+      if (Platform.isIOS) {
+        // SpeechToTextPlugin.stopCurrentListen() on iOS calls audioSession.setActive(false);
+        // immediately reactivate AVAudioSession and kick AVQueuePlayer.rate if playing!
+        AudioService().ensureIosPlaybackActive(
+          forceKickRate: true,
+          voiceActive: isEffectivelyAllowed && _isAppInForeground && !_isPausedTemporarily,
+          inBackground: !_isAppInForeground,
+        );
+      }
+      if ((status == 'done' || status == 'doneNoResult') &&
+          isEffectivelyAllowed &&
+          !_isPausedTemporarily &&
+          !_isExecuting &&
+          (!Platform.isIOS || _isAppInForeground)) {
         // If recognizer session ended while we were waiting for more words on a partial command, flush & execute it immediately!
         if (_partialPlayTimer != null && _partialPlayTimer!.isActive && _pendingPartialAction != null) {
           _partialPlayTimer?.cancel();
@@ -393,7 +505,7 @@ class VoiceCommandService extends ChangeNotifier {
           _executeAction(act, w);
           return;
         }
-        _scheduleRestart(delayMs: 250);
+        _scheduleRestart(delayMs: Platform.isIOS ? 400 : 250);
       }
     }
   }
@@ -403,8 +515,20 @@ class VoiceCommandService extends ChangeNotifier {
     _isListening = false;
     notifyListeners();
 
+    if (Platform.isIOS) {
+      AudioService().ensureIosPlaybackActive(
+        forceKickRate: true,
+        voiceActive: isEffectivelyAllowed && _isAppInForeground && !_isPausedTemporarily,
+        inBackground: !_isAppInForeground,
+      );
+    }
+
     // Only stop permanently if microphone permission was denied
     if (error.errorMsg.contains('permission')) {
+      return;
+    }
+
+    if (Platform.isIOS && !_isAppInForeground) {
       return;
     }
 
@@ -418,14 +542,18 @@ class VoiceCommandService extends ChangeNotifier {
         _executeAction(act, w);
         return;
       }
-      final delay = error.errorMsg.contains('busy') ? 1000 : 120;
+      final delay = error.errorMsg.contains('busy') ? 1000 : (Platform.isIOS ? 500 : 120);
       _scheduleRestart(delayMs: delay);
     }
   }
 
   void _scheduleRestart({int delayMs = 250}) {
     _restartTimer?.cancel();
+    if (Platform.isIOS && !_isAppInForeground) {
+      return;
+    }
     _restartTimer = Timer(Duration(milliseconds: delayMs), () {
+      if (Platform.isIOS && !_isAppInForeground) return;
       if (isEffectivelyAllowed && !_isPausedTemporarily && !_isExecuting && !_speech.isListening) {
         startAmbientListening();
       }
@@ -979,6 +1107,15 @@ class VoiceCommandService extends ChangeNotifier {
     _isListening = false;
     notifyListeners();
 
+    if (Platform.isIOS) {
+      await Future.delayed(const Duration(milliseconds: 60));
+      await AudioService().ensureIosPlaybackActive(
+        forceKickRate: false,
+        voiceActive: isEffectivelyAllowed && _isAppInForeground && !_isPausedTemporarily,
+        inBackground: !_isAppInForeground,
+      );
+    }
+
     switch (action.type) {
       case VoiceActionType.play:
         _showBanner('▶ Playing music');
@@ -1064,10 +1201,18 @@ class VoiceCommandService extends ChangeNotifier {
         break;
     }
 
+    if (Platform.isIOS && AudioService().isPlaying) {
+      await AudioService().ensureIosPlaybackActive(
+        forceKickRate: true,
+        voiceActive: isEffectivelyAllowed && _isAppInForeground && !_isPausedTemporarily,
+        inBackground: !_isAppInForeground,
+      );
+    }
+
     Future.delayed(const Duration(milliseconds: 600), () {
       _isExecuting = false;
       if (_isEnabled && !_isPausedTemporarily) {
-        _scheduleRestart(delayMs: 150);
+        _scheduleRestart(delayMs: Platform.isIOS ? 350 : 150);
       }
     });
   }

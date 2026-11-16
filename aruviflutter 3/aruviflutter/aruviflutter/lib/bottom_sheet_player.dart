@@ -5,6 +5,9 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'color_utils.dart';
 import 'models/audio_model.dart';
 import 'services/audio_service.dart';
+import 'services/listen_together_service.dart';
+import 'services/monetization_service.dart';
+import 'widgets/collab_invite_sheet.dart';
 import 'widgets/song_options_sheet.dart';
 import 'widgets/sleep_timer_sheet.dart';
 import 'widgets/bluetooth_devices_sheet.dart';
@@ -32,6 +35,7 @@ class _BottomSheetPlayerState extends State<BottomSheetPlayer> {
 
   Color _dominantColor = const Color(0xFF1E1E1E);
   bool _showLyrics = false;
+  double? _draggingSliderVal;
   String? _lastImageUrl;
   Future<Map<String, String>?>? _connectedDeviceFuture;
 
@@ -98,9 +102,19 @@ class _BottomSheetPlayerState extends State<BottomSheetPlayer> {
   Widget build(BuildContext context) {
     return RepaintBoundary(
       child: AnimatedBuilder(
-        animation: AudioService(),
+        animation: Listenable.merge([
+          AudioService(),
+          MonetizationService(),
+          ListenTogetherService(),
+        ]),
         builder: (context, child) {
           final audioService = AudioService();
+          final monetization = MonetizationService();
+          final lt = ListenTogetherService();
+          final bool inLiveSession = lt.isInSession && !audioService.isAdPlaying;
+          final bool controlsDisabled = audioService.isAdPlaying ||
+              monetization.isTransportRestricted ||
+              (inLiveSession && !lt.canControlPlayback);
           final song = audioService.currentSong ?? widget.currentSong;
           _syncSongPaletteIfNeeded(song);
 
@@ -148,7 +162,7 @@ class _BottomSheetPlayerState extends State<BottomSheetPlayer> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // 1. Top Bar: Close + Lyrics Toggle
+                // 1. Top Bar: Close + Live Session Pill + Lyrics Toggle
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
@@ -157,45 +171,89 @@ class _BottomSheetPlayerState extends State<BottomSheetPlayer> {
                       padding: EdgeInsets.zero,
                       onPressed: () => Navigator.pop(context),
                     ),
-                    if (hasLyrics && !audioService.isAdPlaying)
-                      GestureDetector(
-                        onTap: () => setState(() => _showLyrics = !_showLyrics),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-                          decoration: BoxDecoration(
-                            color: _showLyrics
-                                ? const Color(0xFFEB1C24)
-                                : Colors.white.withValues(alpha: 0.15),
-                            borderRadius: BorderRadius.circular(20),
-                            border: Border.all(
-                              color: _showLyrics
-                                  ? const Color(0xFFEB1C24)
-                                  : Colors.white.withValues(alpha: 0.3),
-                              width: 1,
-                            ),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                Icons.lyrics_outlined,
-                                color: _showLyrics ? Colors.white : Colors.white70,
-                                size: 16,
-                              ),
-                              const SizedBox(width: 6),
-                              Text(
-                                'LYRICS',
-                                style: TextStyle(
-                                  color: _showLyrics ? Colors.white : Colors.white70,
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.bold,
-                                  letterSpacing: 1.2,
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (inLiveSession) ...[
+                          GestureDetector(
+                            onTap: () => _showLiveSessionSheet(context),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFF1DB954).withValues(alpha: 0.2),
+                                borderRadius: BorderRadius.circular(20),
+                                border: Border.all(
+                                  color: const Color(0xFF1DB954).withValues(alpha: 0.7),
                                 ),
                               ),
-                            ],
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Container(
+                                    width: 7,
+                                    height: 7,
+                                    decoration: const BoxDecoration(
+                                      color: Color(0xFF1DB954),
+                                      shape: BoxShape.circle,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Text(
+                                    'LIVE • ${lt.activeSession?['listeningCount'] ?? 1}',
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.bold,
+                                      letterSpacing: 0.6,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
                           ),
-                        ),
-                      ),
+                          const SizedBox(width: 8),
+                        ],
+                        if (hasLyrics && !audioService.isAdPlaying)
+                          GestureDetector(
+                            onTap: () => setState(() => _showLyrics = !_showLyrics),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                              decoration: BoxDecoration(
+                                color: _showLyrics
+                                    ? const Color(0xFFEB1C24)
+                                    : Colors.white.withValues(alpha: 0.15),
+                                borderRadius: BorderRadius.circular(20),
+                                border: Border.all(
+                                  color: _showLyrics
+                                      ? const Color(0xFFEB1C24)
+                                      : Colors.white.withValues(alpha: 0.3),
+                                  width: 1,
+                                ),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    Icons.lyrics_outlined,
+                                    color: _showLyrics ? Colors.white : Colors.white70,
+                                    size: 16,
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Text(
+                                    'LYRICS',
+                                    style: TextStyle(
+                                      color: _showLyrics ? Colors.white : Colors.white70,
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.bold,
+                                      letterSpacing: 1.2,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
                   ],
                 ),
 
@@ -381,14 +439,29 @@ class _BottomSheetPlayerState extends State<BottomSheetPlayer> {
                         overlayColor: const Color(0xFFEB1C24).withValues(alpha: 0.2),
                       ),
                       child: Slider(
-                        value: sliderVal,
+                        value: (_draggingSliderVal ?? sliderVal).clamp(0.0, 1.0),
                         secondaryTrackValue: secondaryVal,
                         onChanged: (value) {
                           if (audioService.isAdPlaying) return; // Disable seeking for ads
+                          if (inLiveSession) {
+                            if (!lt.canControlPlayback) return;
+                            setState(() => _draggingSliderVal = value);
+                            return;
+                          }
                           final newPosition = Duration(
                             milliseconds: (value * duration.inMilliseconds).round(),
                           );
                           audioService.seek(newPosition);
+                        },
+                        onChangeEnd: (value) {
+                          if (!inLiveSession) return;
+                          setState(() => _draggingSliderVal = null);
+                          if (!lt.canControlPlayback) return;
+                          final newPosition = Duration(
+                            milliseconds: (value * duration.inMilliseconds).round(),
+                          );
+                          audioService.seek(newPosition);
+                          lt.sendSeek(newPosition);
                         },
                       ),
                     ),
@@ -417,24 +490,36 @@ class _BottomSheetPlayerState extends State<BottomSheetPlayer> {
                   children: [
                     IconButton(
                       icon: Icon(
-                        audioService.isRepeatOne ? Icons.repeat_one : Icons.repeat,
-                        color: audioService.isRepeatOne ? const Color(0xFFEB1C24) : Colors.white,
+                        audioService.isRepeatOne && !controlsDisabled ? Icons.repeat_one : Icons.repeat,
+                        color: controlsDisabled
+                            ? Colors.white24
+                            : (audioService.isRepeatOne ? const Color(0xFFEB1C24) : Colors.white),
                         size: 28,
                       ),
-                      onPressed: () => audioService.toggleRepeatOne(),
+                      onPressed: controlsDisabled ? null : () => audioService.toggleRepeatOne(),
                     ),
                     const SizedBox(width: 8),
                     IconButton(
-                      icon: Icon(Icons.skip_previous, color: audioService.isAdPlaying ? Colors.white30 : Colors.white, size: 36),
-                      onPressed: audioService.isAdPlaying ? null : () => audioService.skipToPrevious(),
+                      icon: Icon(Icons.skip_previous, color: controlsDisabled ? Colors.white24 : Colors.white, size: 36),
+                      onPressed: controlsDisabled
+                          ? null
+                          : () {
+                              if (inLiveSession) {
+                                lt.sendPrevious();
+                              } else {
+                                audioService.skipToPrevious();
+                              }
+                            },
                       padding: const EdgeInsets.all(12),
                     ),
                     const SizedBox(width: 8),
                     Container(
                       width: 74,
                       height: 74,
-                      decoration: const BoxDecoration(
-                        color: Color(0xFFEB1C24),
+                      decoration: BoxDecoration(
+                        color: (inLiveSession && !lt.canControlPlayback)
+                            ? Colors.white24
+                            : const Color(0xFFEB1C24),
                         shape: BoxShape.circle,
                       ),
                       child: IconButton(
@@ -443,13 +528,27 @@ class _BottomSheetPlayerState extends State<BottomSheetPlayer> {
                           color: Colors.white,
                           size: 38,
                         ),
-                        onPressed: () => audioService.togglePlayPause(),
+                        onPressed: () {
+                          if (inLiveSession) {
+                            lt.sendTogglePlayPause();
+                          } else {
+                            audioService.togglePlayPause();
+                          }
+                        },
                       ),
                     ),
                     const SizedBox(width: 8),
                     IconButton(
-                      icon: Icon(Icons.skip_next, color: audioService.isAdPlaying ? Colors.white30 : Colors.white, size: 36),
-                      onPressed: audioService.isAdPlaying ? null : () => audioService.skipToNext(),
+                      icon: Icon(Icons.skip_next, color: controlsDisabled ? Colors.white24 : Colors.white, size: 36),
+                      onPressed: controlsDisabled
+                          ? null
+                          : () {
+                              if (inLiveSession) {
+                                lt.sendNext();
+                              } else {
+                                audioService.skipToNext();
+                              }
+                            },
                       padding: const EdgeInsets.all(12),
                     ),
                     const SizedBox(width: 8),
@@ -539,6 +638,255 @@ class _BottomSheetPlayerState extends State<BottomSheetPlayer> {
   String _formatDuration(Duration d) {
     String twoDigits(int n) => n.toString().padLeft(2, "0");
     return "${twoDigits(d.inMinutes.remainder(60))}:${twoDigits(d.inSeconds.remainder(60))}";
+  }
+
+  void _showLiveSessionSheet(BuildContext context) {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      useRootNavigator: true,
+      sheetAnimationStyle: _smoothSheetAnimation,
+      builder: (sheetCtx) {
+        return AnimatedBuilder(
+          animation: ListenTogetherService(),
+          builder: (sheetCtx, _) {
+            final lt = ListenTogetherService();
+            final session = lt.activeSession ?? const {};
+            final members = session['members'] is List
+                ? List<Map<String, dynamic>>.from(
+                    (session['members'] as List).map((e) => Map<String, dynamic>.from(e as Map)),
+                  )
+                : <Map<String, dynamic>>[];
+            final pName = session['playlistName']?.toString() ?? 'Listen Together';
+            final sCode = session['sessionCode']?.toString() ?? '';
+            final pid = session['playlistId']?.toString() ?? '';
+            final invCode = session['inviteCode']?.toString() ?? '';
+
+            return Container(
+              padding: const EdgeInsets.fromLTRB(20, 14, 20, 28),
+              decoration: const BoxDecoration(
+                color: Color(0xFF1A1A1E),
+                borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+              ),
+              child: SafeArea(
+                top: false,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Center(
+                      child: Container(
+                        width: 40,
+                        height: 4,
+                        margin: const EdgeInsets.only(bottom: 16),
+                        decoration: BoxDecoration(
+                          color: Colors.white24,
+                          borderRadius: BorderRadius.circular(2),
+                        ),
+                      ),
+                    ),
+                    Row(
+                      children: [
+                        Container(
+                          width: 10,
+                          height: 10,
+                          decoration: const BoxDecoration(
+                            color: Color(0xFF1DB954),
+                            shape: BoxShape.circle,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                pName,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 17,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                              if (sCode.isNotEmpty)
+                                Text(
+                                  'Session Code: $sCode • Synced (${lt.lastRttMs}ms)',
+                                  style: const TextStyle(color: Colors.white54, fontSize: 12),
+                                ),
+                            ],
+                          ),
+                        ),
+                        if (pid.isNotEmpty)
+                          OutlinedButton.icon(
+                            onPressed: () {
+                              Navigator.pop(sheetCtx);
+                              showModalBottomSheet(
+                                context: context,
+                                backgroundColor: Colors.transparent,
+                                isScrollControlled: true,
+                                useRootNavigator: true,
+                                builder: (_) => CollabInviteSheet(
+                                  playlistId: pid,
+                                  playlistName: pName,
+                                  inviteCode: invCode,
+                                  sessionCode: sCode.isNotEmpty ? sCode : null,
+                                ),
+                              );
+                            },
+                            icon: const Icon(Icons.person_add_alt_1, color: Colors.white, size: 16),
+                            label: const Text('Invite', style: TextStyle(color: Colors.white, fontSize: 12)),
+                            style: OutlinedButton.styleFrom(
+                              side: const BorderSide(color: Colors.white30),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+                            ),
+                          ),
+                      ],
+                    ),
+                    if (lt.isHost) ...[
+                      const SizedBox(height: 16),
+                      Row(
+                        children: [
+                          const Text(
+                            'Playback Control:',
+                            style: TextStyle(color: Colors.white70, fontSize: 13),
+                          ),
+                          const SizedBox(width: 10),
+                          ChoiceChip(
+                            label: const Text('Everyone'),
+                            selected: lt.controlMode == 'everyone',
+                            selectedColor: const Color(0xFFEB1C24),
+                            labelStyle: TextStyle(
+                              color: lt.controlMode == 'everyone' ? Colors.white : Colors.white70,
+                              fontSize: 12,
+                            ),
+                            onSelected: (_) => lt.switchControlMode('everyone'),
+                          ),
+                          const SizedBox(width: 8),
+                          ChoiceChip(
+                            label: const Text('Host Only'),
+                            selected: lt.controlMode == 'host_only',
+                            selectedColor: const Color(0xFFEB1C24),
+                            labelStyle: TextStyle(
+                              color: lt.controlMode == 'host_only' ? Colors.white : Colors.white70,
+                              fontSize: 12,
+                            ),
+                            onSelected: (_) => lt.switchControlMode('host_only'),
+                          ),
+                        ],
+                      ),
+                    ],
+                    if (members.isNotEmpty) ...[
+                      const SizedBox(height: 16),
+                      Text(
+                        'Listening Together (${members.length})',
+                        style: const TextStyle(
+                          color: Colors.white70,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: members.map((m) {
+                          final uName = m['userName']?.toString() ?? 'Member';
+                          final isMemberHost = m['userId'] == session['hostUserId'];
+                          final isOnline = m['isListening'] == true || m['isConnected'] == true;
+                          return GestureDetector(
+                            onTap: lt.isHost && !isMemberHost && m['userId'] is int
+                                ? () => lt.transferHost(m['userId'] as int)
+                                : null,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFF28282E),
+                                borderRadius: BorderRadius.circular(18),
+                                border: Border.all(
+                                  color: isOnline
+                                      ? const Color(0xFF1DB954).withValues(alpha: 0.7)
+                                      : Colors.white12,
+                                ),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  CircleAvatar(
+                                    radius: 10,
+                                    backgroundColor: const Color(0xFFEB1C24),
+                                    child: Text(
+                                      uName.isNotEmpty ? uName[0].toUpperCase() : 'U',
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  if (isMemberHost)
+                                    const Padding(
+                                      padding: EdgeInsets.only(right: 4),
+                                      child: Icon(Icons.star_rounded, color: Colors.amber, size: 14),
+                                    ),
+                                  Text(
+                                    uName,
+                                    style: const TextStyle(color: Colors.white, fontSize: 12),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          );
+                        }).toList(),
+                      ),
+                    ],
+                    const SizedBox(height: 20),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: () async {
+                              await lt.leaveCurrentSession();
+                              if (sheetCtx.mounted) Navigator.pop(sheetCtx);
+                            },
+                            icon: const Icon(Icons.logout, color: Colors.white70, size: 18),
+                            label: const Text('Leave Session', style: TextStyle(color: Colors.white)),
+                            style: OutlinedButton.styleFrom(
+                              side: const BorderSide(color: Colors.white24),
+                              padding: const EdgeInsets.symmetric(vertical: 12),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                            ),
+                          ),
+                        ),
+                        if (lt.isHost) ...[
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: ElevatedButton.icon(
+                              onPressed: () async {
+                                await lt.endCurrentSession();
+                                if (sheetCtx.mounted) Navigator.pop(sheetCtx);
+                              },
+                              icon: const Icon(Icons.stop_circle_outlined, color: Colors.white, size: 18),
+                              label: const Text('End for All', style: TextStyle(color: Colors.white)),
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: const Color(0xFFEB1C24),
+                                padding: const EdgeInsets.symmetric(vertical: 12),
+                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
   }
 
   Widget _buildPlaceholder() {

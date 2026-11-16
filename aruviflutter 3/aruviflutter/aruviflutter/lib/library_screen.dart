@@ -134,12 +134,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
             const SizedBox(width: 15),
             Expanded(
               child: AnimatedBuilder(
-                animation: AudioService(),
+                animation: AudioService().songOrStateChanged,
                 builder: (context, child) {
-                  final audioService = AudioService();
-                  final isActive = audioService.currentSong != null && 
-                      (audioService.currentSong?.categoryId == category.categoryId?.toString() || 
-                       audioService.currentSong?.categoryName == category.categoryName);
+                  final isActive = AudioService().isCategoryActive(category);
                   return Text(
                     category.categoryName ?? '',
                     style: TextStyle(
@@ -169,14 +166,29 @@ class _LibraryScreenState extends State<LibraryScreen> {
         leading: Padding(
           padding: const EdgeInsets.only(left: 16.0),
           child: Center(
-            child: Container(
-              width: 32,
-              height: 32,
-              decoration: const BoxDecoration(
-                shape: BoxShape.circle,
-                color: Color(0xFFEB1C24),
+            child: InkWell(
+              onTap: () async {
+                MainActivity.hideBottomNavAndPlayer.value = true;
+                await Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => const ChatBotScreen()),
+                );
+                MainActivity.hideBottomNavAndPlayer.value = false;
+              },
+              borderRadius: BorderRadius.circular(16),
+              child: Container(
+                width: 32,
+                height: 32,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  border: Border.all(color: Colors.white, width: 1.5),
+                ),
+                child: const Icon(
+                  Icons.chat_bubble_outline_rounded,
+                  color: Colors.white,
+                  size: 17,
+                ),
               ),
-              child: const Icon(Icons.waves, color: Colors.white, size: 20), // Placeholder for logo
             ),
           ),
         ),
@@ -240,6 +252,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
               }),
               _buildListItem(Icons.person_outline, 'Artist', () {
                 Navigator.push(context, MaterialPageRoute(builder: (_) => const FollowedArtistsScreen())).then((_) => _loadArtists());
+              }),
+              _buildListItem(Icons.headphones, 'DJ Playlist', () {
+                Navigator.push(context, MaterialPageRoute(builder: (_) => const CustomPlaylistsScreen(onlyDjPlaylists: true))).then((_) => _loadArtists());
               }),
               _buildListItem(Icons.queue_music, 'Add to Playlist', () {
                 Navigator.push(context, MaterialPageRoute(builder: (_) => const MyPlaylistsScreen())).then((_) => _loadArtists());

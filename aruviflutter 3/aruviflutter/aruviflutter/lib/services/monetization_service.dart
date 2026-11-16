@@ -1,0 +1,711 @@
+import 'dart:async';
+import 'dart:convert';
+import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+class MonetizationService extends ChangeNotifier {
+  static final MonetizationService _instance = MonetizationService._internal();
+  factory MonetizationService() => _instance;
+
+  MonetizationService._internal() {
+    _loadCachedState();
+  }
+
+  static const String _baseUrl = 'http://aruvi.thirai.net';
+
+  String _activeMode = 'ADVERTISEMENT'; // 'ADVERTISEMENT' | 'SUBSCRIPTION'
+  bool _advertisementsEnabled = true;
+  bool _subscriptionEnabled = true;
+  double _subscriptionPrice = 2.0;
+  double _yearlySubscriptionPrice = 20.0;
+  double _basePriceGbp = 2.0;
+  double _baseYearlyPriceGbp = 20.0;
+  bool _stripeEnabled = true;
+  String _stripePublishableKey = '';
+  String _stripeMode = 'test';
+  String _stripeCurrency = 'GBP';
+
+  String _selectedCountryCode = '';
+  String _selectedCurrency = '';
+  String _detectedCountryCode = 'GB';
+  String _detectedCountryName = 'United Kingdom';
+  String _detectedCountryFlag = '🇬🇧';
+  String _detectedCurrency = 'GBP';
+  String _detectedCurrencySymbol = '£';
+  List<Map<String, dynamic>> _countryPriceMatrix = [];
+
+  String _supportPhone = '+91 98765 43210';
+  String _supportEmail = 'support@aruvi.thirai.net';
+  String _supportWhatsapp = '+919876543210';
+  String _supportMessage =
+      'Contact our Support Team or send an activation request below. Once verified, Admin will enable your Premium subscription immediately.';
+
+  String _subscriptionStatus = 'free'; // 'free' | 'active' | 'expired' | 'cancelled'
+  DateTime? _subscriptionExpiryDate;
+  bool _isActiveSubscriber = false;
+  bool _isExpiredSubscriber = false;
+  bool _isFreeTrial = false;
+  int _freeTrialDaysRemaining = 0;
+
+  Map<String, dynamic>? _currentSubscription;
+  Map<String, dynamic>? _pendingSupportRequest;
+  List<Map<String, dynamic>> _plans = [];
+
+  bool _canPlay = true;
+  bool _canDownload = false;
+  bool _showAds = true;
+  String _permissionMessage = '';
+  String _permissionCode = 'ALLOWED';
+
+  bool _isLoading = false;
+  Timer? _pollTimer;
+
+  /// Callback invoked when mode switches to SUBSCRIPTION and user is not allowed to play.
+  void Function(String reason)? onPlaybackRevoked;
+
+  /// Callback to switch MainActivity to the Premium tab.
+  VoidCallback? onNavigateToPremiumTab;
+
+  // Getters
+  String get activeMode => _activeMode;
+  bool get isAdvertisementMode => _activeMode == 'ADVERTISEMENT';
+  bool get isSubscriptionMode => _activeMode == 'SUBSCRIPTION';
+  bool get isFreeMode => _activeMode == 'FREE';
+  bool get isActivePaidSubscriber => isActiveSubscriber && !isFreeTrial;
+  bool get isTransportRestricted =>
+      (isAdvertisementMode || isSubscriptionMode) && !isActivePaidSubscriber;
+  bool get advertisementsEnabled => _advertisementsEnabled;
+  bool get subscriptionEnabled => _subscriptionEnabled;
+  double get subscriptionPrice => _subscriptionPrice;
+  double get yearlySubscriptionPrice => _yearlySubscriptionPrice;
+  double get basePriceGbp => _basePriceGbp;
+  double get baseYearlyPriceGbp => _baseYearlyPriceGbp;
+  bool get stripeEnabled => _stripeEnabled;
+  String get stripePublishableKey => _stripePublishableKey;
+  String get stripeMode => _stripeMode;
+  String get stripeCurrency => _stripeCurrency;
+  String get detectedCountryCode => _detectedCountryCode;
+  String get detectedCountryName => _detectedCountryName;
+  String get detectedCountryFlag => _detectedCountryFlag;
+  String get detectedCurrency => _detectedCurrency;
+  String get detectedCurrencySymbol => _detectedCurrencySymbol;
+  List<Map<String, dynamic>> get countryPriceMatrix => _countryPriceMatrix;
+
+  String get formattedHeadlinePrice {
+    final bool isWhole = ['INR', 'LKR', 'JPY'].contains(_detectedCurrency) ||
+        (_subscriptionPrice == _subscriptionPrice.roundToDouble());
+    final String numStr = isWhole
+        ? _subscriptionPrice.toInt().toString()
+        : _subscriptionPrice.toStringAsFixed(2);
+    return '$_detectedCurrencySymbol$numStr';
+  }
+
+  String get supportPhone => _supportPhone;
+  String get supportEmail => _supportEmail;
+  String get supportWhatsapp => _supportWhatsapp;
+  String get supportMessage => _supportMessage;
+
+  String get subscriptionStatus => _subscriptionStatus;
+  DateTime? get subscriptionExpiryDate => _subscriptionExpiryDate;
+  bool get isActiveSubscriber => _isActiveSubscriber && !_isExpiredNow;
+  bool get isExpiredSubscriber => _isExpiredSubscriber || (_isActiveSubscriber && _isExpiredNow);
+  bool get isFreeTrial => _isFreeTrial && isActiveSubscriber;
+  int get freeTrialDaysRemaining => _freeTrialDaysRemaining;
+
+  bool get _isExpiredNow {
+    if (_subscriptionExpiryDate == null) return false;
+    return DateTime.now().isAfter(_subscriptionExpiryDate!);
+  }
+
+  Map<String, dynamic>? get currentSubscription => _currentSubscription;
+  Map<String, dynamic>? get pendingSupportRequest => _pendingSupportRequest;
+  List<Map<String, dynamic>> get plans => _plans;
+
+  bool get canPlay {
+    if (_activeMode == 'FREE' || isActiveSubscriber) return true;
+    return _activeMode != 'SUBSCRIPTION';
+  }
+
+  bool get canDownload {
+    if (_activeMode == 'FREE') return true;
+    return isActiveSubscriber;
+  }
+
+  bool get showAds {
+    if (_activeMode == 'FREE' || isActiveSubscriber) return false;
+    if (_activeMode == 'SUBSCRIPTION') return false;
+    return _advertisementsEnabled;
+  }
+
+  String get permissionMessage => _permissionMessage;
+  String? get playbackReason => _permissionMessage.isNotEmpty ? _permissionMessage : null;
+  String? get downloadReason => _permissionMessage.isNotEmpty ? _permissionMessage : null;
+  String get permissionCode => _permissionCode;
+  bool get isLoading => _isLoading;
+
+  Future<void> _loadCachedState() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      _selectedCountryCode = prefs.getString('selected_country_code') ?? '';
+      _selectedCurrency = prefs.getString('selected_currency') ?? '';
+      if (_selectedCountryCode.isEmpty) {
+        final localeCountry = WidgetsBinding.instance.platformDispatcher.locale.countryCode?.toUpperCase() ?? '';
+        final tzName = DateTime.now().timeZoneName.toUpperCase();
+        final tzOffset = DateTime.now().timeZoneOffset;
+        if (tzOffset.inMinutes == 330 || tzName.contains('IST') || localeCountry == 'IN') {
+          _selectedCountryCode = 'IN';
+          _selectedCurrency = 'INR';
+        } else if (localeCountry.isNotEmpty) {
+          _selectedCountryCode = localeCountry;
+        }
+      }
+      final cachedJson = prefs.getString('monetization_config_cache');
+      if (cachedJson != null && cachedJson.isNotEmpty) {
+        final data = jsonDecode(cachedJson);
+        if (data is Map<String, dynamic>) {
+          _applyConfigMap(data, notify: true);
+        }
+      }
+    } catch (e) {
+      debugPrint('[MonetizationService] Error loading cached state: $e');
+    }
+  }
+
+  Future<void> setCountryCurrency(String countryCode, String currency) async {
+    _selectedCountryCode = countryCode.trim().toUpperCase();
+    _selectedCurrency = currency.trim().toUpperCase();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('selected_country_code', _selectedCountryCode);
+    await prefs.setString('selected_currency', _selectedCurrency);
+    await fetchConfig(showLoader: true);
+  }
+
+  void startPolling({Duration interval = const Duration(seconds: 10)}) {
+    _pollTimer?.cancel();
+    fetchConfig();
+    _pollTimer = Timer.periodic(interval, (_) {
+      fetchConfig();
+    });
+  }
+
+  void stopPolling() {
+    _pollTimer?.cancel();
+    _pollTimer = null;
+  }
+
+  Future<String> _getAuthHeader() async {
+    final prefs = await SharedPreferences.getInstance();
+    final token = prefs.getString('access_token') ?? '';
+    if (token.isEmpty) return '';
+    return token.startsWith('Bearer ') ? token : 'Bearer $token';
+  }
+
+  Future<void> fetchConfig({bool showLoader = false}) async {
+    if (showLoader) {
+      _isLoading = true;
+      notifyListeners();
+    }
+
+    try {
+      final authHeader = await _getAuthHeader();
+      final headers = <String, String>{
+        'Accept': 'application/json',
+        if (authHeader.isNotEmpty) 'Authorization': authHeader,
+      };
+
+      final prefs = await SharedPreferences.getInstance();
+      final savedUserCountry = prefs.getString('userCountryId') ?? prefs.getString('userCountryCode') ?? '';
+      if (savedUserCountry.isNotEmpty) {
+        _selectedCountryCode = savedUserCountry;
+      }
+      final queryParams = <String, String>{};
+      if (_selectedCountryCode.isNotEmpty) queryParams['country'] = _selectedCountryCode;
+      if (_selectedCurrency.isNotEmpty) queryParams['currency'] = _selectedCurrency;
+      final configUri = Uri.parse('$_baseUrl/api/monetization/config').replace(
+        queryParameters: queryParams.isNotEmpty ? queryParams : null,
+      );
+
+      final response = await http
+          .get(configUri, headers: headers)
+          .timeout(const Duration(seconds: 6));
+
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body);
+        if (data is Map<String, dynamic> && data['status'] == true) {
+          final prevCanPlay = canPlay;
+          _applyConfigMap(data, notify: true);
+
+          final prefs = await SharedPreferences.getInstance();
+          await prefs.setString('monetization_config_cache', jsonEncode(data));
+
+          // If playback was previously allowed and is now blocked (e.g., Admin switched to Subscription Mode
+          // or user's subscription expired while in Subscription Mode), immediately stop active playback!
+          if (prevCanPlay && !canPlay) {
+            onPlaybackRevoked?.call(
+              _permissionMessage.isNotEmpty
+                  ? _permissionMessage
+                  : 'An active subscription is required to play songs.',
+            );
+          }
+        }
+      }
+    } catch (e) {
+      debugPrint('[MonetizationService] fetchConfig error: $e');
+    } finally {
+      if (showLoader) {
+        _isLoading = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  void _applyConfigMap(Map<String, dynamic> data, {bool notify = true}) {
+    final rawMode = (data['active_monetization_mode'] ?? 'ADVERTISEMENT').toString().toUpperCase().trim();
+    if (rawMode == 'SUBSCRIPTION' || rawMode == 'FREE' || rawMode == 'ADVERTISEMENT') {
+      _activeMode = rawMode;
+    } else {
+      _activeMode = 'ADVERTISEMENT';
+    }
+
+    _advertisementsEnabled = data['advertisements_enabled'] == true || data['advertisements_enabled'] == 'true';
+    _subscriptionEnabled = data['subscription_enabled'] != false && data['subscription_enabled'] != 'false';
+    _subscriptionPrice = double.tryParse((data['subscription_price'] ?? 2).toString()) ?? 2.0;
+    _yearlySubscriptionPrice = double.tryParse((data['yearly_subscription_price'] ?? 20).toString()) ?? 20.0;
+    _basePriceGbp = double.tryParse((data['base_subscription_price_gbp'] ?? 2).toString()) ?? 2.0;
+    _baseYearlyPriceGbp = double.tryParse((data['base_yearly_price_gbp'] ?? 20).toString()) ?? 20.0;
+    _stripeEnabled = data['stripe_enabled'] != false && data['stripe_enabled'] != 'false';
+    if (data['stripe_publishable_key'] != null) {
+      _stripePublishableKey = data['stripe_publishable_key'].toString();
+    }
+    if (data['stripe_mode'] != null) {
+      _stripeMode = data['stripe_mode'].toString();
+    }
+    if (data['stripe_currency'] != null) {
+      _stripeCurrency = data['stripe_currency'].toString();
+    }
+    if (data['detected_country'] != null) {
+      _detectedCountryCode = data['detected_country'].toString();
+    }
+    if (data['detected_country_name'] != null) {
+      _detectedCountryName = data['detected_country_name'].toString();
+    }
+    if (data['detected_country_flag'] != null) {
+      _detectedCountryFlag = data['detected_country_flag'].toString();
+    }
+    if (data['detected_currency'] != null) {
+      _detectedCurrency = data['detected_currency'].toString();
+    }
+    if (data['detected_currency_symbol'] != null) {
+      _detectedCurrencySymbol = data['detected_currency_symbol'].toString();
+    }
+    if (data['country_price_matrix'] is List) {
+      _countryPriceMatrix = (data['country_price_matrix'] as List)
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList();
+    }
+
+    if (data['support_phone'] != null) _supportPhone = data['support_phone'].toString();
+    if (data['support_email'] != null) _supportEmail = data['support_email'].toString();
+    if (data['support_whatsapp'] != null) _supportWhatsapp = data['support_whatsapp'].toString();
+    if (data['support_message'] != null) _supportMessage = data['support_message'].toString();
+
+    _subscriptionStatus = (data['subscription_status'] ?? 'free').toString();
+    if (data['subscription_expiry_date'] != null && data['subscription_expiry_date'].toString().isNotEmpty) {
+      _subscriptionExpiryDate = DateTime.tryParse(data['subscription_expiry_date'].toString());
+    } else {
+      _subscriptionExpiryDate = null;
+    }
+
+    _isActiveSubscriber = data['isActiveSubscriber'] == true;
+    _isExpiredSubscriber = data['isExpiredSubscriber'] == true;
+    _isFreeTrial = data['isFreeTrial'] == true;
+    _freeTrialDaysRemaining = int.tryParse((data['freeTrialDaysRemaining'] ?? 0).toString()) ?? 0;
+
+    if (data['currentSubscription'] is Map) {
+      _currentSubscription = Map<String, dynamic>.from(data['currentSubscription']);
+    } else {
+      _currentSubscription = null;
+    }
+
+    if (data['pendingSupportRequest'] is Map) {
+      _pendingSupportRequest = Map<String, dynamic>.from(data['pendingSupportRequest']);
+    } else {
+      _pendingSupportRequest = null;
+    }
+
+    if (data['subscription_plans'] is List) {
+      _plans = (data['subscription_plans'] as List)
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList();
+    }
+
+    if (data['permissions'] is Map) {
+      final perms = data['permissions'] as Map;
+      _canPlay = perms['canPlay'] == true;
+      _canDownload = perms['canDownload'] == true;
+      _showAds = perms['showAds'] == true;
+      _permissionMessage = (perms['message'] ?? '').toString();
+      _permissionCode = (perms['code'] ?? 'ALLOWED').toString();
+    }
+
+    if (notify) {
+      notifyListeners();
+    }
+  }
+
+  /// Validates playback permission with the backend API before playing a song.
+  Future<bool> verifyPlaybackPermission({String? songId}) async {
+    try {
+      final authHeader = await _getAuthHeader();
+      final uri = Uri.parse(
+        '$_baseUrl/api/monetization/check-playback?strict=true${songId != null ? '&songId=$songId' : ''}',
+      );
+      final response = await http.get(
+        uri,
+        headers: {
+          'Accept': 'application/json',
+          if (authHeader.isNotEmpty) 'Authorization': authHeader,
+        },
+      ).timeout(const Duration(seconds: 4));
+
+      final data = jsonDecode(response.body);
+      if (data is Map<String, dynamic>) {
+        if (data['active_monetization_mode'] != null) {
+          _activeMode = data['active_monetization_mode'].toString().toUpperCase();
+        }
+        if (data['subscription_status'] != null) {
+          _subscriptionStatus = data['subscription_status'].toString();
+          _isActiveSubscriber = _subscriptionStatus == 'active';
+          _isExpiredSubscriber = _subscriptionStatus == 'expired' || _subscriptionStatus == 'cancelled';
+        }
+        if (data['message'] != null) {
+          _permissionMessage = data['message'].toString();
+        }
+        notifyListeners();
+        return response.statusCode == 200 && data['canPlay'] == true;
+      }
+    } catch (e) {
+      debugPrint('[MonetizationService] verifyPlaybackPermission fallback to local: $e');
+    }
+    return canPlay;
+  }
+
+  /// Validates download permission with the backend API before downloading a song/playlist.
+  Future<bool> verifyDownloadPermission({String? songId}) async {
+    try {
+      final authHeader = await _getAuthHeader();
+      final uri = Uri.parse(
+        '$_baseUrl/api/monetization/check-download?strict=true${songId != null ? '&songId=$songId' : ''}',
+      );
+      final response = await http.get(
+        uri,
+        headers: {
+          'Accept': 'application/json',
+          if (authHeader.isNotEmpty) 'Authorization': authHeader,
+        },
+      ).timeout(const Duration(seconds: 4));
+
+      final data = jsonDecode(response.body);
+      if (data is Map<String, dynamic>) {
+        if (data['message'] != null) {
+          _permissionMessage = data['message'].toString();
+        }
+        notifyListeners();
+        return response.statusCode == 200 && data['canDownload'] == true;
+      }
+    } catch (e) {
+      debugPrint('[MonetizationService] verifyDownloadPermission fallback to local: $e');
+    }
+    return canDownload;
+  }
+
+  /// Creates a Stripe Checkout Session for the selected plan and returns { status, sessionId, checkoutUrl }.
+  Future<Map<String, dynamic>> createStripeCheckoutSession({
+    required String billingCycle,
+    int? planId,
+    String? planCode,
+  }) async {
+    final authHeader = await _getAuthHeader();
+    if (authHeader.isEmpty) {
+      return {
+        'status': false,
+        'message': 'Please log in to subscribe with Stripe.'
+      };
+    }
+
+    try {
+      final response = await http.post(
+        Uri.parse('$_baseUrl/api/monetization/stripe/create-checkout-session'),
+        headers: {
+          'Authorization': authHeader,
+          'Content-Type': 'application/json',
+        },
+        body: jsonEncode({
+          'billingCycle': billingCycle,
+          'currency': _detectedCurrency,
+          'countryCode': _detectedCountryCode,
+          if (planId != null) 'planId': planId,
+          if (planCode != null) 'planCode': planCode,
+        }),
+      ).timeout(const Duration(seconds: 12));
+
+      final data = jsonDecode(response.body);
+      if (data is Map<String, dynamic>) {
+        return data;
+      }
+    } catch (e) {
+      return {
+        'status': false,
+        'message': 'Network error while starting Stripe Checkout: $e'
+      };
+    }
+    return {'status': false, 'message': 'Unable to start Stripe Checkout.'};
+  }
+
+  /// Verifies a completed Stripe Checkout session and immediately activates Aruvi Premium.
+  Future<Map<String, dynamic>> verifyStripeSession(String sessionId) async {
+    final authHeader = await _getAuthHeader();
+    try {
+      final response = await http.post(
+        Uri.parse('$_baseUrl/api/monetization/stripe/verify-session'),
+        headers: {
+          if (authHeader.isNotEmpty) 'Authorization': authHeader,
+          'Content-Type': 'application/json',
+        },
+        body: jsonEncode({'sessionId': sessionId}),
+      ).timeout(const Duration(seconds: 12));
+
+      final data = jsonDecode(response.body);
+      if (data is Map<String, dynamic>) {
+        if (data['status'] == true) {
+          _applyConfigMap(data, notify: true);
+          final prefs = await SharedPreferences.getInstance();
+          await prefs.setString('monetization_config_cache', jsonEncode(data));
+        }
+        return data;
+      }
+    } catch (e) {
+      return {
+        'status': false,
+        'message': 'Error verifying Stripe payment: $e'
+      };
+    }
+    return {'status': false, 'message': 'Unable to verify Stripe payment.'};
+  }
+
+  /// Sends a subscription activation request to the Support Team / Admin Panel.
+  Future<Map<String, dynamic>> requestSubscriptionFromSupport({
+    required String billingCycle,
+    int? planId,
+    String? planCode,
+    String? contactNumber,
+    String? userMessage,
+  }) async {
+    final authHeader = await _getAuthHeader();
+    if (authHeader.isEmpty) {
+      return {
+        'status': false,
+        'message': 'Please log in to request a subscription from Support.'
+      };
+    }
+
+    try {
+      final response = await http.post(
+        Uri.parse('$_baseUrl/api/monetization/request-subscription'),
+        headers: {
+          'Authorization': authHeader,
+          'Content-Type': 'application/json',
+        },
+        body: jsonEncode({
+          'billingCycle': billingCycle,
+          if (planId != null) 'planId': planId,
+          if (planCode != null) 'planCode': planCode,
+          if (contactNumber != null) 'contactNumber': contactNumber,
+          if (userMessage != null) 'userMessage': userMessage,
+        }),
+      ).timeout(const Duration(seconds: 8));
+
+      final data = jsonDecode(response.body);
+      if (data is Map<String, dynamic>) {
+        if (data['status'] == true) {
+          _applyConfigMap(data, notify: true);
+        }
+        return data;
+      }
+    } catch (e) {
+      return {
+        'status': false,
+        'message': 'Network error while contacting support: $e'
+      };
+    }
+    return {'status': false, 'message': 'Unable to submit request.'};
+  }
+
+  Future<Map<String, dynamic>> restorePurchases() async {
+    final authHeader = await _getAuthHeader();
+    if (authHeader.isEmpty) {
+      return {'status': false, 'message': 'Please log in to check your subscription status.'};
+    }
+    try {
+      final response = await http.post(
+        Uri.parse('$_baseUrl/api/monetization/restore-purchases'),
+        headers: {
+          'Authorization': authHeader,
+          'Content-Type': 'application/json',
+        },
+      ).timeout(const Duration(seconds: 8));
+      final data = jsonDecode(response.body);
+      if (data is Map<String, dynamic>) {
+        _applyConfigMap(data, notify: true);
+        return data;
+      }
+    } catch (e) {
+      return {'status': false, 'message': 'Failed to refresh subscription status: $e'};
+    }
+    return {'status': false, 'message': 'Failed to restore purchases.'};
+  }
+
+  Future<Map<String, dynamic>> cancelSubscription() async {
+    final authHeader = await _getAuthHeader();
+    if (authHeader.isEmpty) {
+      return {'status': false, 'message': 'Please log in first.'};
+    }
+    try {
+      final response = await http.post(
+        Uri.parse('$_baseUrl/api/monetization/cancel-subscription'),
+        headers: {
+          'Authorization': authHeader,
+          'Content-Type': 'application/json',
+        },
+        body: jsonEncode({'immediate': true}),
+      ).timeout(const Duration(seconds: 8));
+      final data = jsonDecode(response.body);
+      if (data is Map<String, dynamic>) {
+        _applyConfigMap(data, notify: true);
+        return data;
+      }
+    } catch (e) {
+      return {'status': false, 'message': 'Error cancelling subscription: $e'};
+    }
+    return {'status': false, 'message': 'Failed to cancel subscription.'};
+  }
+
+  /// Displays a clean bottom sheet when playback or download is restricted by Monetization rules.
+  void showRestrictionSheet(
+    BuildContext context, {
+    required bool isForDownload,
+    String? customReason,
+  }) {
+    final bool expired = isExpiredSubscriber;
+    final String title = isForDownload
+        ? (expired ? 'Subscription Expired — Downloads Locked' : 'Aruvi Premium Required to Download')
+        : (expired ? 'Subscription Expired — Renew to Play' : 'Subscription Required to Play Songs');
+
+    final String subtitle = (customReason != null && customReason.trim().isNotEmpty)
+        ? customReason
+        : (isForDownload
+            ? (expired
+                ? 'Your Premium subscription has expired. Subscribe with Stripe to renew your subscription and unlock offline song downloads immediately.'
+                : 'Offline song and playlist downloads are available exclusively for active Aruvi Premium subscribers.')
+            : (expired
+                ? 'Your subscription has expired while Subscription Mode is active. Subscribe with Stripe to continue playing and downloading songs.'
+                : 'The app is currently in Subscription Mode. Subscribe with Stripe for instant ad-free playback and offline downloads.'));
+
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      useRootNavigator: true,
+      builder: (sheetCtx) {
+        return Container(
+          padding: const EdgeInsets.fromLTRB(24, 16, 24, 32),
+          decoration: const BoxDecoration(
+            color: Color(0xFF1A1A1A),
+            borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 42,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: Colors.white24,
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+              const SizedBox(height: 20),
+              Container(
+                width: 64,
+                height: 64,
+                decoration: BoxDecoration(
+                  gradient: const LinearGradient(
+                    colors: [Color(0xFFEB1C24), Color(0xFFFF6B35)],
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                  ),
+                  borderRadius: BorderRadius.circular(20),
+                ),
+                child: Icon(
+                  isForDownload ? Icons.download_for_offline_rounded : Icons.workspace_premium_rounded,
+                  color: Colors.white,
+                  size: 36,
+                ),
+              ),
+              const SizedBox(height: 18),
+              Text(
+                title,
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 20,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              const SizedBox(height: 10),
+              Text(
+                subtitle,
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  color: Colors.white70,
+                  fontSize: 14,
+                  height: 1.45,
+                ),
+              ),
+              const SizedBox(height: 22),
+              SizedBox(
+                width: double.infinity,
+                child: ElevatedButton.icon(
+                  onPressed: () {
+                    Navigator.pop(sheetCtx);
+                    onNavigateToPremiumTab?.call();
+                  },
+                  icon: const Icon(Icons.credit_card_rounded, color: Colors.black),
+                  label: Text(
+                    expired ? 'Renew with Stripe • View Plans' : 'Subscribe with Stripe • Get Premium',
+                    style: const TextStyle(
+                      color: Colors.black,
+                      fontWeight: FontWeight.w800,
+                      fontSize: 15,
+                    ),
+                  ),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(vertical: 15),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(30),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}

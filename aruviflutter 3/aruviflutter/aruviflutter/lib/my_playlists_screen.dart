@@ -147,12 +147,9 @@ class _MyPlaylistsScreenState extends State<MyPlaylistsScreen> {
           ),
           const SizedBox(height: 8),
           AnimatedBuilder(
-            animation: AudioService(),
+            animation: AudioService().songOrStateChanged,
             builder: (context, child) {
-              final audioService = AudioService();
-              final isActive = audioService.currentSong != null && 
-                  (audioService.currentSong?.categoryId == category.categoryId?.toString() || 
-                   audioService.currentSong?.categoryName == category.categoryName);
+              final isActive = AudioService().isCategoryActive(category);
               return Text(
                 category.categoryName ?? '',
                 style: TextStyle(

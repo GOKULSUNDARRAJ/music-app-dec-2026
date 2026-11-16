@@ -150,12 +150,13 @@ class _VoiceSearchSheetState extends State<VoiceSearchSheet> with SingleTickerPr
       if (!_pulseController.isAnimating) {
         _pulseController.forward();
       }
-    } else if (status == 'notListening' || status == 'done') {
+    } else if (status == 'notListening' || status == 'done' || status == 'doneNoResult') {
       setState(() {
         _isListening = false;
       });
       _pulseController.stop();
       _pulseController.reset();
+      AudioService().ensureIosPlaybackActive(forceKickRate: true);
 
       // If we have captured words and stopped listening, schedule auto-submit
       if (_words.trim().isNotEmpty) {
@@ -312,6 +313,7 @@ class _VoiceSearchSheetState extends State<VoiceSearchSheet> with SingleTickerPr
     } catch (_) {}
 
     VoiceCommandService().pauseTemporarily();
+    await AudioService().unduckVolume();
 
     String feedback = '';
     switch (action.type) {

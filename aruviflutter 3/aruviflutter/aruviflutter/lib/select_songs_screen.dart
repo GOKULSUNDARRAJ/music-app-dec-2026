@@ -11,12 +11,14 @@ class SelectSongsScreen extends StatefulWidget {
   final String playlistId;
   final String playlistName;
   final bool isCollaborative;
+  final bool isSuggestMode;
 
   const SelectSongsScreen({
     super.key,
     required this.playlistId,
     required this.playlistName,
     this.isCollaborative = false,
+    this.isSuggestMode = false,
   });
 
   @override
@@ -95,7 +97,9 @@ class _SelectSongsScreenState extends State<SelectSongsScreen> {
       );
 
       if (mounted) {
-        final List<AudioModel> fetchedSongs = result['songs'] as List<AudioModel>;
+        final List<AudioModel> fetchedSongs = (result['songs'] as List<AudioModel>)
+            .where((s) => !(s.audioName ?? '').trim().startsWith('._'))
+            .toList();
         final bool hasMore = result['hasMore'] as bool;
 
         setState(() {
@@ -164,20 +168,44 @@ class _SelectSongsScreenState extends State<SelectSongsScreen> {
         final prefs = await SharedPreferences.getInstance();
         final token = prefs.getString('access_token');
         if (token != null) {
-          final url = Uri.parse('http://aruvi.thirai.net/api/user/collaborative-playlist/${widget.playlistId}/song');
+          final endpoint = widget.isSuggestMode ? 'suggestions' : 'song';
+          final url = Uri.parse('http://aruvi.thirai.net/api/user/collaborative-playlist/${widget.playlistId}/$endpoint');
+          int duplicateCount = 0;
+          String? feedbackMessage;
           for (var song in selectedSongs) {
             try {
-              await http.post(
+              final resp = await http.post(
                 url,
                 headers: {
                   'Authorization': token.startsWith('Bearer ') ? token : 'Bearer $token',
                   'Content-Type': 'application/json',
                 },
-                body: json.encode({'songId': song.songId}),
+                body: json.encode({
+                  'songId': song.songId,
+                  'audioUrl': song.audioUrl,
+                  'audioName': song.audioName,
+                  'imageUrl': song.imageUrl,
+                }),
               );
+              final decoded = json.decode(resp.body);
+              if (resp.statusCode == 400) {
+                duplicateCount++;
+              } else if (decoded is Map && decoded['suggested'] == true) {
+                feedbackMessage = decoded['message']?.toString();
+              }
             } catch (e) {
               debugPrint('Error adding song to collaborative playlist: $e');
             }
+          }
+          if (mounted && (duplicateCount > 0 || feedbackMessage != null)) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(
+                  feedbackMessage ??
+                      '$duplicateCount duplicate song(s) skipped (already in playlist).',
+                ),
+              ),
+            );
           }
         }
       } else {
@@ -204,9 +232,9 @@ class _SelectSongsScreenState extends State<SelectSongsScreen> {
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text(
-              'Add Songs',
-              style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold),
+            Text(
+              widget.isSuggestMode ? 'Suggest Songs' : 'Add Songs',
+              style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold),
             ),
             Text(
               'to ${widget.playlistName}',

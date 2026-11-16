@@ -75,9 +75,13 @@
                     android:scheme="https"
                     android:host="aruvi.thirai.net"
                     android:pathPrefix="/playlist" />
+                <data
+                    android:scheme="https"
+                    android:host="aruvi.thirai.net"
+                    android:pathPrefix="/collab" />
             </intent-filter>
 
-            <!-- Deep linking: http://aruvi.thirai.net/song and /playlist -->
+            <!-- Deep linking: http://aruvi.thirai.net/song, /playlist, and /collab -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -90,6 +94,10 @@
                     android:scheme="http"
                     android:host="aruvi.thirai.net"
                     android:pathPrefix="/playlist" />
+                <data
+                    android:scheme="http"
+                    android:host="aruvi.thirai.net"
+                    android:pathPrefix="/collab" />
             </intent-filter>
         </activity>
         <!-- Don't delete the meta-data below.
@@ -131,6 +139,14 @@
         </intent>
         <intent>
             <action android:name="android.speech.RecognitionService" />
+        </intent>
+        <intent>
+            <action android:name="android.support.customtabs.action.CustomTabsService" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="https" />
         </intent>
     </queries>
 </manifest>

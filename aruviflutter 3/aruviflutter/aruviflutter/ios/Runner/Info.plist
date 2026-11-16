@@ -67,6 +67,20 @@
     <key>UIBackgroundModes</key>
     <array>
         <string>audio</string>
+        <string>remote-notification</string>
+    </array>
+
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeRole</key>
+            <string>Editor</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>app-1-252198790631-ios-f9c627e7400da9504d0942</string>
+                <string>aruvi</string>
+            </array>
+        </dict>
     </array>
 
     <!-- CarPlay Scene Configuration -->

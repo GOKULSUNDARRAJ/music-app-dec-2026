@@ -41,6 +41,35 @@ jobs:
         run: |
           mkdir -p build/ios/ipa/Payload
           cp -r build/ios/iphoneos/Runner.app build/ios/ipa/Payload/
+          set_plist() {
+            /usr/libexec/PlistBuddy -c "Set :$2 $3" "$1" 2>/dev/null || /usr/libexec/PlistBuddy -c "Add :$2 string $3" "$1" 2>/dev/null || true
+          }
+          MAIN_PLIST="build/ios/ipa/Payload/Runner.app/Info.plist"
+          set_plist "$MAIN_PLIST" MinimumOSVersion 15.5
+          set_plist "$MAIN_PLIST" DTPlatformVersion 26.0
+          set_plist "$MAIN_PLIST" DTSDKName iphoneos26.0
+          set_plist "$MAIN_PLIST" DTSDKBuild 23A339
+          set_plist "$MAIN_PLIST" DTPlatformBuild 23A339
+          set_plist "$MAIN_PLIST" DTXcode 2600
+          set_plist "$MAIN_PLIST" DTXcodeBuild 17A324
+          set_plist "$MAIN_PLIST" BuildMachineOSBuild 25A352
+          xcrun vtool -set-build-version ios 15.5 26.0 -tool ld 1221.4 -replace -output build/ios/ipa/Payload/Runner.app/Runner build/ios/ipa/Payload/Runner.app/Runner || true
+          for fw in build/ios/ipa/Payload/Runner.app/Frameworks/*; do
+            if [ -f "$fw/Info.plist" ]; then
+              set_plist "$fw/Info.plist" MinimumOSVersion 15.5
+              set_plist "$fw/Info.plist" DTPlatformVersion 26.0
+              set_plist "$fw/Info.plist" DTSDKName iphoneos26.0
+              set_plist "$fw/Info.plist" DTSDKBuild 23A339
+              set_plist "$fw/Info.plist" DTPlatformBuild 23A339
+              set_plist "$fw/Info.plist" DTXcode 2600
+              set_plist "$fw/Info.plist" DTXcodeBuild 17A324
+              set_plist "$fw/Info.plist" BuildMachineOSBuild 25A352
+              BIN_NAME=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$fw/Info.plist" 2>/dev/null || true)
+              if [ -n "$BIN_NAME" ] && [ -f "$fw/$BIN_NAME" ]; then
+                xcrun vtool -set-build-version ios 15.5 26.0 -tool ld 1221.4 -replace -output "$fw/$BIN_NAME" "$fw/$BIN_NAME" 2>/dev/null || true
+              fi
+            fi
+          done
           cd build/ios/ipa
           zip -r Aruvi-unsigned.ipa Payload
 

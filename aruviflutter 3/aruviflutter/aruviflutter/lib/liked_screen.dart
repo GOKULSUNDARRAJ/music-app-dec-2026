@@ -207,16 +207,45 @@ class _LikedScreenState extends State<LikedScreen> {
       contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
       leading: ClipRRect(
         borderRadius: BorderRadius.circular(8),
-        child: CachedNetworkImage(
-          imageUrl: song.imageUrl ?? '',
+        child: SizedBox(
           width: 50,
           height: 50,
-          fit: BoxFit.cover,
-          errorWidget: (context, error, stackTrace) => Container(
-            width: 50,
-            height: 50,
-            color: Colors.grey[800],
-            child: const Icon(Icons.music_note, color: Colors.white54),
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              CachedNetworkImage(
+                imageUrl: song.imageUrl ?? '',
+                width: 50,
+                height: 50,
+                fit: BoxFit.cover,
+                errorWidget: (context, error, stackTrace) => Container(
+                  width: 50,
+                  height: 50,
+                  color: Colors.grey[800],
+                  child: const Icon(Icons.music_note, color: Colors.white54),
+                ),
+              ),
+              AnimatedBuilder(
+                animation: AudioService().songOrStateChanged,
+                builder: (context, _) {
+                  if (!AudioService().isSongLoading(song)) {
+                    return const SizedBox.shrink();
+                  }
+                  return Container(
+                    color: Colors.black45,
+                    alignment: Alignment.center,
+                    child: const SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2.0,
+                        color: Color(0xFFEB1C24),
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ],
           ),
         ),
       ),

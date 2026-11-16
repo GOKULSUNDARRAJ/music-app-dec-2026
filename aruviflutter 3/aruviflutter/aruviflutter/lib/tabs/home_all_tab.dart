@@ -11,8 +11,10 @@ import '../models/artist_category.dart';
 import '../models/audio_model.dart';
 import '../playlist_screen.dart';
 import '../collaborative_playlist_details_screen.dart';
+import '../listen_together_screen.dart';
 import '../section_see_all_screen.dart';
 import '../services/audio_service.dart';
+import '../services/listen_together_service.dart';
 import '../services/database_service.dart';
 import '../widgets/recently_uploaded_carousel.dart';
 import 'package:shimmer/shimmer.dart';
@@ -33,6 +35,14 @@ class _HomeAllTabState extends State<HomeAllTab> {
   void initState() {
     super.initState();
     _fetchHomeData();
+    _migrateLegacyListenTogetherRecents();
+  }
+
+  Future<void> _migrateLegacyListenTogetherRecents() async {
+    final changed = await ListenTogetherRoomScreen.migrateLegacyRecents();
+    if (changed && mounted) {
+      await _refreshLocalRecent();
+    }
   }
 
   Future<void> _trackEvent({
@@ -122,21 +132,28 @@ class _HomeAllTabState extends State<HomeAllTab> {
     try {
       final prefs = await SharedPreferences.getInstance();
       final cachedRecent = prefs.getString('offline_recent_playlists');
-      if (cachedRecent == null || cachedRecent.isEmpty) return;
-      final decoded = json.decode(cachedRecent) as List;
-      final localRecent = decoded.map((c) => ArtistCategory.fromJson(c)).toList();
-      if (localRecent.isEmpty || !mounted || _sections.isEmpty) return;
+      List<ArtistCategory> localRecent = [];
+      if (cachedRecent != null && cachedRecent.isNotEmpty) {
+        final decoded = json.decode(cachedRecent) as List;
+        localRecent =
+            decoded.map((c) => ArtistCategory.fromJson(c)).toList();
+      }
+      if (!mounted || _sections.isEmpty) return;
 
       setState(() {
-        _sections.removeWhere((s) => s.sectionTitle?.toLowerCase().contains('recently played') ?? false);
-        _sections.insert(
-          0,
-          PlaylistSection(
-            sectionTitle: 'Recently Played',
-            categories: localRecent.take(6).toList(),
-            layoutType: 3,
-          ),
+        _sections.removeWhere(
+          (s) => s.sectionTitle?.toLowerCase().contains('recently played') ?? false,
         );
+        if (localRecent.isNotEmpty) {
+          _sections.insert(
+            0,
+            PlaylistSection(
+              sectionTitle: 'Recently Played',
+              categories: localRecent.take(6).toList(),
+              layoutType: 3,
+            ),
+          );
+        }
         _injectRecentlyUploadedSection(_sections);
       });
     } catch (_) {}
@@ -315,40 +332,81 @@ class _HomeAllTabState extends State<HomeAllTab> {
     );
   }
 
+  Future<void> _openCategory(
+    ArtistCategory category, {
+    String? shelfId,
+    String defaultSubtitle = 'Artist',
+  }) async {
+    _trackEvent(
+      eventType: 'card_click',
+      categoryId: category.categoryId,
+      shelfId: shelfId,
+    );
+    final openInLt =
+        await ListenTogetherRoomScreen.shouldOpenInListenTogether(category);
+    if (!mounted) return;
+    if (openInLt) {
+      await Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (context) => ListenTogetherRoomScreen(
+            playlistId: category.categoryId ?? '',
+            playlistName: category.categoryName ?? 'Listen Together',
+            isOwner: category.adapterType == 5 || category.adapterType == 3,
+            inviteCode: '',
+          ),
+        ),
+      );
+    } else if (category.adapterType == 3 || category.adapterType == 4) {
+      await Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (context) => CollaborativePlaylistDetailsScreen(
+            playlistId: category.categoryId ?? '',
+            playlistName: category.categoryName ?? 'Unknown',
+            isOwner: category.adapterType == 3,
+            inviteCode: '',
+          ),
+        ),
+      );
+    } else {
+      await Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (context) => PlaylistScreen(
+            title: category.categoryName ?? 'Unknown',
+            subtitle: category.songs.isNotEmpty
+                ? '${category.songs.length} Songs'
+                : defaultSubtitle,
+            imageUrl: category.categoryImage ?? '',
+            categoryId: category.categoryId?.toString() ?? '',
+            songs: category.songs,
+            isArtist: category.adapterType == 2,
+          ),
+        ),
+      );
+    }
+    _refreshLocalRecent();
+  }
+
+  bool _isCategoryActive(ArtistCategory category) {
+    final lt = ListenTogetherService();
+    return AudioService().isCategoryActive(
+      category,
+      activeLivePlaylistId: lt.isInSession ? lt.activePlaylistId : null,
+      activeLivePlaylistName:
+          lt.isInSession ? (lt.activeSession?['playlistName']?.toString()) : null,
+    );
+  }
+
   Widget _buildGridCardItem(ArtistCategory category, String? shelfId) {
     return GestureDetector(
       onTapDown: (_) => PaletteCache.warmUp(category.categoryImage),
-      onTap: () async {
-        _trackEvent(eventType: 'card_click', categoryId: category.categoryId, shelfId: shelfId);
-        if (category.adapterType == 3 || category.adapterType == 4) {
-          await Navigator.push(
-            context,
-            MaterialPageRoute(
-              builder: (context) => CollaborativePlaylistDetailsScreen(
-                playlistId: category.categoryId ?? '',
-                playlistName: category.categoryName ?? 'Unknown',
-                isOwner: category.adapterType == 3,
-                inviteCode: '',
-              ),
-            ),
-          );
-        } else {
-          await Navigator.push(
-            context,
-            MaterialPageRoute(
-              builder: (context) => PlaylistScreen(
-                title: category.categoryName ?? 'Unknown',
-                subtitle: category.songs.isNotEmpty ? '${category.songs.length} Songs' : 'Artist',
-                imageUrl: category.categoryImage ?? '',
-                categoryId: category.categoryId?.toString() ?? '',
-                songs: category.songs,
-                isArtist: category.adapterType == 2,
-              ),
-            ),
-          );
-        }
-        _refreshLocalRecent();
-      },
+      onTap: () => _openCategory(
+        category,
+        shelfId: shelfId,
+        defaultSubtitle: 'Artist',
+      ),
       child: Container(
         decoration: BoxDecoration(
           color: const Color(0xFF1E1E1E),
@@ -374,12 +432,12 @@ class _HomeAllTabState extends State<HomeAllTab> {
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
                   AnimatedBuilder(
-                    animation: AudioService().songOrStateChanged,
+                    animation: Listenable.merge([
+                      AudioService().songOrStateChanged,
+                      ListenTogetherService(),
+                    ]),
                     builder: (context, child) {
-                      final audioService = AudioService();
-                      final isActive = audioService.currentSong != null && 
-                          (audioService.currentSong?.categoryId == category.categoryId?.toString() || 
-                           audioService.currentSong?.categoryName == category.categoryName);
+                      final isActive = _isCategoryActive(category);
                       return Text(
                         category.categoryName ?? 'Unknown',
                         maxLines: 1,
@@ -504,23 +562,11 @@ class _HomeAllTabState extends State<HomeAllTab> {
     double size = 135;
     return GestureDetector(
       onTapDown: (_) => PaletteCache.warmUp(category.categoryImage),
-      onTap: () async {
-        _trackEvent(eventType: 'card_click', categoryId: category.categoryId, shelfId: shelfId);
-        await Navigator.push(
-          context,
-          MaterialPageRoute(
-            builder: (context) => PlaylistScreen(
-              title: category.categoryName ?? 'Unknown',
-              subtitle: category.songs.isNotEmpty ? '${category.songs.length} Songs' : 'Album',
-              imageUrl: category.categoryImage ?? '',
-              categoryId: category.categoryId?.toString() ?? '',
-              songs: category.songs,
-              isArtist: category.adapterType == 2,
-            ),
-          ),
-        );
-        _refreshLocalRecent();
-      },
+      onTap: () => _openCategory(
+        category,
+        shelfId: shelfId,
+        defaultSubtitle: 'Album',
+      ),
       child: Container(
         width: size,
         margin: const EdgeInsets.only(right: 15),
@@ -534,12 +580,12 @@ class _HomeAllTabState extends State<HomeAllTab> {
             ),
             const SizedBox(height: 8),
             AnimatedBuilder(
-              animation: AudioService().songOrStateChanged,
+              animation: Listenable.merge([
+                AudioService().songOrStateChanged,
+                ListenTogetherService(),
+              ]),
               builder: (context, child) {
-                final audioService = AudioService();
-                final isActive = audioService.currentSong != null && 
-                    (audioService.currentSong?.categoryId == category.categoryId?.toString() || 
-                     audioService.currentSong?.categoryName == category.categoryName);
+                final isActive = _isCategoryActive(category);
                 
                 final firstSong = category.songs.isNotEmpty ? category.songs.first : null;
                 final details = [
@@ -624,12 +670,12 @@ class _HomeAllTabState extends State<HomeAllTab> {
             ),
             const SizedBox(height: 10),
             AnimatedBuilder(
-              animation: AudioService().songOrStateChanged,
+              animation: Listenable.merge([
+                AudioService().songOrStateChanged,
+                ListenTogetherService(),
+              ]),
               builder: (context, child) {
-                final audioService = AudioService();
-                final isActive = audioService.currentSong != null && 
-                    (audioService.currentSong?.categoryId == category.categoryId?.toString() || 
-                     audioService.currentSong?.categoryName == category.categoryName);
+                final isActive = _isCategoryActive(category);
                 return Text(
                   category.categoryName ?? 'Unknown',
                   maxLines: 1,

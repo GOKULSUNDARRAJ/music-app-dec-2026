@@ -21,11 +21,17 @@ import 'library_screen.dart';
 import 'podcast_screen.dart';
 import 'create_playlist_screen.dart';
 import 'select_songs_screen.dart';
-import 'custom_playlists_screen.dart';
 import 'services/database_service.dart';
 import 'services/deep_link_service.dart';
 import 'blend_screen.dart';
 import 'collaborative_playlists_screen.dart';
+import 'listen_together_screen.dart';
+import 'premium_screen.dart';
+import 'queue_screen.dart';
+import 'playlist_screen.dart';
+import 'dj_studio_hub_screen.dart';
+import 'services/listen_together_service.dart';
+import 'services/monetization_service.dart';
 
 class MainActivity extends StatefulWidget {
   const MainActivity({super.key});
@@ -33,6 +39,31 @@ class MainActivity extends StatefulWidget {
   /// Global notifier to hide bottom navigation bar and mini player
   /// when full-screen sub-pages (e.g. ChatBotScreen) are active.
   static final ValueNotifier<bool> hideBottomNavAndPlayer = ValueNotifier<bool>(false);
+
+  /// Global notifier and timer for the "Added to Queue" banner positioned right above the MiniPlayer.
+  static final ValueNotifier<bool> showQueueAddedBanner = ValueNotifier<bool>(false);
+  static String queueBannerMessage = 'Added to Queue';
+  static bool queueBannerShowOpen = true;
+  static Timer? _queueBannerTimer;
+
+  static void triggerQueueAddedBanner({
+    String message = 'Added to Queue',
+    bool showOpen = true,
+  }) {
+    _queueBannerTimer?.cancel();
+    queueBannerMessage = message;
+    queueBannerShowOpen = showOpen;
+    showQueueAddedBanner.value = false;
+    showQueueAddedBanner.value = true;
+    _queueBannerTimer = Timer(const Duration(seconds: 3), () {
+      showQueueAddedBanner.value = false;
+    });
+  }
+
+  static void dismissQueueAddedBanner() {
+    _queueBannerTimer?.cancel();
+    showQueueAddedBanner.value = false;
+  }
 
   @override
   State<MainActivity> createState() => _MainActivityState();
@@ -56,9 +87,29 @@ class _MainActivityState extends State<MainActivity> with WidgetsBindingObserver
   List<dynamic> _bottomNavItems = [
     {"bottommenuName": "Home"},
     {"bottommenuName": "Search"},
-    {"bottommenuName": "Library"}
+    {"bottommenuName": "Library"},
+    {"bottommenuName": "Premium"},
+    {"bottommenuName": "Create"}
   ];
   bool _isLoadingNav = false;
+
+  List<dynamic> _ensurePremiumTabIncluded(List<dynamic> rawItems) {
+    final items = List<dynamic>.from(rawItems);
+    final hasPremium = items.any(
+      (item) => item['bottommenuName'].toString().toLowerCase().trim() == 'premium',
+    );
+    if (!hasPremium) {
+      final createIdx = items.indexWhere(
+        (item) => item['bottommenuName'].toString().toLowerCase().trim() == 'create',
+      );
+      if (createIdx != -1) {
+        items.insert(createIdx, {"bottommenuName": "Premium"});
+      } else {
+        items.add({"bottommenuName": "Premium"});
+      }
+    }
+    return items;
+  }
 
   // Stable navigator keys keyed by tab name so they never get cleared or destroyed
   final Map<String, GlobalKey<NavigatorState>> _tabNavKeys = {};
@@ -93,6 +144,57 @@ class _MainActivityState extends State<MainActivity> with WidgetsBindingObserver
     DeepLinkService().setAppReady(true);
     WidgetsBinding.instance.addObserver(this);
     _setupVoiceCommands();
+    _setupMonetizationIntegration();
+    ListenTogetherService().ensureConnected();
+  }
+
+  void _setupMonetizationIntegration() {
+    final monetization = MonetizationService();
+    monetization.startPolling();
+    monetization.onNavigateToPremiumTab = () {
+      _switchToPremiumTab();
+    };
+    monetization.onPlaybackRevoked = (reason) async {
+      final audioService = AudioService();
+      if (audioService.isPlaying || audioService.isAdPlaying) {
+        await audioService.pause();
+      }
+      if (mounted) {
+        monetization.showRestrictionSheet(
+          context,
+          isForDownload: false,
+          customReason: reason,
+        );
+      }
+    };
+    AudioService().onPlaybackBlocked = (reason) {
+      if (mounted) {
+        monetization.showRestrictionSheet(
+          context,
+          isForDownload: false,
+          customReason: reason,
+        );
+      }
+    };
+  }
+
+  void _switchToPremiumTab() {
+    final premiumIndex = _bottomNavItems.indexWhere(
+      (item) => item['bottommenuName'].toString().toLowerCase().trim() == 'premium',
+    );
+    if (premiumIndex != -1) {
+      if (_currentIndex != premiumIndex) {
+        setState(() {
+          _tabHistory.remove(premiumIndex);
+          _tabHistory.add(premiumIndex);
+          _currentIndex = premiumIndex;
+        });
+      }
+    } else {
+      Navigator.of(context).push(
+        MaterialPageRoute(builder: (_) => const PremiumScreen()),
+      );
+    }
   }
 
   void _initConnectivity() {
@@ -112,7 +214,7 @@ class _MainActivityState extends State<MainActivity> with WidgetsBindingObserver
       final bottomNavJson = prefs.getString('bottom_navigation');
 
       if (bottomNavJson != null && bottomNavJson.isNotEmpty) {
-        final List<dynamic> parsed = json.decode(bottomNavJson);
+        final List<dynamic> parsed = _ensurePremiumTabIncluded(json.decode(bottomNavJson));
         setState(() {
           _bottomNavItems = parsed;
           _isLoadingNav = false;
@@ -132,12 +234,12 @@ class _MainActivityState extends State<MainActivity> with WidgetsBindingObserver
         if (response.statusCode == 200) {
           final data = json.decode(response.body);
           if (data['status'] == true) {
+            final List<dynamic> parsed = _ensurePremiumTabIncluded(data['bottomMenu'] ?? []);
             final topMenuJson = json.encode(data['topMenu']);
-            final bottomMenuJson = json.encode(data['bottomMenu']);
+            final bottomMenuJson = json.encode(parsed);
             await prefs.setString('top_navigation', topMenuJson);
             await prefs.setString('bottom_navigation', bottomMenuJson);
 
-            final List<dynamic> parsed = data['bottomMenu'];
             setState(() {
               _bottomNavItems = parsed;
               _isLoadingNav = false;
@@ -155,7 +257,9 @@ class _MainActivityState extends State<MainActivity> with WidgetsBindingObserver
       _bottomNavItems = [
         {"bottommenuName": "Home"},
         {"bottommenuName": "Search"},
-        {"bottommenuName": "Library"}
+        {"bottommenuName": "Library"},
+        {"bottommenuName": "Premium"},
+        {"bottommenuName": "Create"}
       ];
       _isLoadingNav = false;
     });
@@ -166,6 +270,7 @@ class _MainActivityState extends State<MainActivity> with WidgetsBindingObserver
     WidgetsBinding.instance.removeObserver(this);
     _connectivitySubscription.cancel();
     DeepLinkService().setAppReady(false);
+    MonetizationService().stopPolling();
     super.dispose();
   }
 
@@ -174,6 +279,9 @@ class _MainActivityState extends State<MainActivity> with WidgetsBindingObserver
     super.didChangeAppLifecycleState(state);
     final isForeground = (state == AppLifecycleState.resumed);
     VoiceCommandService().setAppForegroundState(isForeground);
+    if (isForeground) {
+      MonetizationService().fetchConfig();
+    }
   }
 
   void _setupVoiceCommands() {
@@ -266,6 +374,7 @@ class _MainActivityState extends State<MainActivity> with WidgetsBindingObserver
               case 'home': return const HomeScreen();
               case 'search': return const SearchScreen();
               case 'library': return const LibraryScreen();
+              case 'premium': return const PremiumScreen();
               case 'podcast':
               case 'potcast': return const PodcastScreen();
               default: return const HomeScreen();
@@ -281,6 +390,7 @@ class _MainActivityState extends State<MainActivity> with WidgetsBindingObserver
       case 'home': return Icons.home;
       case 'search': return Icons.search;
       case 'library': return Icons.library_music;
+      case 'premium': return Icons.workspace_premium;
       case 'podcast':
       case 'potcast': return Icons.podcasts;
       case 'create': return Icons.add_circle_outline;
@@ -398,6 +508,109 @@ class _MainActivityState extends State<MainActivity> with WidgetsBindingObserver
                           const SizedBox(height: 12),
                           ListTile(
                             leading: CircleAvatar(
+                              backgroundColor: const Color(0xFFEB1C24).withValues(alpha: 0.16),
+                              radius: 24,
+                              child: const Icon(Icons.wifi_tethering, color: Color(0xFFEB1C24), size: 26),
+                            ),
+                            title: Row(
+                              children: [
+                                const Text(
+                                  'Listen Together',
+                                  style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16),
+                                ),
+                                if (ListenTogetherService().isInSession) ...[
+                                  const SizedBox(width: 8),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xFF1DB954),
+                                      borderRadius: BorderRadius.circular(10),
+                                    ),
+                                    child: const Text(
+                                      'LIVE',
+                                      style: TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                            subtitle: const Text(
+                              'Listen to songs together with friends in real time',
+                              style: TextStyle(color: Colors.white70, fontSize: 13),
+                            ),
+                            onTap: () {
+                              Navigator.pop(sheetContext);
+                              final nav = _getCurrentNavigatorKey()?.currentState;
+                              showModalBottomSheet(
+                                context: parentContext,
+                                backgroundColor: Colors.transparent,
+                                isScrollControlled: true,
+                                useRootNavigator: true,
+                                sheetAnimationStyle: _smoothSheetAnimation,
+                                builder: (_) => ListenTogetherLauncherSheet(
+                                  parentNavigator: nav,
+                                ),
+                              );
+                            },
+                          ),
+                          ListTile(
+                            leading: CircleAvatar(
+                              backgroundColor: Colors.white.withOpacity(0.1),
+                              radius: 24,
+                              child: const Icon(Icons.headphones, color: Colors.white70, size: 26),
+                            ),
+                            title: const Text('DJ Playlist', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16)),
+                            subtitle: const Text('Create and automatically mix a DJ playlist', style: TextStyle(color: Colors.white70, fontSize: 13)),
+                            onTap: () async {
+                              Navigator.pop(sheetContext);
+                              final name = await Navigator.push<String>(
+                                parentContext,
+                                MaterialPageRoute(
+                                  builder: (context) => const CreatePlaylistScreen(title: 'New DJ Playlist'),
+                                ),
+                              );
+                              if (name != null && name.isNotEmpty) {
+                                final playlistId = await DatabaseService().createCustomPlaylist(name, isDj: true);
+                                if (parentContext.mounted) {
+                                  final nav = _getCurrentNavigatorKey()?.currentState;
+                                  if (nav != null) {
+                                    await nav.push(
+                                      MaterialPageRoute(
+                                        builder: (context) => SelectSongsScreen(
+                                          playlistId: playlistId,
+                                          playlistName: name,
+                                        ),
+                                      ),
+                                    );
+                                    final songs = await DatabaseService().getCustomPlaylistSongs(playlistId);
+                                    final coverUrl = songs.isNotEmpty ? (songs.first.imageUrl ?? '') : '';
+                                    if (parentContext.mounted) {
+                                      nav.push(
+                                        MaterialPageRoute(
+                                          builder: (context) => PlaylistScreen(
+                                            categoryId: playlistId,
+                                            title: name,
+                                            subtitle: '${songs.length} Songs',
+                                            imageUrl: coverUrl,
+                                            songs: songs,
+                                            isLocal: true,
+                                            isCustomPlaylist: true,
+                                            isDjPlaylist: true,
+                                          ),
+                                        ),
+                                      );
+                                    }
+                                  }
+                                }
+                              }
+                            },
+                          ),
+                          ListTile(
+                            leading: CircleAvatar(
                               backgroundColor: Colors.white.withOpacity(0.1),
                               radius: 24,
                               child: const Icon(Icons.music_note, color: Colors.white70, size: 26),
@@ -438,23 +651,6 @@ class _MainActivityState extends State<MainActivity> with WidgetsBindingObserver
                               _getCurrentNavigatorKey()?.currentState?.push(
                                 MaterialPageRoute(
                                   builder: (context) => const CollaborativePlaylistsScreen(),
-                                ),
-                              );
-                            },
-                          ),
-                          ListTile(
-                            leading: CircleAvatar(
-                              backgroundColor: Colors.white.withOpacity(0.1),
-                              radius: 24,
-                              child: const Icon(Icons.queue_music, color: Colors.white70, size: 26),
-                            ),
-                            title: const Text('View your playlists', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16)),
-                            subtitle: const Text('See all your created playlists', style: TextStyle(color: Colors.white70, fontSize: 13)),
-                            onTap: () {
-                              Navigator.pop(sheetContext);
-                              _getCurrentNavigatorKey()?.currentState?.push(
-                                MaterialPageRoute(
-                                  builder: (context) => const CustomPlaylistsScreen(),
                                 ),
                               );
                             },
@@ -635,157 +831,319 @@ class _MainActivityState extends State<MainActivity> with WidgetsBindingObserver
                   if (hideBottom) {
                     return const SizedBox.shrink();
                   }
-                  return Column(
+                  return Container(
                     key: _bottomAreaKey,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      // Mini Player floating above bottom nav
-                      AnimatedBuilder(
-                        animation: AudioService(),
-                        builder: (context, child) {
-                          final audioService = AudioService();
-                          if (audioService.currentSong == null || isKeyboardOpen) return const SizedBox.shrink();
-
-                          double progress = 0.0;
-                          if (audioService.duration.inMilliseconds > 0) {
-                            progress = audioService.position.inMilliseconds / audioService.duration.inMilliseconds;
-                          }
-
-                          return MiniPlayer(
-                            isOffline: _isOffline,
-                            songTitle: audioService.isAdPlaying
-                                ? (audioService.currentAd?.adTitle ?? 'Advertisement')
-                                : (audioService.currentSong?.audioName ?? 'Unknown'),
-                            artistName: audioService.isAdPlaying
-                                ? 'Advertisement'
-                                : ((audioService.currentSong?.displaySubtitle != null && audioService.currentSong!.displaySubtitle != 'Unknown Artist')
-                                    ? audioService.currentSong!.displaySubtitle
-                                    : (audioService.currentPlaylistName ?? audioService.currentSong?.categoryName ?? 'Unknown')),
-                            imageUrl: audioService.isAdPlaying
-                                ? audioService.currentAd?.imageUrl
-                                : audioService.currentSong?.imageUrl,
-                            isPlaying: audioService.isPlaying,
-                            progress: progress,
-                            isAdPlaying: audioService.isAdPlaying,
-                            onLearnMore: () {
-                              if (audioService.currentAd?.redirectUrl != null) {
-                                launchUrl(Uri.parse(audioService.currentAd!.redirectUrl));
-                              }
-                            },
-                            onPlayPause: () {
-                              audioService.togglePlayPause();
-                            },
-                            onNext: () {
-                              if (!audioService.isAdPlaying) audioService.skipToNext();
-                            },
-                            onPrevious: () {
-                              if (!audioService.isAdPlaying) audioService.skipToPrevious();
-                            },
-                            onAdd: () {
-                              if (!audioService.isAdPlaying && audioService.currentSong != null) {
-                                showModalBottomSheet(
-                                  context: context,
-                                  backgroundColor: Colors.transparent,
-                                  isScrollControlled: true,
-                                  useRootNavigator: true,
-                                  sheetAnimationStyle: _smoothSheetAnimation,
-                                  builder: (context) => AddToPlaylistSheet(song: audioService.currentSong!),
-                                );
-                              }
-                            },
-                            onTap: () {
-                              if (audioService.currentSong != null) {
-                                showModalBottomSheet(
-                                  context: context,
-                                  isScrollControlled: true,
-                                  useRootNavigator: true,
-                                  useSafeArea: false,
-                                  enableDrag: true,
-                                  backgroundColor: Colors.transparent,
-                                  sheetAnimationStyle: _smoothSheetAnimation,
-                                  builder: (context) => BottomSheetPlayer(
-                                    currentSong: audioService.currentSong!,
-                                  ),
-                                );
-                              }
-                            },
-                          );
-                        },
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [
+                          Colors.transparent,
+                          Colors.black.withValues(alpha: 0.45),
+                          Colors.black.withValues(alpha: 0.85),
+                          Colors.black.withValues(alpha: 0.96),
+                        ],
+                        stops: const [0.0, 0.30, 0.70, 1.0],
                       ),
-
-                      // Spotify-style Transparent Gradient Bottom Navigation Bar
-                      Container(
-                        decoration: BoxDecoration(
-                          gradient: LinearGradient(
-                            begin: Alignment.topCenter,
-                            end: Alignment.bottomCenter,
-                            colors: [
-                              Colors.transparent,
-                              Colors.black.withOpacity(0.35),
-                              Colors.black.withOpacity(0.80),
-                              Colors.black.withOpacity(0.96),
-                            ],
-                            stops: const [0.0, 0.25, 0.65, 1.0],
-                          ),
-                        ),
-                        child: SafeArea(
-                          top: false,
-                          bottom: true,
-                          minimum: const EdgeInsets.only(bottom: 6),
-                          child: Theme(
-                            data: Theme.of(context).copyWith(
-                              canvasColor: Colors.transparent,
-                              splashColor: Colors.transparent,
-                              highlightColor: Colors.transparent,
-                            ),
-                            child: BottomNavigationBar(
-                              backgroundColor: Colors.transparent,
-                              elevation: 0,
-                              type: BottomNavigationBarType.fixed,
-                              currentIndex: _currentIndex,
-                              selectedItemColor: Colors.white,
-                              unselectedItemColor: const Color(0xFFB3B3B3),
-                              selectedFontSize: 11,
-                              unselectedFontSize: 11,
-                              iconSize: 22,
-                              onTap: (index) {
-                                String name = _bottomNavItems[index]['bottommenuName'].toString().toLowerCase().trim();
-                                if (name == 'create') {
-                                  _showCreateBottomSheet(context);
-                                  return;
-                                }
-
-                                if (_currentIndex == index) {
-                                  _getNavigatorKey(name).currentState?.popUntil((route) => route.isFirst);
-                                } else {
-                                  setState(() {
-                                    _tabHistory.remove(index);
-                                    _tabHistory.add(index);
-                                    _currentIndex = index;
-                                  });
-                                }
-                              },
-                              items: _bottomNavItems.map((item) {
-                                String name = item['bottommenuName'].toString();
-                                final bool isCreate = name.toLowerCase().trim() == 'create';
-                                return BottomNavigationBarItem(
-                                  icon: Padding(
-                                    padding: const EdgeInsets.only(bottom: 2),
-                                    child: SizedBox(
-                                      key: isCreate ? _createButtonAnchorKey : null,
-                                      width: 22,
-                                      height: 22,
-                                      child: Icon(_getIconForTab(name), size: 22),
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        // "Added to Queue" floating bar positioned directly above the MiniPlayer
+                        ValueListenableBuilder<bool>(
+                          valueListenable: MainActivity.showQueueAddedBanner,
+                          builder: (context, showBanner, _) {
+                            if (!showBanner || isKeyboardOpen) {
+                              return const SizedBox.shrink();
+                            }
+                            return Container(
+                              margin: const EdgeInsets.fromLTRB(8, 0, 8, 6),
+                              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
+                              decoration: BoxDecoration(
+                                color: Colors.white,
+                                borderRadius: BorderRadius.circular(10),
+                                boxShadow: [
+                                  BoxShadow(
+                                    color: Colors.black.withValues(alpha: 0.38),
+                                    blurRadius: 12,
+                                    offset: const Offset(0, 4),
+                                  ),
+                                ],
+                              ),
+                              child: Row(
+                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                children: [
+                                  Text(
+                                    MainActivity.queueBannerMessage,
+                                    style: const TextStyle(
+                                      color: Colors.black,
+                                      fontSize: 14,
+                                      fontWeight: FontWeight.w600,
                                     ),
                                   ),
-                                  label: name,
-                                );
-                              }).toList(),
+                                  if (MainActivity.queueBannerShowOpen)
+                                    GestureDetector(
+                                      onTap: () {
+                                        MainActivity.dismissQueueAddedBanner();
+                                        showModalBottomSheet(
+                                          context: context,
+                                          backgroundColor: Colors.transparent,
+                                          isScrollControlled: true,
+                                          useRootNavigator: true,
+                                          sheetAnimationStyle: _smoothSheetAnimation,
+                                          builder: (context) => const QueueScreen(),
+                                        );
+                                      },
+                                      child: const Padding(
+                                        padding: EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                        child: Text(
+                                          'Open',
+                                          style: TextStyle(
+                                            color: Color(0xFF1DB954),
+                                            fontSize: 14,
+                                            fontWeight: FontWeight.w800,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            );
+                          },
+                        ),
+
+                        // Transient Listen Together event toast (e.g. friend joined / invited)
+                        AnimatedBuilder(
+                          animation: ListenTogetherService(),
+                          builder: (context, _) {
+                            final lt = ListenTogetherService();
+                            final bannerMsg = lt.sessionBannerMessage;
+                            if (isKeyboardOpen || bannerMsg == null) {
+                              return const SizedBox.shrink();
+                            }
+                            return Container(
+                              margin: const EdgeInsets.fromLTRB(8, 0, 8, 6),
+                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFF232328),
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(
+                                  color: const Color(0xFFEB1C24).withValues(alpha: 0.55),
+                                ),
+                              ),
+                              child: Row(
+                                children: [
+                                  const Icon(Icons.wifi_tethering, color: Color(0xFFEB1C24), size: 16),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      bannerMsg,
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            );
+                          },
+                        ),
+
+                        // Mini Player floating above bottom nav
+                        AnimatedBuilder(
+                          animation: Listenable.merge([
+                            AudioService(),
+                            MonetizationService(),
+                            ListenTogetherService(),
+                          ]),
+                          builder: (context, child) {
+                            final audioService = AudioService();
+                            final lt = ListenTogetherService();
+                            final bool transportRestricted = audioService.isAdPlaying || MonetizationService().isTransportRestricted;
+                            if (audioService.currentSong == null || isKeyboardOpen) return const SizedBox.shrink();
+
+                            double progress = 0.0;
+                            if (audioService.duration.inMilliseconds > 0) {
+                              progress = audioService.position.inMilliseconds / audioService.duration.inMilliseconds;
+                            }
+
+                            final String baseSubtitle = (audioService.currentSong?.displaySubtitle != null &&
+                                    audioService.currentSong!.displaySubtitle != 'Unknown Artist')
+                                ? audioService.currentSong!.displaySubtitle
+                                : (audioService.currentPlaylistName ?? audioService.currentSong?.categoryName ?? 'Unknown');
+                            final String effectiveSubtitle = audioService.isAdPlaying
+                                ? 'Advertisement'
+                                : (lt.isInSession
+                                    ? 'LIVE • ${lt.activeSession?['playlistName'] ?? 'Listen Together'} • $baseSubtitle'
+                                    : baseSubtitle);
+
+                            return MiniPlayer(
+                              isOffline: _isOffline,
+                              songTitle: audioService.isAdPlaying
+                                  ? (audioService.currentAd?.adTitle ?? 'Advertisement')
+                                  : (audioService.currentSong?.audioName ?? 'Unknown'),
+                              artistName: effectiveSubtitle,
+                              imageUrl: audioService.isAdPlaying
+                                  ? audioService.currentAd?.imageUrl
+                                  : audioService.currentSong?.imageUrl,
+                              isPlaying: audioService.isPlaying,
+                              isLoading: audioService.isBufferingOrLoading,
+                              progress: progress,
+                              isAdPlaying: audioService.isAdPlaying,
+                              onLearnMore: () {
+                                if (audioService.currentAd?.redirectUrl != null) {
+                                  launchUrl(Uri.parse(audioService.currentAd!.redirectUrl));
+                                }
+                              },
+                              onPlayPause: () {
+                                if (lt.isInSession && !audioService.isAdPlaying) {
+                                  lt.sendTogglePlayPause();
+                                } else {
+                                  audioService.togglePlayPause();
+                                }
+                              },
+                              onNext: transportRestricted
+                                  ? null
+                                  : () {
+                                      if (lt.isInSession) {
+                                        lt.sendNext();
+                                      } else {
+                                        audioService.skipToNext();
+                                      }
+                                    },
+                              onPrevious: transportRestricted
+                                  ? null
+                                  : () {
+                                      if (lt.isInSession) {
+                                        lt.sendPrevious();
+                                      } else {
+                                        audioService.skipToPrevious();
+                                      }
+                                    },
+                              onAdd: () {
+                                if (!audioService.isAdPlaying && audioService.currentSong != null) {
+                                  showModalBottomSheet(
+                                    context: context,
+                                    backgroundColor: Colors.transparent,
+                                    isScrollControlled: true,
+                                    useRootNavigator: true,
+                                    sheetAnimationStyle: _smoothSheetAnimation,
+                                    builder: (context) => AddToPlaylistSheet(song: audioService.currentSong!),
+                                  );
+                                }
+                              },
+                              onTap: () {
+                                if (audioService.currentSong != null) {
+                                  showModalBottomSheet(
+                                    context: context,
+                                    isScrollControlled: true,
+                                    useRootNavigator: true,
+                                    useSafeArea: false,
+                                    enableDrag: true,
+                                    backgroundColor: Colors.transparent,
+                                    sheetAnimationStyle: _smoothSheetAnimation,
+                                    builder: (context) => BottomSheetPlayer(
+                                      currentSong: audioService.currentSong!,
+                                    ),
+                                  );
+                                }
+                              },
+                            );
+                          },
+                        ),
+
+                        // Spotify-style Slightly Black Gradient Bottom Navigation Bar
+                        Container(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.topCenter,
+                              end: Alignment.bottomCenter,
+                              colors: [
+                                Colors.black.withValues(alpha: 0.55),
+                                Colors.black.withValues(alpha: 0.82),
+                                Colors.black.withValues(alpha: 0.94),
+                                Colors.black,
+                              ],
+                              stops: const [0.0, 0.30, 0.68, 1.0],
+                            ),
+                          ),
+                          child: SafeArea(
+                            top: false,
+                            bottom: true,
+                            minimum: const EdgeInsets.only(bottom: 6),
+                            child: Theme(
+                              data: Theme.of(context).copyWith(
+                                canvasColor: Colors.transparent,
+                                splashColor: Colors.transparent,
+                                highlightColor: Colors.transparent,
+                              ),
+                              child: BottomNavigationBar(
+                                backgroundColor: Colors.transparent,
+                                elevation: 0,
+                                type: BottomNavigationBarType.fixed,
+                                currentIndex: _currentIndex,
+                                selectedItemColor: Colors.white,
+                                unselectedItemColor: const Color(0xFFB3B3B3),
+                                selectedFontSize: 11,
+                                unselectedFontSize: 11,
+                                iconSize: 22,
+                                onTap: (index) {
+                                  String name = _bottomNavItems[index]['bottommenuName'].toString().toLowerCase().trim();
+                                  if (name == 'create') {
+                                    _showCreateBottomSheet(context);
+                                    return;
+                                  }
+
+                                  if (_currentIndex == index) {
+                                    _getNavigatorKey(name).currentState?.popUntil((route) => route.isFirst);
+                                  } else {
+                                    setState(() {
+                                      _tabHistory.remove(index);
+                                      _tabHistory.add(index);
+                                      _currentIndex = index;
+                                    });
+                                  }
+                                },
+                                items: _bottomNavItems.map((item) {
+                                  String name = item['bottommenuName'].toString();
+                                  final String cleanName = name.toLowerCase().trim();
+                                  final bool isCreate = cleanName == 'create';
+                                  final bool isPremium = cleanName == 'premium';
+                                  return BottomNavigationBarItem(
+                                    icon: Padding(
+                                      padding: const EdgeInsets.only(bottom: 2),
+                                      child: SizedBox(
+                                        key: isCreate ? _createButtonAnchorKey : null,
+                                        width: isPremium ? 24 : 22,
+                                        height: isPremium ? 24 : 22,
+                                        child: isPremium
+                                            ? const AruviWhiteLogoIcon(size: 24, color: Colors.white)
+                                            : Icon(_getIconForTab(name), size: 22),
+                                      ),
+                                    ),
+                                    activeIcon: isPremium
+                                        ? const Padding(
+                                            padding: EdgeInsets.only(bottom: 2),
+                                            child: SizedBox(
+                                              width: 24,
+                                              height: 24,
+                                              child: AruviWhiteLogoIcon(size: 24, color: Colors.white),
+                                            ),
+                                          )
+                                        : null,
+                                    label: name,
+                                  );
+                                }).toList(),
+                              ),
                             ),
                           ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   );
                 },
               ),

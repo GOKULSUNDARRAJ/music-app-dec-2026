@@ -174,10 +174,7 @@ class _DynamicTabState extends State<DynamicTab> {
                   AnimatedBuilder(
                     animation: AudioService().songOrStateChanged,
                     builder: (context, child) {
-                      final audioService = AudioService();
-                      final isActive = audioService.currentSong != null && 
-                          (audioService.currentSong?.categoryId == category.categoryId?.toString() || 
-                           audioService.currentSong?.categoryName == category.categoryName);
+                      final isActive = AudioService().isCategoryActive(category);
                       return Text(
                         category.categoryName ?? 'Unknown',
                         maxLines: 1,
@@ -245,10 +242,7 @@ class _DynamicTabState extends State<DynamicTab> {
             AnimatedBuilder(
               animation: AudioService().songOrStateChanged,
               builder: (context, child) {
-                final audioService = AudioService();
-                final isActive = audioService.currentSong != null && 
-                    (audioService.currentSong?.categoryId == category.categoryId?.toString() || 
-                     audioService.currentSong?.categoryName == category.categoryName);
+                final isActive = AudioService().isCategoryActive(category);
                      
                 final firstSong = category.songs.isNotEmpty ? category.songs.first : null;
                 final details = [
@@ -328,10 +322,7 @@ class _DynamicTabState extends State<DynamicTab> {
             AnimatedBuilder(
               animation: AudioService().songOrStateChanged,
               builder: (context, child) {
-                final audioService = AudioService();
-                final isActive = audioService.currentSong != null && 
-                    (audioService.currentSong?.categoryId == category.categoryId?.toString() || 
-                     audioService.currentSong?.categoryName == category.categoryName);
+                final isActive = AudioService().isCategoryActive(category);
                 return Text(
                   category.categoryName ?? 'Unknown',
                   maxLines: 1,

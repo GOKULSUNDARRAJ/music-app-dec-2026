@@ -222,26 +222,10 @@ class QueueScreen extends StatelessWidget {
       confirmDismiss: (direction) async {
         if (direction == DismissDirection.startToEnd) {
           AudioService().addToQueue(song);
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('Added to Queue', style: TextStyle(color: Colors.black)),
-              duration: Duration(seconds: 3),
-              backgroundColor: Colors.white,
-              behavior: SnackBarBehavior.floating,
-              margin: EdgeInsets.only(bottom: 75.0, left: 16.0, right: 16.0),
-            ),
-          );
+          ScaffoldMessenger.of(context).clearSnackBars();
         } else if (direction == DismissDirection.endToStart && isQueueItem) {
           AudioService().removeFromQueue(song);
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('Removed from Queue', style: TextStyle(color: Colors.black)),
-              duration: Duration(seconds: 2),
-              backgroundColor: Colors.white,
-              behavior: SnackBarBehavior.floating,
-              margin: EdgeInsets.only(bottom: 75.0, left: 16.0, right: 16.0),
-            ),
-          );
+          ScaffoldMessenger.of(context).clearSnackBars();
         }
         return false;
       },
