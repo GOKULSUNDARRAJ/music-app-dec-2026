@@ -1,8 +1,10 @@
 import 'package:audio_service/audio_service.dart';
 import 'package:just_audio/just_audio.dart';
+import 'package:rxdart/rxdart.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'audio_service.dart' as app_audio;
+import 'collab_api_service.dart';
 import 'database_service.dart';
 import '../models/audio_model.dart';
 import '../models/artist_category.dart';
@@ -14,6 +16,8 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 class CarPlayAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
+  static CarPlayAudioHandler? instance;
+
   final app_audio.AudioService _appAudioService;
   late final AudioPlayer _player;
   
@@ -21,9 +25,18 @@ class CarPlayAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandle
   static const _channel = MethodChannel('com.saalai.salaimusicapp/carplay');
 
   CarPlayAudioHandler(this._appAudioService) {
+    instance = this;
     _player = _appAudioService.player;
     _init();
     _setupMethodChannel();
+  }
+
+  Future<void> _notifyNativeCarPlay(String method, [dynamic arguments]) async {
+    try {
+      await _channel.invokeMethod(method, arguments);
+    } catch (_) {
+      // Ignore when CarPlay scene is not connected (e.g. on Android or disconnected iOS)
+    }
   }
 
   void _setupMethodChannel() {
@@ -31,6 +44,10 @@ class CarPlayAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandle
       switch (call.method) {
         case 'getHomeData':
           return await _handleGetHomeData();
+        case 'getRecentsData':
+          return await _handleGetRecentsData();
+        case 'getLibraryData':
+          return await _handleGetLibraryData();
         case 'getPlaylistSongs':
           final playlistId = call.arguments['playlistId']?.toString() ?? '';
           return await _handleGetPlaylistSongs(playlistId);
@@ -51,6 +68,10 @@ class CarPlayAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandle
           );
       }
     });
+
+    Future.delayed(const Duration(milliseconds: 350), () {
+      _notifyNativeCarPlay('reloadCarPlay');
+    });
   }
 
   Future<List<String>> _handleGetRecentSearches() async {
@@ -65,59 +86,25 @@ class CarPlayAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandle
 
   Future<Map<String, dynamic>> _handleGetHomeData() async {
     try {
-      final prefs = await SharedPreferences.getInstance();
-      
-      // Load local recently played playlists first
-      List<ArtistCategory> localRecent = [];
-      final cachedRecent = prefs.getString('offline_recent_playlists');
-      if (cachedRecent != null && cachedRecent.isNotEmpty) {
-        try {
-          final decoded = json.decode(cachedRecent) as List;
-          localRecent = decoded.map((c) => ArtistCategory.fromJson(c)).toList();
-        } catch (e) {
-          // ignore
-        }
-      }
-
-      // Fetch from home API
-      final token = prefs.getString('access_token') ?? '';
-      final authHeader = token.startsWith('Bearer ') ? token : 'Bearer $token';
-
-      final response = await http.get(
-        Uri.parse('http://aruvi.thirai.net/api/home'),
-        headers: {'Authorization': authHeader},
-      );
-
-      List<PlaylistSection> sections = [];
-      if (response.statusCode == 200) {
-        final data = json.decode(response.body);
-        final homeResponse = HomeResponse.fromJson(data);
-        sections = homeResponse.sections;
-        sections.removeWhere((s) => s.sectionTitle?.toLowerCase().contains('recently played') ?? false);
-      }
-
-      // Add local recently played (max 6)
-      if (localRecent.isNotEmpty) {
-        sections.insert(0, PlaylistSection(
-          sectionTitle: 'Recently Played',
-          categories: localRecent.take(6).toList(),
-          layoutType: 3,
-        ));
-      }
-
+      final sections = await _fetchAutoHomeSections();
       if (sections.isEmpty) {
         return await _handleGetHomeDataFallback();
       }
 
       final List<Map<String, dynamic>> carPlaySections = [];
-      for (var section in sections) {
+      for (final section in sections) {
         final List<Map<String, dynamic>> items = [];
-        for (var cat in section.categories) {
+        for (final cat in section.categories) {
+          final cid = cat.categoryId ?? '';
+          if (cid.isEmpty) continue;
+          _cachedAutoCategories[cid] = cat;
+          final coverUrl = cat.categoryImage ??
+              (cat.songs.isNotEmpty ? cat.songs.first.imageUrl : null);
           items.add({
-            'playlistId': cat.categoryId ?? '',
+            'playlistId': cid,
             'title': cat.categoryName ?? 'Playlist',
-            'subtitle': cat.songs.isNotEmpty ? '${cat.songs.length} Songs Added' : 'Playlist',
-            'imageUrl': cat.categoryImage ?? '',
+            'subtitle': _categorySubtitle(cat),
+            'imageUrl': _safeArtUri(coverUrl)?.toString() ?? '',
           });
         }
         if (items.isNotEmpty) {
@@ -128,6 +115,10 @@ class CarPlayAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandle
         }
       }
 
+      if (carPlaySections.isEmpty) {
+        return await _handleGetHomeDataFallback();
+      }
+
       return {'sections': carPlaySections};
     } catch (e) {
       debugPrint('CarPlay MethodChannel getHomeData error: $e. Using fallback.');
@@ -135,40 +126,136 @@ class CarPlayAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandle
     }
   }
 
+  Future<Map<String, dynamic>> _handleGetRecentsData() async {
+    try {
+      final recentCats = await _fetchLocalRecentCategories();
+      final List<Map<String, dynamic>> playlists = [];
+      for (final cat in recentCats.take(18)) {
+        final cid = cat.categoryId ?? '';
+        if (cid.isEmpty) continue;
+        _cachedAutoCategories[cid] = cat;
+        final coverUrl = cat.categoryImage ??
+            (cat.songs.isNotEmpty ? cat.songs.first.imageUrl : null);
+        playlists.add({
+          'playlistId': cid,
+          'title': cat.categoryName ?? 'Playlist',
+          'subtitle': _categorySubtitle(cat),
+          'imageUrl': _safeArtUri(coverUrl)?.toString() ?? '',
+        });
+      }
+
+      final recentSongs = await DatabaseService().getRecentlyPlayedSongs();
+      final List<Map<String, dynamic>> songs = [];
+      for (final s in recentSongs.take(20)) {
+        final sid = s.songId ?? '';
+        if (sid.isEmpty) continue;
+        songs.add({
+          'songId': sid,
+          'title': s.audioName ?? 'Unknown Title',
+          'subtitle': s.displaySubtitle,
+          'imageUrl': _safeArtUri(s.imageUrl)?.toString() ?? '',
+        });
+      }
+
+      return {
+        'playlists': playlists,
+        'songs': songs,
+      };
+    } catch (e) {
+      debugPrint('CarPlay MethodChannel getRecentsData error: $e');
+      return {'playlists': [], 'songs': []};
+    }
+  }
+
+  Future<Map<String, dynamic>> _handleGetLibraryData() async {
+    try {
+      final db = DatabaseService();
+      final List<Map<String, dynamic>> playlists = [];
+      final List<Map<String, dynamic>> sharedPlaylists = [];
+
+      final liked = await db.getLikedSongs();
+      playlists.add({
+        'playlistId': '__liked__',
+        'title': 'Your Likes',
+        'subtitle': '${liked.length} Songs',
+        'imageUrl': liked.isNotEmpty
+            ? (_safeArtUri(liked.first.imageUrl)?.toString() ?? '')
+            : '',
+      });
+
+      final customPlaylists = await db.getCustomPlaylists();
+      for (final p in customPlaylists) {
+        final pid = (p['playlistId'] ?? p['id'] ?? '').toString();
+        if (pid.isEmpty) continue;
+        playlists.add({
+          'playlistId': pid,
+          'title': p['name']?.toString() ?? 'Playlist',
+          'subtitle': 'Playlist',
+          'imageUrl': _safeArtUri(p['imageUrl']?.toString())?.toString() ?? '',
+        });
+      }
+
+      try {
+        final collabRes = await CollabApiService.getMyPlaylists();
+        if (collabRes['status'] == true && collabRes['playlists'] is List) {
+          for (final raw in (collabRes['playlists'] as List)) {
+            if (raw is! Map) continue;
+            final pid = raw['id']?.toString() ?? '';
+            if (pid.isEmpty) continue;
+            sharedPlaylists.add({
+              'playlistId': pid,
+              'title': raw['name']?.toString() ?? 'Shared Room',
+              'subtitle': '${raw['songCount'] ?? 0} Songs',
+              'imageUrl': _safeArtUri(raw['imageUrl']?.toString())?.toString() ?? '',
+            });
+          }
+        }
+      } catch (_) {}
+
+      return {
+        'playlists': playlists,
+        'sharedPlaylists': sharedPlaylists,
+      };
+    } catch (e) {
+      debugPrint('CarPlay MethodChannel getLibraryData error: $e');
+      return {'playlists': [], 'sharedPlaylists': []};
+    }
+  }
+
   Future<Map<String, dynamic>> _handleGetHomeDataFallback() async {
     try {
       final db = DatabaseService();
-      
+
+      // Playlists Fallback
+      final playlists = await db.getCustomPlaylists();
+      final playlistsMap = playlists.map((p) => {
+        'playlistId': (p['playlistId'] ?? p['id'] ?? '').toString(),
+        'title': p['name']?.toString() ?? 'Playlist',
+        'subtitle': 'Playlist',
+        'imageUrl': _safeArtUri(p['imageUrl']?.toString())?.toString() ?? '',
+      }).toList();
+
       // Recently Played Fallback
       final recent = await db.getRecentlyPlayedSongs();
       final recentMap = recent.map((s) => {
         'songId': s.songId ?? '',
         'playlistId': '',
         'title': s.audioName ?? 'Unknown Title',
-        'subtitle': s.categoryName ?? 'Recent',
-        'imageUrl': s.imageUrl ?? '',
-      }).toList();
-
-      // Playlists Fallback
-      final playlists = await db.getCustomPlaylists();
-      final playlistsMap = playlists.map((p) => {
-        'playlistId': p['playlistId'] ?? '',
-        'title': p['name'] ?? 'Playlist',
-        'subtitle': 'Playlist',
-        'imageUrl': p['imageUrl'] ?? '',
+        'subtitle': s.displaySubtitle,
+        'imageUrl': _safeArtUri(s.imageUrl)?.toString() ?? '',
       }).toList();
 
       final List<Map<String, dynamic>> sections = [];
-      if (recentMap.isNotEmpty) {
-        sections.add({
-          'title': 'Recently Played (Songs)',
-          'items': recentMap,
-        });
-      }
       if (playlistsMap.isNotEmpty) {
         sections.add({
           'title': 'My Playlists',
           'items': playlistsMap,
+        });
+      }
+      if (recentMap.isNotEmpty) {
+        sections.add({
+          'title': 'Recently Played',
+          'items': recentMap,
         });
       }
 
@@ -181,19 +268,14 @@ class CarPlayAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandle
 
   Future<List<Map<String, dynamic>>> _handleGetPlaylistSongs(String playlistId) async {
     try {
-      final db = DatabaseService();
-      List<AudioModel> songs = [];
-      if (playlistId.startsWith('custom_')) {
-        songs = await db.getCustomPlaylistSongs(playlistId);
-      } else {
-        final cleanCatId = playlistId.replaceAll('cat_', '');
-        songs = await db.getCategorySongs(cleanCatId);
-      }
+      if (playlistId.isEmpty) return [];
+      final songs = await _resolvePlaylistSongs(playlistId);
+      final fallbackCover = _cachedAutoCategories[playlistId]?.categoryImage;
       return songs.map((s) => {
         'songId': s.songId ?? '',
         'title': s.audioName ?? 'Unknown Title',
-        'subtitle': s.categoryName ?? 'Playlist',
-        'imageUrl': s.imageUrl ?? '',
+        'subtitle': s.displaySubtitle,
+        'imageUrl': _safeArtUri(s.imageUrl ?? fallbackCover)?.toString() ?? '',
       }).toList();
     } catch (e) {
       debugPrint('CarPlay MethodChannel getPlaylistSongs error: $e');
@@ -203,35 +285,43 @@ class CarPlayAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandle
 
   Future<List<Map<String, dynamic>>> _handleSearch(String query) async {
     try {
-      if (query.trim().isEmpty) return [];
-      final results = await DatabaseService().searchApi(query);
+      final trimmed = query.trim();
+      if (trimmed.isEmpty) return [];
+      final results = await DatabaseService().searchApi(trimmed);
       final songs = results['songs'] as List<AudioModel>? ?? [];
       final playlists = results['playlists'] as List<ArtistCategory>? ?? [];
-      
+      _cachedQuerySongs[trimmed] = songs;
+
       final List<Map<String, dynamic>> items = [];
-      
-      // Add matching songs
-      for (var s in songs) {
+
+      // Add matching playlists first (rendered as 3-column cover-art cards)
+      for (final p in playlists) {
+        final cid = p.categoryId ?? '';
+        if (cid.isEmpty) continue;
+        _cachedAutoCategories[cid] = p;
+        final coverUrl = p.categoryImage ??
+            (p.songs.isNotEmpty ? p.songs.first.imageUrl : null);
         items.add({
-          'songId': s.songId ?? '',
-          'title': s.audioName ?? 'Unknown Title',
-          'subtitle': s.categoryName ?? 'Song',
-          'imageUrl': s.imageUrl ?? '',
-          'isPlaylist': false,
-        });
-      }
-      
-      // Add matching playlists
-      for (var p in playlists) {
-        items.add({
-          'songId': p.categoryId ?? '',
+          'playlistId': cid,
+          'songId': cid,
           'title': p.categoryName ?? 'Playlist',
-          'subtitle': 'Playlist',
-          'imageUrl': p.categoryImage ?? '',
+          'subtitle': _categorySubtitle(p),
+          'imageUrl': _safeArtUri(coverUrl)?.toString() ?? '',
           'isPlaylist': true,
         });
       }
-      
+
+      // Add matching songs next
+      for (final s in songs) {
+        items.add({
+          'songId': s.songId ?? '',
+          'title': s.audioName ?? 'Unknown Title',
+          'subtitle': s.displaySubtitle,
+          'imageUrl': _safeArtUri(s.imageUrl)?.toString() ?? '',
+          'isPlaylist': false,
+        });
+      }
+
       return items;
     } catch (e) {
       debugPrint('CarPlay MethodChannel search error: $e');
@@ -242,40 +332,73 @@ class CarPlayAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandle
   Future<void> _handlePlaySong(String songId, String? playlistId) async {
     try {
       final db = DatabaseService();
-      
+
       if (playlistId != null && playlistId.isNotEmpty) {
+        if (playlistId == '__recent__') {
+          final recentSongs = await db.getRecentlyPlayedSongs();
+          if (recentSongs.isNotEmpty) {
+            final idx = recentSongs.indexWhere((s) => s.songId == songId);
+            await _appAudioService.playSongs(
+              recentSongs,
+              initialIndex: idx >= 0 ? idx : 0,
+              playlistName: 'Recently Played',
+            );
+            return;
+          }
+        }
+
+        final bool isKnownPlaylist = playlistId == '__liked__' ||
+            playlistId.startsWith('custom_') ||
+            playlistId.startsWith('cpl_') ||
+            playlistId.startsWith('cat_') ||
+            _cachedAutoCategories.containsKey(playlistId) ||
+            int.tryParse(playlistId.replaceAll('cat_', '')) != null;
+
         List<AudioModel> songs = [];
-        if (playlistId.startsWith('custom_')) {
-          songs = await db.getCustomPlaylistSongs(playlistId);
-        } else if (playlistId.startsWith('cat_') || int.tryParse(playlistId.replaceAll('cat_', '')) != null) {
-          final cleanCatId = playlistId.replaceAll('cat_', '');
-          songs = await db.getCategorySongs(cleanCatId);
+        String? resolvedPlaylistName;
+        String? resolvedPlaylistId;
+
+        if (isKnownPlaylist) {
+          songs = await _resolvePlaylistSongs(playlistId);
+          resolvedPlaylistName = playlistId == '__liked__'
+              ? 'Your Likes'
+              : (_cachedAutoCategories[playlistId]?.categoryName ?? 'Aruvi');
+          resolvedPlaylistId = playlistId == '__liked__' ? null : playlistId;
+        } else if (playlistId == _activeSearchQuery && _activeSearchSongs.isNotEmpty) {
+          songs = _activeSearchSongs;
+          resolvedPlaylistName = 'Search: $playlistId';
+        } else if (_cachedQuerySongs.containsKey(playlistId)) {
+          songs = _cachedQuerySongs[playlistId]!;
+          resolvedPlaylistName = 'Search: $playlistId';
         } else {
           final results = await db.searchApi(playlistId);
           songs = results['songs'] as List<AudioModel>? ?? [];
+          resolvedPlaylistName = 'Search: $playlistId';
         }
-        
+
         if (songs.isNotEmpty) {
           final index = songs.indexWhere((s) => s.songId == songId);
           if (index >= 0) {
             await _appAudioService.playSongs(
               songs,
               initialIndex: index,
+              playlistName: resolvedPlaylistName,
+              playlistId: resolvedPlaylistId,
             );
             return;
           }
         }
       }
-      
+
       AudioModel? song;
-      
+
       // 1. Check recently played
       final recent = await db.getRecentlyPlayedSongs();
       final recentIndex = recent.indexWhere((s) => s.songId == songId);
       if (recentIndex >= 0) {
         song = recent[recentIndex];
       }
-      
+
       // 2. Check liked songs
       if (song == null) {
         final liked = await db.getLikedSongs();
@@ -286,14 +409,14 @@ class CarPlayAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandle
       }
 
       // 3. Check downloads
-      if (song == null) {
+      dataLookup: {
+        if (song != null) break dataLookup;
         song = await db.getDownload(songId);
       }
-      
+
       if (song != null) {
-        await _appAudioService.playSongs([song], initialIndex: 0, playlistName: 'Search Results');
+        await _appAudioService.playSongs([song], initialIndex: 0, playlistName: 'Aruvi');
       } else {
-        // Fallback: If we don't have it locally, run an API search to find the song
         final results = await db.searchApi(songId);
         final apiSongs = results['songs'] as List<AudioModel>? ?? [];
         if (apiSongs.isNotEmpty) {
@@ -352,7 +475,7 @@ class CarPlayAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandle
         title: ad?.adTitle ?? 'Sponsored Advertisement',
         artist: 'Sponsor',
         duration: adController?.value.duration,
-        artUri: ad?.imageUrl != null && ad!.imageUrl.isNotEmpty ? Uri.parse(ad.imageUrl) : null,
+        artUri: _safeArtUri(ad?.imageUrl),
       );
       
       if (mediaItem.value?.id != media.id) {
@@ -364,6 +487,8 @@ class CarPlayAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandle
         final currentMedia = currentItem.tag as MediaItem;
         if (mediaItem.value?.id != currentMedia.id) {
           mediaItem.add(currentMedia);
+          notifyTreeChanged('recents');
+          _notifyNativeCarPlay('reloadRecents');
         }
       }
     }
@@ -394,7 +519,7 @@ class CarPlayAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandle
         album: song.categoryName ?? 'Unknown Album',
         title: song.audioName ?? 'Unknown Title',
         artist: song.displaySubtitle,
-        artUri: song.imageUrl != null ? Uri.parse(song.imageUrl!) : null,
+        artUri: _safeArtUri(song.imageUrl),
         duration: songDuration,
         extras: {'url': song.audioUrl},
       );
@@ -428,7 +553,7 @@ class CarPlayAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandle
               _closeControl,
               MediaControl.skipToNext,
             ],
-            systemActions: const {
+      systemActions: const {
         MediaAction.seek,
         MediaAction.seekForward,
         MediaAction.seekBackward,
@@ -515,70 +640,481 @@ class CarPlayAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandle
   @override
   Future<void> skipToPrevious() => _appAudioService.skipToPrevious();
 
-  // Implement getChildren for CarPlay/Android Auto browsable menu
+  final Map<String, ArtistCategory> _cachedAutoCategories = {};
+  final Map<String, List<AudioModel>> _cachedQuerySongs = {};
+  final Map<String, BehaviorSubject<Map<String, dynamic>>> _childrenSubjects = {};
+
+  String _activeSearchQuery = '';
+  List<AudioModel> _activeSearchSongs = [];
+  List<ArtistCategory> _activeSearchPlaylists = [];
+
+  static const String _groupTitleHint =
+      'android.media.browse.CONTENT_STYLE_GROUP_TITLE_HINT';
+  static const String _browsableHint =
+      'android.media.browse.CONTENT_STYLE_BROWSABLE_HINT';
+  static const String _playableHint =
+      'android.media.browse.CONTENT_STYLE_PLAYABLE_HINT';
+
+  @override
+  ValueStream<Map<String, dynamic>> subscribeToChildren(String parentMediaId) {
+    return _childrenSubjects
+        .putIfAbsent(
+          parentMediaId,
+          () => BehaviorSubject<Map<String, dynamic>>.seeded(const {}),
+        )
+        .stream;
+  }
+
+  void notifyTreeChanged(String parentMediaId) {
+    _childrenSubjects[parentMediaId]?.add(<String, dynamic>{});
+  }
+
+  void updateActiveSearch(
+    String query,
+    List<AudioModel> songs,
+    List<ArtistCategory> playlists,
+  ) {
+    _activeSearchQuery = query.trim();
+    _activeSearchSongs = List<AudioModel>.from(songs);
+    _activeSearchPlaylists = List<ArtistCategory>.from(playlists);
+    for (final p in playlists) {
+      final cid = p.categoryId ?? '';
+      if (cid.isNotEmpty) {
+        _cachedAutoCategories[cid] = p;
+      }
+    }
+    notifyTreeChanged('search');
+  }
+
+  void notifyRecentSearchesChanged() {
+    notifyTreeChanged('search');
+    _notifyNativeCarPlay('reloadRecentSearches');
+  }
+
+  static const String _singleItemHint =
+      'android.media.browse.CONTENT_STYLE_SINGLE_ITEM_HINT';
+
+  Uri? _safeArtUri(String? raw) {
+    return app_audio.AudioService.normalizeArtUri(raw);
+  }
+
+  String _categorySubtitle(ArtistCategory cat) {
+    if (cat.songs.isNotEmpty) {
+      final first = cat.songs.first;
+      for (final candidate in [
+        first.musicDirector,
+        first.singerName,
+        first.actorName,
+      ]) {
+        if (candidate != null && candidate.trim().isNotEmpty) {
+          return candidate.trim();
+        }
+      }
+      return '${cat.songs.length} Songs';
+    }
+    return 'Playlist';
+  }
+
+  Future<List<ArtistCategory>> _fetchLocalRecentCategories() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final cachedRecent = prefs.getString('offline_recent_playlists');
+      if (cachedRecent != null && cachedRecent.isNotEmpty) {
+        final decoded = json.decode(cachedRecent) as List;
+        final list = decoded.map((c) => ArtistCategory.fromJson(c)).toList();
+        for (final cat in list) {
+          final cid = cat.categoryId ?? '';
+          if (cid.isNotEmpty) _cachedAutoCategories[cid] = cat;
+        }
+        return list;
+      }
+    } catch (_) {}
+    return [];
+  }
+
+  Future<List<PlaylistSection>> _fetchAutoHomeSections() async {
+    try {
+      final localRecent = await _fetchLocalRecentCategories();
+      final prefs = await SharedPreferences.getInstance();
+      final token = prefs.getString('access_token') ?? '';
+      final headers = <String, String>{};
+      if (token.isNotEmpty) {
+        headers['Authorization'] =
+            token.startsWith('Bearer ') ? token : 'Bearer $token';
+      }
+      List<PlaylistSection> sections = [];
+      final response = await http
+          .get(Uri.parse('http://aruvi.thirai.net/api/home'), headers: headers)
+          .timeout(const Duration(seconds: 8));
+      if (response.statusCode == 200) {
+        final data = json.decode(response.body);
+        final homeResponse = HomeResponse.fromJson(data);
+        sections = homeResponse.sections;
+        sections.removeWhere(
+          (s) => s.sectionTitle?.toLowerCase().contains('recently played') ?? false,
+        );
+        for (final sec in sections) {
+          for (final cat in sec.categories) {
+            final cid = cat.categoryId ?? '';
+            if (cid.isNotEmpty) _cachedAutoCategories[cid] = cat;
+          }
+        }
+      }
+
+      if (localRecent.isNotEmpty) {
+        sections.insert(
+          0,
+          PlaylistSection(
+            sectionTitle: 'Recently Played',
+            categories: localRecent.take(6).toList(),
+            layoutType: 3,
+          ),
+        );
+      }
+      return sections;
+    } catch (e) {
+      debugPrint('Android Auto home sections error: $e');
+      return [];
+    }
+  }
+
+  Future<List<AudioModel>> _resolvePlaylistSongs(String cid) async {
+    if (cid == '__liked__') {
+      return await DatabaseService().getLikedSongs();
+    }
+    final cached = _cachedAutoCategories[cid]?.songs ?? <AudioModel>[];
+    if (cached.isNotEmpty) return cached;
+    if (cid.startsWith('custom_')) {
+      return await DatabaseService().getCustomPlaylistSongs(cid);
+    }
+    if (cid.startsWith('cpl_')) {
+      final details = await CollabApiService.getPlaylistDetails(cid);
+      if (details['status'] == true && details['songs'] is List) {
+        return (details['songs'] as List)
+            .map((s) => AudioModel.fromJson(Map<String, dynamic>.from(s as Map)))
+            .toList();
+      }
+    }
+    final cleanId = cid.replaceAll('cat_', '');
+    return await DatabaseService().getCategorySongs(cleanId);
+  }
+
   @override
   Future<List<MediaItem>> getChildren(String parentMediaId, [Map<String, dynamic>? options]) async {
     try {
       if (parentMediaId == AudioService.browsableRootId) {
-        // Root Menu
         return [
-          const MediaItem(
-            id: 'recent',
-            title: 'Recently Played',
+          MediaItem(
+            id: 'home',
+            title: 'Home',
+            artUri: Uri.parse('android.resource://com.example.aruviflutter/drawable/ic_auto_home'),
             playable: false,
+            extras: const {
+              _browsableHint: 2,
+              _playableHint: 1,
+            },
           ),
-          const MediaItem(
-            id: 'playlists',
-            title: 'My Playlists',
+          MediaItem(
+            id: 'recents',
+            title: 'Recents',
+            artUri: Uri.parse('android.resource://com.example.aruviflutter/drawable/ic_auto_recents'),
             playable: false,
+            extras: const {
+              _browsableHint: 2,
+              _playableHint: 1,
+            },
           ),
-          const MediaItem(
-            id: 'favorites',
-            title: 'Favorites',
+          MediaItem(
+            id: 'search',
+            title: 'Browse',
+            artUri: Uri.parse('android.resource://com.example.aruviflutter/drawable/ic_auto_search'),
             playable: false,
+            extras: const {
+              _browsableHint: 2,
+              _playableHint: 1,
+            },
+          ),
+          MediaItem(
+            id: 'library',
+            title: 'Library',
+            artUri: Uri.parse('android.resource://com.example.aruviflutter/drawable/ic_auto_library'),
+            playable: false,
+            extras: const {
+              _browsableHint: 2,
+              _playableHint: 1,
+            },
           ),
         ];
-      } else if (parentMediaId == 'recent') {
-        // Fetch recently played songs
+      } else if (parentMediaId == 'home') {
+        final sections = await _fetchAutoHomeSections();
+        final List<MediaItem> items = [];
+        for (final sec in sections) {
+          final header = sec.sectionTitle ?? 'Playlists';
+          for (final cat in sec.categories) {
+            final cid = cat.categoryId ?? '';
+            if (cid.isEmpty) continue;
+            final coverUrl = cat.categoryImage ??
+                (cat.songs.isNotEmpty ? cat.songs.first.imageUrl : null);
+            items.add(
+              MediaItem(
+                id: 'auto_cat_${header.hashCode}_$cid',
+                title: cat.categoryName ?? 'Playlist',
+                artist: _categorySubtitle(cat),
+                artUri: _safeArtUri(coverUrl),
+                playable: false,
+                extras: {
+                  _groupTitleHint: header,
+                  _singleItemHint: 2,
+                  _browsableHint: 2,
+                  _playableHint: 1,
+                },
+              ),
+            );
+          }
+        }
+        return items;
+      } else if (parentMediaId == 'recents') {
+        final List<MediaItem> items = [];
+        final recentCats = await _fetchLocalRecentCategories();
+        for (final cat in recentCats.take(18)) {
+          final cid = cat.categoryId ?? '';
+          if (cid.isEmpty) continue;
+          final coverUrl = cat.categoryImage ??
+              (cat.songs.isNotEmpty ? cat.songs.first.imageUrl : null);
+          items.add(
+            MediaItem(
+              id: 'auto_cat_rec_$cid',
+              title: cat.categoryName ?? 'Playlist',
+              artist: _categorySubtitle(cat),
+              artUri: _safeArtUri(coverUrl),
+              playable: false,
+              extras: const {
+                _groupTitleHint: 'Recently Played',
+                _singleItemHint: 2,
+                _browsableHint: 2,
+                _playableHint: 1,
+              },
+            ),
+          );
+        }
         final recentSongs = await DatabaseService().getRecentlyPlayedSongs();
-        return recentSongs.map((song) => MediaItem(
-          id: 'play_recent_${song.songId}',
-          title: song.audioName ?? 'Unknown Title',
-          artist: song.displaySubtitle,
-          album: song.categoryName ?? 'Recent',
-          artUri: song.imageUrl != null ? Uri.parse(song.imageUrl!) : null,
-          playable: true,
-        )).toList();
-      } else if (parentMediaId == 'favorites') {
-        // Fetch liked songs
-        final favoriteSongs = await DatabaseService().getLikedSongs();
-        return favoriteSongs.map((song) => MediaItem(
-          id: 'play_favorite_${song.songId}',
-          title: song.audioName ?? 'Unknown Title',
-          artist: song.displaySubtitle,
-          album: song.categoryName ?? 'Favorites',
-          artUri: song.imageUrl != null ? Uri.parse(song.imageUrl!) : null,
-          playable: true, // User taps to play
-        )).toList();
-      } else if (parentMediaId == 'playlists') {
-        // Fetch saved playlists
-        final localPlaylists = await DatabaseService().getCustomPlaylists();
-        return localPlaylists.map((p) => MediaItem(
-          id: 'playlist_${p['id']}',
-          title: p['name'] ?? 'Playlist',
-          playable: false,
-        )).toList();
-      } else if (parentMediaId.startsWith('playlist_')) {
-        // Fetch songs for a specific playlist
-        final pId = parentMediaId.replaceFirst('playlist_', '');
-        final songs = await DatabaseService().getCustomPlaylistSongs(pId);
+        for (final s in recentSongs.take(20)) {
+          final sid = s.songId ?? '';
+          if (sid.isEmpty) continue;
+          items.add(
+            MediaItem(
+              id: 'play_recent_$sid',
+              title: s.audioName ?? 'Unknown Title',
+              artist: s.displaySubtitle,
+              artUri: _safeArtUri(s.imageUrl),
+              playable: true,
+              extras: const {
+                _groupTitleHint: 'Recently Played Songs',
+                _singleItemHint: 1,
+              },
+            ),
+          );
+        }
+        return items;
+      } else if (parentMediaId == 'library') {
+        final List<MediaItem> items = [];
+        final liked = await DatabaseService().getLikedSongs();
+        items.add(
+          MediaItem(
+            id: 'auto_cat_lib___liked__',
+            title: 'Your Likes',
+            artist: '${liked.length} Songs',
+            artUri: liked.isNotEmpty ? _safeArtUri(liked.first.imageUrl) : null,
+            playable: false,
+            extras: const {
+              _groupTitleHint: 'Library',
+              _singleItemHint: 2,
+              _browsableHint: 2,
+              _playableHint: 1,
+            },
+          ),
+        );
+
+        final customPlaylists = await DatabaseService().getCustomPlaylists();
+        for (final p in customPlaylists) {
+          final pid = (p['playlistId'] ?? p['id'] ?? '').toString();
+          if (pid.isEmpty) continue;
+          items.add(
+            MediaItem(
+              id: 'auto_cat_lib_$pid',
+              title: p['name']?.toString() ?? 'Playlist',
+              artist: 'Playlist',
+              artUri: _safeArtUri(p['imageUrl']?.toString()),
+              playable: false,
+              extras: const {
+                _groupTitleHint: 'Library',
+                _singleItemHint: 2,
+                _browsableHint: 2,
+                _playableHint: 1,
+              },
+            ),
+          );
+        }
+
+        try {
+          final collabRes = await CollabApiService.getMyPlaylists();
+          if (collabRes['status'] == true && collabRes['playlists'] is List) {
+            for (final raw in (collabRes['playlists'] as List)) {
+              if (raw is! Map) continue;
+              final pid = raw['id']?.toString() ?? '';
+              if (pid.isEmpty) continue;
+              items.add(
+                MediaItem(
+                  id: 'auto_cat_lib_$pid',
+                  title: raw['name']?.toString() ?? 'Shared Room',
+                  artist: '${raw['songCount'] ?? 0} Songs',
+                  artUri: _safeArtUri(raw['imageUrl']?.toString()),
+                  playable: false,
+                  extras: const {
+                    _groupTitleHint: 'Shared & Listen Together',
+                    _singleItemHint: 2,
+                    _browsableHint: 2,
+                    _playableHint: 1,
+                  },
+                ),
+              );
+            }
+          }
+        } catch (_) {}
+
+        return items;
+      } else if (parentMediaId == 'search') {
+        final List<MediaItem> items = [];
+
+        if (_activeSearchQuery.isNotEmpty) {
+          final groupTitle = 'Results for "$_activeSearchQuery"';
+          for (final p in _activeSearchPlaylists) {
+            final cid = p.categoryId ?? '';
+            if (cid.isEmpty) continue;
+            _cachedAutoCategories[cid] = p;
+            final coverUrl = p.categoryImage ??
+                (p.songs.isNotEmpty ? p.songs.first.imageUrl : null);
+            items.add(
+              MediaItem(
+                id: 'auto_cat_search_$cid',
+                title: p.categoryName ?? 'Playlist',
+                artist: _categorySubtitle(p),
+                artUri: _safeArtUri(coverUrl),
+                playable: false,
+                extras: {
+                  _groupTitleHint: groupTitle,
+                  _singleItemHint: 2,
+                  _browsableHint: 2,
+                  _playableHint: 1,
+                },
+              ),
+            );
+          }
+          for (final s in _activeSearchSongs) {
+            final sid = s.songId ?? '';
+            if (sid.isEmpty) continue;
+            items.add(
+              MediaItem(
+                id: 'play_active_song_$sid',
+                title: s.audioName ?? 'Unknown Title',
+                artist: s.displaySubtitle,
+                artUri: _safeArtUri(s.imageUrl),
+                playable: true,
+                extras: {
+                  _groupTitleHint: groupTitle,
+                  _singleItemHint: 1,
+                },
+              ),
+            );
+          }
+          if (_activeSearchPlaylists.isEmpty && _activeSearchSongs.isEmpty) {
+            items.add(
+              MediaItem(
+                id: 'no_active_results',
+                title: 'No results found',
+                playable: false,
+                extras: {
+                  _groupTitleHint: groupTitle,
+                  _singleItemHint: 1,
+                },
+              ),
+            );
+          }
+        }
+
+        final recentQueries = await _handleGetRecentSearches();
+        if (recentQueries.isNotEmpty) {
+          for (final q in recentQueries) {
+            items.add(
+              MediaItem(
+                id: 'recent_query_$q',
+                title: q,
+                artist: 'Recent Search',
+                playable: false,
+                extras: const {
+                  _groupTitleHint: 'Recent Searches',
+                  _singleItemHint: 1,
+                  _browsableHint: 2,
+                  _playableHint: 1,
+                },
+              ),
+            );
+          }
+        }
+
+        // Also include Browse categories when no active query is typed
+        if (_activeSearchQuery.isEmpty) {
+          final sections = await _fetchAutoHomeSections();
+          for (final sec in sections) {
+            final header = sec.sectionTitle ?? 'Browse';
+            for (final cat in sec.categories) {
+              final cid = cat.categoryId ?? '';
+              if (cid.isEmpty) continue;
+              final coverUrl = cat.categoryImage ??
+                  (cat.songs.isNotEmpty ? cat.songs.first.imageUrl : null);
+              items.add(
+                MediaItem(
+                  id: 'auto_cat_br_${header.hashCode}_$cid',
+                  title: cat.categoryName ?? 'Playlist',
+                  artist: _categorySubtitle(cat),
+                  artUri: _safeArtUri(coverUrl),
+                  playable: false,
+                  extras: {
+                    _groupTitleHint: header,
+                    _singleItemHint: 2,
+                    _browsableHint: 2,
+                    _playableHint: 1,
+                  },
+                ),
+              );
+            }
+          }
+        }
+
+        return items;
+      } else if (parentMediaId.startsWith('recent_query_')) {
+        final q = parentMediaId.replaceFirst('recent_query_', '');
+        return await search(q);
+      } else if (parentMediaId.startsWith('auto_cat_')) {
+        String withoutPrefix = parentMediaId.replaceFirst('auto_cat_', '');
+        if (withoutPrefix.startsWith('br_')) {
+          withoutPrefix = withoutPrefix.replaceFirst('br_', '');
+        }
+        final sepIdx = withoutPrefix.indexOf('_');
+        final cid = sepIdx >= 0
+            ? withoutPrefix.substring(sepIdx + 1)
+            : withoutPrefix;
+        final songs = await _resolvePlaylistSongs(cid);
         return songs.map((song) => MediaItem(
-          id: 'play_pl_${song.songId}',
+          id: 'play_cat_${cid}__${song.songId}',
           title: song.audioName ?? 'Unknown Title',
           artist: song.displaySubtitle,
-          album: song.categoryName,
-          artUri: song.imageUrl != null ? Uri.parse(song.imageUrl!) : null,
+          album: _cachedAutoCategories[cid]?.categoryName ?? song.categoryName ?? 'Playlist',
+          artUri: _safeArtUri(song.imageUrl ?? _cachedAutoCategories[cid]?.categoryImage),
           playable: true,
+          extras: const {
+            _singleItemHint: 1,
+          },
         )).toList();
       }
       return [];
@@ -589,28 +1125,168 @@ class CarPlayAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandle
   }
 
   @override
-  Future<void> playFromMediaId(String mediaId, [Map<String, dynamic>? extras]) async {
-    // Tapped a playable item in CarPlay
+  Future<List<MediaItem>> search(String query, [Map<String, dynamic>? extras]) async {
     try {
-      if (mediaId.startsWith('play_favorite_')) {
-        final favoriteSongs = await DatabaseService().getLikedSongs();
-        final songId = mediaId.replaceFirst('play_favorite_', '');
-        final index = favoriteSongs.indexWhere((s) => s.songId == songId);
-        if (index >= 0) {
-          await _appAudioService.playSongs(favoriteSongs, initialIndex: index, playlistName: 'Favorites');
+      final trimmed = query.trim();
+      if (trimmed.isEmpty) return [];
+      final results = await DatabaseService().searchApi(trimmed);
+      final songs = results['songs'] as List<AudioModel>? ?? [];
+      final playlists = results['playlists'] as List<ArtistCategory>? ?? [];
+      _cachedQuerySongs[trimmed] = songs;
+
+      final groupTitle = 'Results for "$trimmed"';
+      final List<MediaItem> items = [];
+
+      for (final p in playlists) {
+        final cid = p.categoryId ?? '';
+        if (cid.isEmpty) continue;
+        _cachedAutoCategories[cid] = p;
+        final coverUrl = p.categoryImage ??
+            (p.songs.isNotEmpty ? p.songs.first.imageUrl : null);
+        items.add(
+          MediaItem(
+            id: 'auto_cat_q_$cid',
+            title: p.categoryName ?? 'Playlist',
+            artist: _categorySubtitle(p),
+            artUri: _safeArtUri(coverUrl),
+            playable: false,
+            extras: {
+              _groupTitleHint: groupTitle,
+              _singleItemHint: 2,
+              _browsableHint: 2,
+              _playableHint: 1,
+            },
+          ),
+        );
+      }
+
+      for (final s in songs) {
+        final sid = s.songId ?? '';
+        if (sid.isEmpty) continue;
+        items.add(
+          MediaItem(
+            id: 'play_query_${trimmed}__$sid',
+            title: s.audioName ?? 'Unknown Title',
+            artist: s.displaySubtitle,
+            artUri: _safeArtUri(s.imageUrl),
+            playable: true,
+            extras: {
+              _groupTitleHint: groupTitle,
+              _singleItemHint: 1,
+            },
+          ),
+        );
+      }
+
+      return items;
+    } catch (e) {
+      debugPrint('CarPlay search Error: $e');
+      return [];
+    }
+  }
+
+  @override
+  Future<void> playFromMediaId(String mediaId, [Map<String, dynamic>? extras]) async {
+    try {
+      if (mediaId.startsWith('play_cat_')) {
+        final rest = mediaId.replaceFirst('play_cat_', '');
+        final splitIdx = rest.indexOf('__');
+        if (splitIdx > 0) {
+          final cid = rest.substring(0, splitIdx);
+          final songId = rest.substring(splitIdx + 2);
+          final songs = await _resolvePlaylistSongs(cid);
+          if (songs.isNotEmpty) {
+            final idx = songs.indexWhere((s) => s.songId == songId);
+            await _appAudioService.playSongs(
+              songs,
+              initialIndex: idx >= 0 ? idx : 0,
+              playlistName: cid == '__liked__'
+                  ? 'Your Likes'
+                  : (_cachedAutoCategories[cid]?.categoryName ?? 'Aruvi'),
+              playlistId: cid == '__liked__' ? null : cid,
+            );
+          }
         }
       } else if (mediaId.startsWith('play_recent_')) {
-        final recentSongs = await DatabaseService().getRecentlyPlayedSongs();
         final songId = mediaId.replaceFirst('play_recent_', '');
-        final index = recentSongs.indexWhere((s) => s.songId == songId);
-        if (index >= 0) {
-          await _appAudioService.playSongs(recentSongs, initialIndex: index, playlistName: 'Recently Played');
+        final recentSongs = await DatabaseService().getRecentlyPlayedSongs();
+        if (recentSongs.isNotEmpty) {
+          final idx = recentSongs.indexWhere((s) => s.songId == songId);
+          await _appAudioService.playSongs(
+            recentSongs,
+            initialIndex: idx >= 0 ? idx : 0,
+            playlistName: 'Recently Played',
+          );
         }
-      } else if (mediaId.startsWith('play_pl_')) {
-        // We might just load the whole queue from favorites if we clicked it.
+      } else if (mediaId.startsWith('play_active_song_')) {
+        final songId = mediaId.replaceFirst('play_active_song_', '');
+        if (_activeSearchSongs.isNotEmpty) {
+          final idx = _activeSearchSongs.indexWhere((s) => s.songId == songId);
+          await _appAudioService.playSongs(
+            _activeSearchSongs,
+            initialIndex: idx >= 0 ? idx : 0,
+            playlistName: _activeSearchQuery.isNotEmpty
+                ? 'Search: $_activeSearchQuery'
+                : 'Search Results',
+          );
+        } else {
+          await _handlePlaySong(songId, _activeSearchQuery);
+        }
+      } else if (mediaId.startsWith('play_query_')) {
+        final rest = mediaId.replaceFirst('play_query_', '');
+        final splitIdx = rest.indexOf('__');
+        if (splitIdx > 0) {
+          final q = rest.substring(0, splitIdx);
+          final songId = rest.substring(splitIdx + 2);
+          final cached = _cachedQuerySongs[q] ?? <AudioModel>[];
+          if (cached.isNotEmpty) {
+            final idx = cached.indexWhere((s) => s.songId == songId);
+            await _appAudioService.playSongs(
+              cached,
+              initialIndex: idx >= 0 ? idx : 0,
+              playlistName: 'Search: $q',
+            );
+          } else {
+            await _handlePlaySong(songId, q);
+          }
+        }
       }
     } catch (e) {
       debugPrint('CarPlay playFromMediaId Error: $e');
+    }
+  }
+
+  @override
+  Future<void> playFromSearch(String query, [Map<String, dynamic>? extras]) async {
+    try {
+      if (query.trim().isEmpty) {
+        final secs = await _fetchAutoHomeSections();
+        for (final sec in secs) {
+          for (final cat in sec.categories) {
+            if (cat.songs.isNotEmpty) {
+              await _appAudioService.playSongs(
+                cat.songs,
+                initialIndex: 0,
+                playlistName: cat.categoryName ?? 'Aruvi',
+                playlistId: cat.categoryId,
+              );
+              return;
+            }
+          }
+        }
+        return;
+      }
+      final results = await DatabaseService().searchApi(query.trim());
+      final songs = results['songs'] as List<AudioModel>? ?? [];
+      if (songs.isNotEmpty) {
+        await _appAudioService.playSongs(
+          songs,
+          initialIndex: 0,
+          playlistName: query.trim(),
+        );
+      }
+    } catch (e) {
+      debugPrint('CarPlay playFromSearch Error: $e');
     }
   }
 }

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'services/database_service.dart';
 import 'services/audio_service.dart';
+import 'services/carplay_audio_handler.dart';
 import 'models/audio_model.dart';
 import 'models/artist_category.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -116,6 +117,7 @@ class _SearchScreenState extends State<SearchScreen> {
       }
       
       await prefs.setStringList('recent_searches', current);
+      CarPlayAudioHandler.instance?.notifyRecentSearchesChanged();
       
       if (mounted) {
         setState(() {
@@ -133,6 +135,7 @@ class _SearchScreenState extends State<SearchScreen> {
       final current = prefs.getStringList('recent_searches') ?? [];
       current.remove(query);
       await prefs.setStringList('recent_searches', current);
+      CarPlayAudioHandler.instance?.notifyRecentSearchesChanged();
       
       if (mounted) {
         setState(() {
@@ -165,16 +168,41 @@ class _SearchScreenState extends State<SearchScreen> {
   static const _carplayChannel = MethodChannel('com.saalai.salaimusicapp/carplay');
 
   Future<void> _notifyCarPlayOfSearchResults(String query, List<AudioModel> songs, List<ArtistCategory> playlists) async {
+    CarPlayAudioHandler.instance?.updateActiveSearch(query, songs, playlists);
     try {
       final List<Map<String, dynamic>> songList = songs.map((s) => {
         'songId': (s.songId ?? '').toString(),
         'title': s.audioName ?? 'Unknown Title',
         'subtitle': s.displaySubtitle,
+        'imageUrl': AudioService.normalizeArtUri(s.imageUrl)?.toString() ?? '',
       }).toList();
 
-      final List<Map<String, dynamic>> playlistList = playlists.map((p) => {
-        'playlistId': (p.categoryId ?? '').toString(),
-        'title': p.categoryName ?? 'Playlist',
+      final List<Map<String, dynamic>> playlistList = playlists.map((p) {
+        String subtitle = 'Playlist';
+        if (p.songs.isNotEmpty) {
+          final first = p.songs.first;
+          for (final candidate in [
+            first.musicDirector,
+            first.singerName,
+            first.actorName,
+          ]) {
+            if (candidate != null && candidate.trim().isNotEmpty) {
+              subtitle = candidate.trim();
+              break;
+            }
+          }
+          if (subtitle == 'Playlist') {
+            subtitle = '${p.songs.length} Songs';
+          }
+        }
+        final rawCover = p.categoryImage ??
+            (p.songs.isNotEmpty ? p.songs.first.imageUrl : null);
+        return {
+          'playlistId': (p.categoryId ?? '').toString(),
+          'title': p.categoryName ?? 'Playlist',
+          'subtitle': subtitle,
+          'imageUrl': AudioService.normalizeArtUri(rawCover)?.toString() ?? '',
+        };
       }).toList();
 
       await _carplayChannel.invokeMethod('updateActiveSearch', {

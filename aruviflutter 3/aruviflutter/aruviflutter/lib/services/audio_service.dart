@@ -486,6 +486,29 @@ class AudioService extends ChangeNotifier {
     return clean;
   }
 
+  static Uri? normalizeArtUri(String? url) {
+    if (url == null || url.trim().isEmpty) return null;
+    String clean = url.trim();
+    if (clean.startsWith('android.resource://')) {
+      return Uri.tryParse(clean);
+    }
+    clean = clean.replaceAll('http://192.168.0.188:3000', 'https://aruvi.thirai.net');
+    clean = clean.replaceAll('https://192.168.0.188:3000', 'https://aruvi.thirai.net');
+    clean = clean.replaceAll('http://localhost:3000', 'https://aruvi.thirai.net');
+    clean = clean.replaceAll('https://localhost:3000', 'https://aruvi.thirai.net');
+    clean = clean.replaceAll('http://aruvi.thirai.net', 'https://aruvi.thirai.net');
+    if (clean.startsWith('/uploads/')) {
+      clean = 'https://aruvi.thirai.net$clean';
+    } else if (clean.startsWith('uploads/')) {
+      clean = 'https://aruvi.thirai.net/$clean';
+    }
+    if (!clean.startsWith('http://') && !clean.startsWith('https://')) {
+      return null;
+    }
+    clean = clean.replaceAll(' ', '%20');
+    return Uri.tryParse(clean);
+  }
+
   AudioSource _createAudioSource(AudioModel song, {String? localPath, String? fallbackArtworkUrl}) {
     Duration? songDuration;
     if (song.durationInMillis != null && song.durationInMillis! > 0) {
@@ -504,26 +527,14 @@ class AudioService extends ChangeNotifier {
       }
     }
 
-    String? validArtUrl;
-    if (song.imageUrl != null && song.imageUrl!.trim().isNotEmpty) {
-      final trimmed = song.imageUrl!.trim();
-      if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
-        validArtUrl = trimmed;
-      }
-    }
-    if (validArtUrl == null && fallbackArtworkUrl != null && fallbackArtworkUrl.trim().isNotEmpty) {
-      final trimmed = fallbackArtworkUrl.trim();
-      if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
-        validArtUrl = trimmed;
-      }
-    }
+    final artUri = normalizeArtUri(song.imageUrl) ?? normalizeArtUri(fallbackArtworkUrl);
 
     final mediaItem = MediaItem(
       id: song.songId?.toString() ?? song.audioName ?? 'unknown',
       album: song.categoryName ?? 'Unknown Album',
       title: song.audioName ?? 'Unknown Title',
       artist: song.displaySubtitle,
-      artUri: validArtUrl != null ? Uri.tryParse(validArtUrl) : null,
+      artUri: artUri,
       duration: songDuration,
     );
 
