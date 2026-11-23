@@ -355,10 +355,240 @@ class _DynamicTabState extends State<DynamicTab> {
     );
   }
 
+  Widget _buildRadioItem(ArtistCategory category) {
+    return GestureDetector(
+      onTapDown: (_) => PaletteCache.warmUp(category.categoryImage),
+      onTap: () async {
+        await Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (context) => PlaylistScreen(
+              title: category.categoryName ?? 'Unknown',
+              subtitle: category.songs.isNotEmpty ? '${category.songs.length} Songs • Radio' : 'Radio Station',
+              imageUrl: category.categoryImage ?? '',
+              categoryId: category.categoryId?.toString() ?? '',
+              songs: category.songs,
+            ),
+          ),
+        );
+        _fetchData();
+      },
+      child: Container(
+        width: 146,
+        margin: const EdgeInsets.only(right: 15),
+        padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+        decoration: BoxDecoration(
+          gradient: const LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [Color(0xFF231829), Color(0xFF141418)],
+          ),
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: Colors.white.withOpacity(0.10), width: 1),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFEB1C24).withOpacity(0.18),
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(color: const Color(0xFFEB1C24).withOpacity(0.55), width: 0.8),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: const [
+                      Icon(Icons.podcasts_rounded, color: Color(0xFFEB1C24), size: 11),
+                      SizedBox(width: 4),
+                      Text(
+                        'RADIO',
+                        style: TextStyle(
+                          color: Color(0xFFFF6B72),
+                          fontSize: 9.5,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: 0.7,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const Icon(Icons.graphic_eq_rounded, color: Colors.white38, size: 15),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.all(4),
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                border: Border.all(color: const Color(0xFFEB1C24).withOpacity(0.55), width: 1.5),
+              ),
+              child: SizedBox(
+                width: 88,
+                height: 88,
+                child: _buildImage(category.categoryImage, isCircle: true),
+              ),
+            ),
+            const SizedBox(height: 10),
+            AnimatedBuilder(
+              animation: AudioService().songOrStateChanged,
+              builder: (context, child) {
+                final isActive = AudioService().isCategoryActive(category);
+                return Text(
+                  category.categoryName ?? 'Unknown',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    color: isActive ? const Color(0xFFEB1C24) : Colors.white,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                  ),
+                );
+              },
+            ),
+            const SizedBox(height: 2),
+            Text(
+              category.songs.isNotEmpty ? 'Non-stop • ${category.songs.length} tracks' : 'Non-stop Radio',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                color: Color(0xFFAAAAAA),
+                fontSize: 10.5,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildWideSpotlightItem(ArtistCategory category) {
+    return GestureDetector(
+      onTapDown: (_) => PaletteCache.warmUp(category.categoryImage),
+      onTap: () async {
+        await Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (context) => PlaylistScreen(
+              title: category.categoryName ?? 'Unknown',
+              subtitle: category.songs.isNotEmpty ? '${category.songs.length} Songs' : 'Featured Mix',
+              imageUrl: category.categoryImage ?? '',
+              categoryId: category.categoryId?.toString() ?? '',
+              songs: category.songs,
+            ),
+          ),
+        );
+        _fetchData();
+      },
+      child: Container(
+        width: 215,
+        margin: const EdgeInsets.only(right: 15),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SizedBox(
+              width: 215,
+              height: 126,
+              child: Stack(
+                children: [
+                  Positioned.fill(
+                    child: _buildImage(category.categoryImage, borderRadius: 14),
+                  ),
+                  Positioned.fill(
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(14),
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: [
+                            Colors.transparent,
+                            Colors.black.withOpacity(0.55),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  Positioned(
+                    right: 10,
+                    bottom: 10,
+                    child: Container(
+                      width: 34,
+                      height: 34,
+                      decoration: const BoxDecoration(
+                        color: Color(0xFFEB1C24),
+                        shape: BoxShape.circle,
+                        boxShadow: [
+                          BoxShadow(color: Colors.black54, blurRadius: 6, offset: Offset(0, 2)),
+                        ],
+                      ),
+                      child: const Icon(Icons.play_arrow_rounded, color: Colors.white, size: 22),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 8),
+            AnimatedBuilder(
+              animation: AudioService().songOrStateChanged,
+              builder: (context, child) {
+                final isActive = AudioService().isCategoryActive(category);
+                final firstSong = category.songs.isNotEmpty ? category.songs.first : null;
+                final details = [
+                  firstSong?.musicDirector,
+                  firstSong?.actorName,
+                ].where((s) => s != null && s.trim().isNotEmpty).join(' • ');
+
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      category.categoryName ?? 'Unknown',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: isActive ? const Color(0xFFEB1C24) : Colors.white,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      details.isNotEmpty ? details : '${category.songs.length} Songs',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Color(0xFFAAAAAA),
+                        fontSize: 11,
+                      ),
+                    ),
+                  ],
+                );
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildSection(PlaylistSection section) {
     if (section.categories.isEmpty) return const SizedBox.shrink();
 
-    bool isGrid = section.layoutType == 3;
+    final bool isGrid = section.layoutType == 3;
+    final int rowStyle = section.layoutType;
+    final double rowHeight = rowStyle == 4
+        ? 202
+        : rowStyle == 5
+            ? 184
+            : rowStyle == 2
+                ? 176
+                : 215;
 
     return Padding(
       padding: const EdgeInsets.only(left: 15, bottom: 25, top: 10),
@@ -370,12 +600,16 @@ class _DynamicTabState extends State<DynamicTab> {
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text(
-                  section.sectionTitle ?? '',
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 18,
-                    fontWeight: FontWeight.w600,
+                Expanded(
+                  child: Text(
+                    section.sectionTitle ?? '',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 18,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                 ),
                 if (!isGrid)
@@ -426,13 +660,19 @@ class _DynamicTabState extends State<DynamicTab> {
             )
           else
             SizedBox(
-              height: 215,
+              height: rowHeight,
               child: ListView.builder(
                 scrollDirection: Axis.horizontal,
                 itemCount: section.categories.length,
                 itemBuilder: (context, index) {
                   final category = section.categories[index];
-                  if (category.adapterType == 2) {
+                  if (rowStyle == 4) {
+                    return _buildRadioItem(category);
+                  }
+                  if (rowStyle == 5) {
+                    return _buildWideSpotlightItem(category);
+                  }
+                  if (rowStyle == 2 || category.adapterType == 2) {
                     return _buildCircleItem(category);
                   }
                   return _buildSquareItem(category);

@@ -199,46 +199,29 @@ class _HomeArtistTabState extends State<HomeArtistTab> {
 
     return Padding(
       padding: const EdgeInsets.only(left: 14, right: 14, bottom: 25, top: 10),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if ((section.sectionTitle ?? '').trim().isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 14),
-              child: Text(
-                section.sectionTitle ?? '',
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 18,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ),
-          LayoutBuilder(
-            builder: (context, constraints) {
-              const crossAxisSpacing = 12.0;
-              final cardWidth = (constraints.maxWidth - (crossAxisSpacing * 2)) / 3;
-              final circleSize = (cardWidth * 0.86).clamp(82.0, 96.0);
-              final mainAxisExtent = circleSize + 44;
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          const crossAxisSpacing = 12.0;
+          final cardWidth = (constraints.maxWidth - (crossAxisSpacing * 2)) / 3;
+          final circleSize = (cardWidth * 0.86).clamp(82.0, 96.0);
+          final mainAxisExtent = circleSize + 44;
 
-              return GridView.builder(
-                padding: EdgeInsets.zero,
-                physics: const NeverScrollableScrollPhysics(),
-                shrinkWrap: true,
-                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                  crossAxisCount: 3,
-                  crossAxisSpacing: crossAxisSpacing,
-                  mainAxisSpacing: 16,
-                  mainAxisExtent: mainAxisExtent,
-                ),
-                itemCount: section.categories.length,
-                itemBuilder: (context, index) {
-                  return _buildRoundArtistCard(section.categories[index], circleSize);
-                },
-              );
+          return GridView.builder(
+            padding: EdgeInsets.zero,
+            physics: const NeverScrollableScrollPhysics(),
+            shrinkWrap: true,
+            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: 3,
+              crossAxisSpacing: crossAxisSpacing,
+              mainAxisSpacing: 16,
+              mainAxisExtent: mainAxisExtent,
+            ),
+            itemCount: section.categories.length,
+            itemBuilder: (context, index) {
+              return _buildRoundArtistCard(section.categories[index], circleSize);
             },
-          ),
-        ],
+          );
+        },
       ),
     );
   }
