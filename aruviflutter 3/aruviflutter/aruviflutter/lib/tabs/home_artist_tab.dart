@@ -161,14 +161,14 @@ class _HomeArtistTabState extends State<HomeArtistTab> {
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
-                  Text(
+              Text(
                     category.categoryName ?? 'Unknown',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     textAlign: TextAlign.center,
                     style: TextStyle(
                       color: isActive ? const Color(0xFFEB1C24) : Colors.white,
-                      fontSize: 13.5,
+                      fontSize: 12.5,
                       fontWeight: FontWeight.w600,
                     ),
                   ),
@@ -181,7 +181,7 @@ class _HomeArtistTabState extends State<HomeArtistTab> {
                       textAlign: TextAlign.center,
                       style: const TextStyle(
                         color: Color(0xFFAAAAAA),
-                        fontSize: 11,
+                        fontSize: 10.5,
                       ),
                     ),
                   ],
@@ -198,7 +198,7 @@ class _HomeArtistTabState extends State<HomeArtistTab> {
     if (section.categories.isEmpty) return const SizedBox.shrink();
 
     return Padding(
-      padding: const EdgeInsets.only(left: 15, right: 15, bottom: 25, top: 10),
+      padding: const EdgeInsets.only(left: 14, right: 14, bottom: 25, top: 10),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -216,19 +216,19 @@ class _HomeArtistTabState extends State<HomeArtistTab> {
             ),
           LayoutBuilder(
             builder: (context, constraints) {
-              const crossAxisSpacing = 16.0;
-              final cardWidth = (constraints.maxWidth - crossAxisSpacing) / 2;
-              final circleSize = (cardWidth * 0.68).clamp(106.0, 122.0);
-              final mainAxisExtent = circleSize + 48;
+              const crossAxisSpacing = 12.0;
+              final cardWidth = (constraints.maxWidth - (crossAxisSpacing * 2)) / 3;
+              final circleSize = (cardWidth * 0.86).clamp(82.0, 96.0);
+              final mainAxisExtent = circleSize + 44;
 
               return GridView.builder(
                 padding: EdgeInsets.zero,
                 physics: const NeverScrollableScrollPhysics(),
                 shrinkWrap: true,
                 gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                  crossAxisCount: 2,
+                  crossAxisCount: 3,
                   crossAxisSpacing: crossAxisSpacing,
-                  mainAxisSpacing: 18,
+                  mainAxisSpacing: 16,
                   mainAxisExtent: mainAxisExtent,
                 ),
                 itemCount: section.categories.length,
@@ -248,9 +248,9 @@ class _HomeArtistTabState extends State<HomeArtistTab> {
       PlaylistSection(
         sectionTitle: '████████',
         layoutType: 2,
-        categories: List.generate(6, (index) => ArtistCategory(
+        categories: List.generate(9, (index) => ArtistCategory(
           categoryId: index.toString(),
-          categoryName: '██████████',
+          categoryName: '████████',
           categoryImage: '',
           songs: [],
         )),
