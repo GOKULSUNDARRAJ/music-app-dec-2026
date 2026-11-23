@@ -126,7 +126,7 @@ class _HomeArtistTabState extends State<HomeArtistTab> {
     );
   }
 
-  Widget _buildTwoColumnSquareCard(ArtistCategory category) {
+  Widget _buildRoundArtistCard(ArtistCategory category, double circleSize) {
     return GestureDetector(
       onTapDown: (_) => PaletteCache.warmUp(category.categoryImage),
       onTap: () async {
@@ -146,48 +146,39 @@ class _HomeArtistTabState extends State<HomeArtistTab> {
         _fetchArtistData();
       },
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.center,
         children: [
-          AspectRatio(
-            aspectRatio: 1.0,
-            child: _buildImage(category.categoryImage, borderRadius: 12),
+          SizedBox(
+            width: circleSize,
+            height: circleSize,
+            child: _buildImage(category.categoryImage, isCircle: true),
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 9),
           AnimatedBuilder(
             animation: AudioService().songOrStateChanged,
             builder: (context, child) {
               final isActive = AudioService().isCategoryActive(category);
-              final firstSong = category.songs.isNotEmpty ? category.songs.first : null;
-              final details = [
-                firstSong?.musicDirector,
-                firstSong?.actorName,
-                firstSong?.movieName,
-              ].where((s) => s != null && s.trim().isNotEmpty).join(' • ');
-              final subtitleText = details.isNotEmpty
-                  ? details
-                  : (category.songs.isNotEmpty ? '${category.songs.length} Songs' : '');
-
               return Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+                crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
                   Text(
                     category.categoryName ?? 'Unknown',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.start,
+                    textAlign: TextAlign.center,
                     style: TextStyle(
                       color: isActive ? const Color(0xFFEB1C24) : Colors.white,
-                      fontSize: 14,
+                      fontSize: 13.5,
                       fontWeight: FontWeight.w600,
                     ),
                   ),
-                  if (subtitleText.isNotEmpty) ...[
+                  if (category.songs.isNotEmpty) ...[
                     const SizedBox(height: 2),
                     Text(
-                      subtitleText,
-                      maxLines: 2,
+                      '${category.songs.length} Songs',
+                      maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      textAlign: TextAlign.start,
+                      textAlign: TextAlign.center,
                       style: const TextStyle(
                         color: Color(0xFFAAAAAA),
                         fontSize: 11,
@@ -227,7 +218,8 @@ class _HomeArtistTabState extends State<HomeArtistTab> {
             builder: (context, constraints) {
               const crossAxisSpacing = 16.0;
               final cardWidth = (constraints.maxWidth - crossAxisSpacing) / 2;
-              final mainAxisExtent = cardWidth + 64;
+              final circleSize = (cardWidth * 0.68).clamp(106.0, 122.0);
+              final mainAxisExtent = circleSize + 48;
 
               return GridView.builder(
                 padding: EdgeInsets.zero,
@@ -241,7 +233,7 @@ class _HomeArtistTabState extends State<HomeArtistTab> {
                 ),
                 itemCount: section.categories.length,
                 itemBuilder: (context, index) {
-                  return _buildTwoColumnSquareCard(section.categories[index]);
+                  return _buildRoundArtistCard(section.categories[index], circleSize);
                 },
               );
             },
