@@ -9,7 +9,6 @@ import '../models/home_response.dart';
 import '../models/playlist_section.dart';
 import '../models/artist_category.dart';
 import '../playlist_screen.dart';
-import '../section_see_all_screen.dart';
 import '../services/audio_service.dart';
 import '../services/database_service.dart';
 import 'package:shimmer/shimmer.dart';
@@ -127,7 +126,7 @@ class _HomeArtistTabState extends State<HomeArtistTab> {
     );
   }
 
-  Widget _buildGridCardItem(ArtistCategory category) {
+  Widget _buildTwoColumnSquareCard(ArtistCategory category) {
     return GestureDetector(
       onTapDown: (_) => PaletteCache.warmUp(category.categoryImage),
       onTap: () async {
@@ -146,212 +145,60 @@ class _HomeArtistTabState extends State<HomeArtistTab> {
         );
         _fetchArtistData();
       },
-      child: Container(
-        decoration: BoxDecoration(
-          color: const Color(0xFF1E1E1E),
-          borderRadius: BorderRadius.circular(6),
-        ),
-        child: Row(
-          children: [
-            SizedBox(
-              width: 55,
-              height: 55,
-              child: ClipRRect(
-                borderRadius: const BorderRadius.only(
-                  topLeft: Radius.circular(6),
-                  bottomLeft: Radius.circular(6),
-                ),
-                child: _buildImage(category.categoryImage, borderRadius: 0),
-              ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          AspectRatio(
+            aspectRatio: 1.0,
+            child: _buildImage(category.categoryImage, borderRadius: 12),
+          ),
+          const SizedBox(height: 8),
+          AnimatedBuilder(
+            animation: AudioService().songOrStateChanged,
+            builder: (context, child) {
+              final isActive = AudioService().isCategoryActive(category);
+              final firstSong = category.songs.isNotEmpty ? category.songs.first : null;
+              final details = [
+                firstSong?.musicDirector,
+                firstSong?.actorName,
+                firstSong?.movieName,
+              ].where((s) => s != null && s.trim().isNotEmpty).join(' • ');
+              final subtitleText = details.isNotEmpty
+                  ? details
+                  : (category.songs.isNotEmpty ? '${category.songs.length} Songs' : '');
+
+              return Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  AnimatedBuilder(
-                    animation: AudioService().songOrStateChanged,
-                    builder: (context, child) {
-                      final isActive = AudioService().isCategoryActive(category);
-                      return Text(
-                        category.categoryName ?? 'Unknown',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: isActive ? const Color(0xFFEB1C24) : Colors.white,
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      );
-                    }
+                  Text(
+                    category.categoryName ?? 'Unknown',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.start,
+                    style: TextStyle(
+                      color: isActive ? const Color(0xFFEB1C24) : Colors.white,
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
-                  if (category.songs.isNotEmpty) ...[
+                  if (subtitleText.isNotEmpty) ...[
                     const SizedBox(height: 2),
                     Text(
-                      '${category.songs.length} Songs',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: Color(0xFFAAAAAA),
-                        fontSize: 10,
-                      ),
-                    ),
-                  ]
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildSquareItem(ArtistCategory category) {
-    double size = 135;
-    return GestureDetector(
-      onTapDown: (_) => PaletteCache.warmUp(category.categoryImage),
-      onTap: () async {
-        await Navigator.push(
-          context,
-          MaterialPageRoute(
-            builder: (context) => PlaylistScreen(
-              title: category.categoryName ?? 'Unknown',
-              subtitle: category.songs.isNotEmpty ? '${category.songs.length} Songs' : 'Album',
-              imageUrl: category.categoryImage ?? '',
-              categoryId: category.categoryId?.toString() ?? '',
-              songs: category.songs,
-              isArtist: true,
-            ),
-          ),
-        );
-        _fetchArtistData();
-      },
-      child: Container(
-        width: size,
-        margin: const EdgeInsets.only(right: 15),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            SizedBox(
-              width: size,
-              height: size,
-              child: _buildImage(category.categoryImage, borderRadius: 12),
-            ),
-            const SizedBox(height: 8),
-            AnimatedBuilder(
-              animation: AudioService().songOrStateChanged,
-              builder: (context, child) {
-                final isActive = AudioService().isCategoryActive(category);
-                     
-                final firstSong = category.songs.isNotEmpty ? category.songs.first : null;
-                final details = [
-                  firstSong?.musicDirector,
-                  firstSong?.actorName,
-                  firstSong?.movieName,
-                ].where((s) => s != null && s.trim().isNotEmpty).join(' • ');
-
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      category.categoryName ?? 'Unknown',
-                      maxLines: 1,
+                      subtitleText,
+                      maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       textAlign: TextAlign.start,
-                      style: TextStyle(
-                        color: isActive ? const Color(0xFFEB1C24) : Colors.white,
-                        fontSize: 14,
-                        fontWeight: FontWeight.w500,
+                      style: const TextStyle(
+                        color: Color(0xFFAAAAAA),
+                        fontSize: 11,
                       ),
                     ),
-                    if (details.isNotEmpty) ...[
-                      const SizedBox(height: 2),
-                      Text(
-                        details,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        textAlign: TextAlign.start,
-                        style: const TextStyle(
-                          color: Color(0xFFAAAAAA),
-                          fontSize: 11,
-                        ),
-                      ),
-                    ],
                   ],
-                );
-              }
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildCircleItem(ArtistCategory category) {
-    double size = 120;
-    return GestureDetector(
-      onTapDown: (_) => PaletteCache.warmUp(category.categoryImage),
-      onTap: () async {
-        await Navigator.push(
-          context,
-          MaterialPageRoute(
-            builder: (context) => PlaylistScreen(
-              title: category.categoryName ?? 'Unknown',
-              subtitle: 'Artist',
-              imageUrl: category.categoryImage ?? '',
-              categoryId: category.categoryId?.toString() ?? '',
-              songs: category.songs,
-              isArtist: true,
-            ),
+                ],
+              );
+            },
           ),
-        );
-        _fetchArtistData();
-      },
-      child: Container(
-        width: size,
-        margin: const EdgeInsets.only(right: 15),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: [
-            SizedBox(
-              width: size,
-              height: size,
-              child: _buildImage(category.categoryImage, isCircle: true),
-            ),
-            const SizedBox(height: 10),
-            AnimatedBuilder(
-              animation: AudioService().songOrStateChanged,
-              builder: (context, child) {
-                final isActive = AudioService().isCategoryActive(category);
-                return Text(
-                  category.categoryName ?? 'Unknown',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    color: isActive ? const Color(0xFFEB1C24) : Colors.white,
-                    fontSize: 14,
-                    fontWeight: FontWeight.w600,
-                  ),
-                );
-              }
-            ),
-            if (category.songs.isNotEmpty) ...[
-              const SizedBox(height: 2),
-              Text(
-                '${category.songs.length} Songs',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                textAlign: TextAlign.center,
-                style: const TextStyle(
-                  color: Color(0xFFAAAAAA),
-                  fontSize: 11,
-                ),
-              ),
-            ]
-          ],
-        ),
+        ],
       ),
     );
   }
@@ -359,87 +206,46 @@ class _HomeArtistTabState extends State<HomeArtistTab> {
   Widget _buildSection(PlaylistSection section) {
     if (section.categories.isEmpty) return const SizedBox.shrink();
 
-    bool isGrid = section.layoutType == 3;
-
     return Padding(
-      padding: const EdgeInsets.only(left: 15, bottom: 25, top: 10),
+      padding: const EdgeInsets.only(left: 15, right: 15, bottom: 25, top: 10),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Padding(
-            padding: const EdgeInsets.only(right: 15, bottom: 12),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text(
-                  section.sectionTitle ?? '',
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 18,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                if (!isGrid)
-                  GestureDetector(
-                    onTap: () {
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (context) => SectionSeeAllScreen(section: section),
-                        ),
-                      );
-                    },
-                    child: Row(
-                      children: const [
-                        Text(
-                          'See All',
-                          style: TextStyle(
-                            color: Color(0xFFEB1C24),
-                            fontSize: 13,
-                            fontWeight: FontWeight.w500,
-                          ),
-                        ),
-                        Icon(Icons.chevron_right, color: Color(0xFFEB1C24), size: 16),
-                      ],
-                    ),
-                  ),
-              ],
-            ),
-          ),
-          if (isGrid)
+          if ((section.sectionTitle ?? '').trim().isNotEmpty)
             Padding(
-              padding: const EdgeInsets.only(right: 15),
-              child: GridView.builder(
+              padding: const EdgeInsets.only(bottom: 14),
+              child: Text(
+                section.sectionTitle ?? '',
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 18,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              const crossAxisSpacing = 16.0;
+              final cardWidth = (constraints.maxWidth - crossAxisSpacing) / 2;
+              final mainAxisExtent = cardWidth + 64;
+
+              return GridView.builder(
                 padding: EdgeInsets.zero,
                 physics: const NeverScrollableScrollPhysics(),
                 shrinkWrap: true,
-                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                   crossAxisCount: 2,
-                  childAspectRatio: 2.8,
-                  crossAxisSpacing: 10,
-                  mainAxisSpacing: 10,
+                  crossAxisSpacing: crossAxisSpacing,
+                  mainAxisSpacing: 18,
+                  mainAxisExtent: mainAxisExtent,
                 ),
                 itemCount: section.categories.length,
                 itemBuilder: (context, index) {
-                  return _buildGridCardItem(section.categories[index]);
+                  return _buildTwoColumnSquareCard(section.categories[index]);
                 },
-              ),
-            )
-          else
-            SizedBox(
-              height: 215,
-              child: ListView.builder(
-                scrollDirection: Axis.horizontal,
-                itemCount: section.categories.length,
-                itemBuilder: (context, index) {
-                  final category = section.categories[index];
-                  if (category.adapterType == 2) {
-                    return _buildCircleItem(category);
-                  }
-                  return _buildSquareItem(category);
-                },
-              ),
-            ),
+              );
+            },
+          ),
         ],
       ),
     );
@@ -448,31 +254,11 @@ class _HomeArtistTabState extends State<HomeArtistTab> {
   Widget _buildShimmerLoading() {
     final List<PlaylistSection> dummySections = [
       PlaylistSection(
-        sectionTitle: '████████████',
-        layoutType: 3,
-        categories: List.generate(4, (index) => ArtistCategory(
+        sectionTitle: '████████',
+        layoutType: 2,
+        categories: List.generate(6, (index) => ArtistCategory(
           categoryId: index.toString(),
-          categoryName: '████████',
-          categoryImage: '',
-          songs: [],
-        )),
-      ),
-      PlaylistSection(
-        sectionTitle: '████████████████',
-        layoutType: 1,
-        categories: List.generate(4, (index) => ArtistCategory(
-          categoryId: index.toString(),
-          categoryName: '████████',
-          categoryImage: '',
-          songs: [],
-        )),
-      ),
-      PlaylistSection(
-        sectionTitle: '████████████████',
-        layoutType: 1,
-        categories: List.generate(4, (index) => ArtistCategory(
-          categoryId: index.toString(),
-          categoryName: '████████',
+          categoryName: '██████████',
           categoryImage: '',
           songs: [],
         )),
