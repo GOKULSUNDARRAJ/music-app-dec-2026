@@ -43,11 +43,17 @@ class CarPlayAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandle
     _channel.setMethodCallHandler((call) async {
       switch (call.method) {
         case 'getHomeData':
+          _refreshCarSessionOnReentry();
           return await _handleGetHomeData();
         case 'getRecentsData':
+          _refreshCarSessionOnReentry();
           return await _handleGetRecentsData();
         case 'getLibraryData':
           return await _handleGetLibraryData();
+        case 'refreshNowPlaying':
+          _syncActiveMediaItem(force: true);
+          _broadcastState(_player.playbackEvent);
+          return true;
         case 'getPlaylistSongs':
           final playlistId = call.arguments['playlistId']?.toString() ?? '';
           return await _handleGetPlaylistSongs(playlistId);
@@ -429,101 +435,195 @@ class CarPlayAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandle
     }
   }
 
-  void _init() {
-    if (_initialized) return;
-    _initialized = true;
+  DateTime _lastReentryRefresh = DateTime.fromMillisecondsSinceEpoch(0);
+  String _lastQueueSignature = '';
 
-    // Broadcast playback state changes from just_audio
-    _player.playbackEventStream.listen(_broadcastState);
-    _player.playerStateStream.listen((_) => _broadcastState(_player.playbackEvent));
-    
-    // Broadcast current media item changes
-    _player.sequenceStateStream.listen((sequenceState) {
-      if (sequenceState == null) return;
-      if (!_appAudioService.isAdPlaying) {
-        final currentItem = sequenceState.currentSource;
-        if (currentItem != null && currentItem.tag is MediaItem) {
-          mediaItem.add(currentItem.tag as MediaItem);
-        }
-      }
-    });
-
-    // Dynamically update duration of the current mediaItem as soon as just_audio resolves it
-    _player.durationStream.listen((duration) {
-      if (duration != null && !_appAudioService.isAdPlaying) {
-        final current = mediaItem.value;
-        if (current != null && (current.duration == null || current.duration != duration)) {
-          mediaItem.add(current.copyWith(duration: duration));
-        }
-      }
-    });
-
-    _appAudioService.addListener(_onAppAudioServiceChanged);
-    _onAppAudioServiceChanged();
+  void _refreshCarSessionOnReentry() {
+    final now = DateTime.now();
+    if (now.difference(_lastReentryRefresh).inMilliseconds < 1200) return;
+    _lastReentryRefresh = now;
+    _syncActiveMediaItem(force: true);
+    _broadcastState(_player.playbackEvent);
   }
 
-  void _onAppAudioServiceChanged() {
-    _updateQueue();
-    
+  Duration? _parseSongDuration(AudioModel? song) {
+    if (song == null) return null;
+    if (song.durationInMillis != null && song.durationInMillis! > 0) {
+      return Duration(milliseconds: song.durationInMillis!);
+    }
+    if (song.duration != null && song.duration!.isNotEmpty) {
+      final parts = song.duration!.split(':');
+      if (parts.length == 2) {
+        final minutes = int.tryParse(parts[0]) ?? 0;
+        final seconds = int.tryParse(parts[1]) ?? 0;
+        final d = Duration(minutes: minutes, seconds: seconds);
+        if (d > Duration.zero) return d;
+      } else if (parts.length == 3) {
+        final hours = int.tryParse(parts[0]) ?? 0;
+        final minutes = int.tryParse(parts[1]) ?? 0;
+        final seconds = int.tryParse(parts[2]) ?? 0;
+        final d = Duration(hours: hours, minutes: minutes, seconds: seconds);
+        if (d > Duration.zero) return d;
+      }
+    }
+    return null;
+  }
+
+  Duration? _resolveActiveDuration(MediaItem baseItem) {
+    final playerDur = _player.duration;
+    if (playerDur != null && playerDur > Duration.zero) {
+      return playerDur;
+    }
+    if (baseItem.duration != null && baseItem.duration! > Duration.zero) {
+      return baseItem.duration;
+    }
+    final existing = mediaItem.value;
+    if (existing != null &&
+        existing.id == baseItem.id &&
+        existing.duration != null &&
+        existing.duration! > Duration.zero) {
+      return existing.duration;
+    }
+    final fallbackDur = _parseSongDuration(_appAudioService.currentSong);
+    if (fallbackDur != null && fallbackDur > Duration.zero) {
+      return fallbackDur;
+    }
+    return null;
+  }
+
+  void _syncActiveMediaItem({bool force = false}) {
     if (_appAudioService.isAdPlaying) {
       final ad = _appAudioService.currentAd;
       final adController = _appAudioService.adVideoController;
-      
+      final adDur = adController?.value.duration;
+
       final media = MediaItem(
         id: 'ad_${ad?.id ?? "0"}',
         album: 'Advertisement',
         title: ad?.adTitle ?? 'Sponsored Advertisement',
         artist: 'Sponsor',
-        duration: adController?.value.duration,
+        duration: (adDur != null && adDur > Duration.zero) ? adDur : null,
         artUri: _safeArtUri(ad?.imageUrl),
       );
-      
-      if (mediaItem.value?.id != media.id) {
+
+      final cur = mediaItem.value;
+      if (force || cur?.id != media.id || cur?.duration != media.duration) {
         mediaItem.add(media);
       }
-    } else {
-      final currentItem = _player.sequenceState?.currentSource;
-      if (currentItem != null && currentItem.tag is MediaItem) {
-        final currentMedia = currentItem.tag as MediaItem;
-        if (mediaItem.value?.id != currentMedia.id) {
-          mediaItem.add(currentMedia);
-          notifyTreeChanged('recents');
-          _notifyNativeCarPlay('reloadRecents');
-        }
+      return;
+    }
+
+    MediaItem? baseMedia;
+    final currentSource = _player.sequenceState?.currentSource;
+    if (currentSource != null && currentSource.tag is MediaItem) {
+      baseMedia = currentSource.tag as MediaItem;
+    } else if (_appAudioService.currentSong != null) {
+      final s = _appAudioService.currentSong!;
+      baseMedia = MediaItem(
+        id: s.songId?.toString() ?? s.audioName ?? 'unknown',
+        album: s.categoryName ?? 'Unknown Album',
+        title: s.audioName ?? 'Unknown Title',
+        artist: s.displaySubtitle,
+        artUri: _safeArtUri(s.imageUrl),
+        duration: _parseSongDuration(s),
+      );
+    }
+
+    if (baseMedia == null) return;
+
+    final resolvedDuration = _resolveActiveDuration(baseMedia);
+    final candidate = (resolvedDuration != null && baseMedia.duration != resolvedDuration)
+        ? baseMedia.copyWith(duration: resolvedDuration)
+        : baseMedia;
+
+    final cur = mediaItem.value;
+    final bool songChanged = cur?.id != candidate.id;
+    final bool metadataChanged = songChanged ||
+        cur?.duration != candidate.duration ||
+        cur?.title != candidate.title ||
+        cur?.artist != candidate.artist ||
+        cur?.artUri != candidate.artUri;
+
+    if (metadataChanged || force) {
+      mediaItem.add(candidate);
+      if (songChanged) {
+        notifyTreeChanged('recents');
+        _notifyNativeCarPlay('reloadRecents');
       }
     }
-    
+  }
+
+  void _init() {
+    if (_initialized) return;
+    _initialized = true;
+
+    // Broadcast playback state and ensure duration stays attached on every player event
+    _player.playbackEventStream.listen((event) {
+      _syncActiveMediaItem();
+      _broadcastState(event);
+    });
+    _player.playerStateStream.listen((_) {
+      _syncActiveMediaItem();
+      _broadcastState(_player.playbackEvent);
+    });
+
+    // Broadcast current media item changes without ever stripping resolved duration
+    _player.sequenceStateStream.listen((sequenceState) {
+      if (sequenceState == null) return;
+      _syncActiveMediaItem();
+      _broadcastState(_player.playbackEvent);
+    });
+
+    // Dynamically update duration of the current mediaItem as soon as just_audio resolves it
+    _player.durationStream.listen((duration) {
+      if (duration != null && duration > Duration.zero) {
+        _syncActiveMediaItem();
+        _broadcastState(_player.playbackEvent);
+      }
+    });
+
+    // Keep CarPlay & Android Auto seek bar and elapsed timer synced once per second & on seeks
+    int lastBroadcastPosMs = -2000;
+    _player.positionStream.listen((pos) {
+      final posMs = pos.inMilliseconds;
+      if ((posMs - lastBroadcastPosMs).abs() >= 1000) {
+        lastBroadcastPosMs = posMs;
+        _syncActiveMediaItem();
+        _broadcastState(_player.playbackEvent);
+      }
+    });
+
+    _appAudioService.songOrStateChanged.addListener(_onAppAudioServiceChanged);
+    _onAppAudioServiceChanged();
+  }
+
+  void _onAppAudioServiceChanged() {
+    _updateQueue();
+    _syncActiveMediaItem();
     _broadcastState(_player.playbackEvent);
   }
 
   void _updateQueue() {
-    final queueItems = _appAudioService.queue.map((song) {
-      Duration? songDuration;
-      if (song.durationInMillis != null && song.durationInMillis! > 0) {
-        songDuration = Duration(milliseconds: song.durationInMillis!);
-      } else if (song.duration != null && song.duration!.isNotEmpty) {
-        final parts = song.duration!.split(':');
-        if (parts.length == 2) {
-          final minutes = int.tryParse(parts[0]) ?? 0;
-          final seconds = int.tryParse(parts[1]) ?? 0;
-          songDuration = Duration(minutes: minutes, seconds: seconds);
-        } else if (parts.length == 3) {
-          final hours = int.tryParse(parts[0]) ?? 0;
-          final minutes = int.tryParse(parts[1]) ?? 0;
-          final seconds = int.tryParse(parts[2]) ?? 0;
-          songDuration = Duration(hours: hours, minutes: minutes, seconds: seconds);
-        }
-      }
-      return MediaItem(
-        id: song.songId ?? '',
-        album: song.categoryName ?? 'Unknown Album',
-        title: song.audioName ?? 'Unknown Title',
-        artist: song.displaySubtitle,
-        artUri: _safeArtUri(song.imageUrl),
-        duration: songDuration,
-        extras: {'url': song.audioUrl},
+    final queueSongs = _appAudioService.queue;
+    final sig = queueSongs.map((s) => s.songId ?? '').join(',');
+    if (sig == _lastQueueSignature) return;
+    _lastQueueSignature = sig;
+
+    final List<MediaItem> queueItems = [];
+    for (int i = 0; i < queueSongs.length; i++) {
+      final song = queueSongs[i];
+      queueItems.add(
+        MediaItem(
+          id: 'queue_${i}_${song.songId ?? i}',
+          album: song.categoryName ?? 'Unknown Album',
+          title: song.audioName ?? 'Unknown Title',
+          artist: song.displaySubtitle,
+          artUri: _safeArtUri(song.imageUrl),
+          duration: _parseSongDuration(song),
+          extras: {'url': song.audioUrl},
+        ),
       );
-    }).toList();
+    }
     queue.add(queueItems);
   }
 
@@ -629,7 +729,11 @@ class CarPlayAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandle
   Future<void> pause() => _appAudioService.pause();
 
   @override
-  Future<void> seek(Duration position) => _player.seek(position);
+  Future<void> seek(Duration position) async {
+    await _appAudioService.seek(position);
+    _syncActiveMediaItem();
+    _broadcastState(_player.playbackEvent);
+  }
 
   @override
   Future<void> stop() => _appAudioService.pause();
@@ -802,6 +906,7 @@ class CarPlayAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandle
   @override
   Future<List<MediaItem>> getChildren(String parentMediaId, [Map<String, dynamic>? options]) async {
     try {
+      _refreshCarSessionOnReentry();
       if (parentMediaId == AudioService.browsableRootId) {
         return [
           MediaItem(

@@ -8,7 +8,7 @@ import CarPlay
 import Flutter
 
 @objc(CarPlaySceneDelegate)
-final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate {
+final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate, CPInterfaceControllerDelegate {
 
     private var interfaceController: CPInterfaceController?
     private weak var registeredChannel: FlutterMethodChannel?
@@ -156,6 +156,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         let tabBar = CPTabBarTemplate(templates: allowedTabs)
         tabBarTemplate = tabBar
 
+        interfaceController.delegate = self
         interfaceController.setRootTemplate(tabBar, animated: false) { _, error in
             if let error = error {
                 print("CARPLAY ROOT TEMPLATE ERROR: \(error)")
@@ -166,6 +167,17 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         CPNowPlayingTemplate.shared.updateNowPlayingButtons([])
 
         reloadAllTabs()
+        invokeFlutter(method: "refreshNowPlaying", retriesLeft: 2) { _ in }
+    }
+
+    func sceneDidBecomeActive(_ scene: UIScene) {
+        invokeFlutter(method: "refreshNowPlaying", retriesLeft: 2) { _ in }
+    }
+
+    func templateWillAppear(_ aTemplate: CPTemplate, animated: Bool) {
+        if aTemplate is CPNowPlayingTemplate {
+            invokeFlutter(method: "refreshNowPlaying", retriesLeft: 1) { _ in }
+        }
     }
 
     func templateApplicationScene(
