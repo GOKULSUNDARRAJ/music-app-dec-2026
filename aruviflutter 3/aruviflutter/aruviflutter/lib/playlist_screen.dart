@@ -55,6 +55,9 @@ class PlaylistScreen extends StatefulWidget {
   /// Shared in-memory category pool so "More like this" renders in 0ms without network loading.
   static final Map<String, ArtistCategory> _cachedCategories = {};
 
+  /// Notifies HomeAllTab & DynamicTab to refresh immediately when a playlist is published/unpublished.
+  static final ValueNotifier<int> communityPlaylistsChanged = ValueNotifier<int>(0);
+
   static void cacheSections(List<PlaylistSection> sections) {
     _cachedCategories.clear();
     for (final section in sections) {
@@ -82,6 +85,13 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
   Offset? _lastAlbumDoubleTapGlobalPos;
   bool _isAddedToPlaylist = false;
   bool _isLoadingPlaylistStatus = true;
+
+  // Custom Playlist Public Publish State
+  bool _canPublishPlaylist = false;
+  bool _isPublished = false;
+  bool _isTogglingPublish = false;
+  String _clientPlaylistKey = '';
+  String? _publishedCategoryId;
   
   late List<AudioModel> _songs;
 
@@ -126,6 +136,15 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
   void initState() {
     super.initState();
     _songs = List.from(widget.songs);
+    final bool isOwnedCustom = !widget.isArtist &&
+        !widget.categoryId.startsWith('blend_') &&
+        widget.categoryId != 'liked_playlist' &&
+        (widget.isCustomPlaylist ||
+            widget.categoryId.startsWith('custom_') ||
+            widget.categoryId.startsWith('dj_') ||
+            widget.categoryId.startsWith('cat_playlist_'));
+    _canPublishPlaylist = isOwnedCustom;
+    _clientPlaylistKey = widget.categoryId;
     final playlistArt = widget.imageUrl.trim();
     if (playlistArt.isNotEmpty) {
       for (var s in _songs) {
@@ -242,10 +261,16 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
     // 2. Read SharedPreferences once and compute custom order, like status, and playlist status
     bool liked = _isLiked;
     bool addedToPlaylist = _isAddedToPlaylist;
+    bool savedPublished = _isPublished;
+    String? savedPublishedCatId = _publishedCategoryId;
     List<AudioModel> orderedSongs = _songs;
 
     try {
       final prefs = await SharedPreferences.getInstance();
+      if (_canPublishPlaylist) {
+        savedPublished = prefs.getBool('published_playlist_${widget.categoryId}') ?? false;
+        savedPublishedCatId = prefs.getString('published_cat_id_${widget.categoryId}');
+      }
       final customOrder = prefs.getStringList('custom_order_${widget.categoryId}');
       if (customOrder != null && customOrder.isNotEmpty) {
         orderedSongs = List.from(_songs);
@@ -320,6 +345,8 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
       _isLoadingLike = false;
       _isAddedToPlaylist = addedToPlaylist;
       _isLoadingPlaylistStatus = false;
+      _isPublished = savedPublished;
+      _publishedCategoryId = savedPublishedCatId;
       _localPlaylistCoverPath = localPlaylistCover;
       _localSongCoverPaths = localSongCovers;
       _downloadedSongIds = allDownloaded;
@@ -331,6 +358,9 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
 
     // 4. Fire non-blocking background tasks after UI is settled
     _recordRecentPlay();
+    if (!widget.isArtist && !widget.categoryId.startsWith('blend_') && widget.categoryId != 'liked_playlist') {
+      _checkPublishStatusFromServer();
+    }
     if (_recommendedPlaylists == null || _recommendedPlaylists!.isEmpty) {
       _fetchRecommendedPlaylists();
     }
@@ -1556,14 +1586,357 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
   }
 
   void _sharePlaylist() {
+    final effectiveShareId = (_isPublished &&
+            _publishedCategoryId != null &&
+            _publishedCategoryId!.isNotEmpty)
+        ? _publishedCategoryId!
+        : widget.categoryId;
     final playlistLink = DeepLinkService.buildPlaylistLink(
-      categoryId: widget.categoryId,
+      categoryId: effectiveShareId,
       title: widget.title,
       imageUrl: widget.imageUrl,
     );
     SharePlus.instance.share(
       ShareParams(
         text: 'Check out the playlist "${widget.title}" on Aruvi:\n$playlistLink',
+      ),
+    );
+  }
+
+  Future<void> _checkPublishStatusFromServer() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final token = prefs.getString('access_token') ?? '';
+      if (token.isEmpty) return;
+      final authHeader = token.startsWith('Bearer ') ? token : 'Bearer $token';
+
+      final bool isLocalKey = widget.categoryId.startsWith('custom_') ||
+          widget.categoryId.startsWith('dj_') ||
+          widget.categoryId.startsWith('cat_playlist_');
+      final queryParams = <String, String>{
+        'categoryId': widget.categoryId,
+        if (isLocalKey) 'clientPlaylistKey': widget.categoryId,
+      };
+      final uri = Uri.parse('http://aruvi.thirai.net/api/playlist/publish-status')
+          .replace(queryParameters: queryParams);
+
+      final response = await http.get(uri, headers: {'Authorization': authHeader});
+      if (response.statusCode == 200) {
+        final data = json.decode(response.body);
+        if (data is Map && data['status'] == true) {
+          final bool isOwner = data['isOwner'] == true;
+          final bool isPub = data['isPublished'] == true;
+          final String? pubCatId = data['publishedCategoryId']?.toString();
+          final String? serverKey = data['clientPlaylistKey']?.toString();
+
+          if (isOwner) {
+            final effectiveKey = (serverKey != null && serverKey.isNotEmpty)
+                ? serverKey
+                : _clientPlaylistKey;
+            await prefs.setBool('published_playlist_$effectiveKey', isPub);
+            if (pubCatId != null && pubCatId.isNotEmpty) {
+              await prefs.setString('published_cat_id_$effectiveKey', pubCatId);
+            }
+            if (mounted) {
+              setState(() {
+                _canPublishPlaylist = true;
+                _isPublished = isPub;
+                _publishedCategoryId = pubCatId;
+                if (effectiveKey.isNotEmpty) {
+                  _clientPlaylistKey = effectiveKey;
+                }
+              });
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                _measureAnchorTop();
+              });
+            }
+          }
+        }
+      }
+    } catch (e) {
+      debugPrint('Failed to check publish status: $e');
+    }
+  }
+
+  Future<void> _togglePublishPlaylist(bool nextPublished) async {
+    if (_isTogglingPublish) return;
+
+    if (nextPublished && _songs.isEmpty) {
+      ScaffoldMessenger.of(context).clearSnackBars();
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Please add at least 1 song before publishing this playlist.'),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      return;
+    }
+
+    final prefs = await SharedPreferences.getInstance();
+    final token = prefs.getString('access_token') ?? '';
+    if (token.isEmpty) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Please log in to publish your playlist.'),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
+      return;
+    }
+
+    setState(() {
+      _isPublished = nextPublished;
+      _isTogglingPublish = true;
+    });
+
+    if (nextPublished) {
+      await _syncPublishToBackend(showFeedback: true);
+    } else {
+      try {
+        final authHeader = token.startsWith('Bearer ') ? token : 'Bearer $token';
+        final keyToUse = _clientPlaylistKey.isNotEmpty ? _clientPlaylistKey : widget.categoryId;
+        final response = await http.post(
+          Uri.parse('http://aruvi.thirai.net/api/playlist/unpublish'),
+          headers: {
+            'Authorization': authHeader,
+            'Content-Type': 'application/json',
+          },
+          body: json.encode({
+            'clientPlaylistKey': keyToUse,
+            'categoryId': _publishedCategoryId ?? widget.categoryId,
+          }),
+        );
+
+        if (response.statusCode == 200) {
+          await prefs.setBool('published_playlist_$keyToUse', false);
+          await prefs.setBool('published_playlist_${widget.categoryId}', false);
+          await DatabaseService().clearPublishedFeedCaches();
+          PlaylistScreen.communityPlaylistsChanged.value++;
+
+          if (mounted) {
+            setState(() {
+              _isPublished = false;
+              _isTogglingPublish = false;
+            });
+            ScaffoldMessenger.of(context).clearSnackBars();
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text('Playlist unpublished (visible only to you)'),
+                behavior: SnackBarBehavior.floating,
+              ),
+            );
+          }
+        } else {
+          throw Exception('HTTP ${response.statusCode}');
+        }
+      } catch (e) {
+        debugPrint('Failed to unpublish playlist: $e');
+        if (mounted) {
+          setState(() {
+            _isPublished = true;
+            _isTogglingPublish = false;
+          });
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Failed to unpublish playlist. Please try again.'),
+              behavior: SnackBarBehavior.floating,
+            ),
+          );
+        }
+      }
+    }
+  }
+
+  Future<void> _syncPublishToBackend({bool showFeedback = false}) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final token = prefs.getString('access_token') ?? '';
+      if (token.isEmpty) {
+        if (mounted) setState(() => _isTogglingPublish = false);
+        return;
+      }
+      final authHeader = token.startsWith('Bearer ') ? token : 'Bearer $token';
+      final keyToUse = _clientPlaylistKey.isNotEmpty ? _clientPlaylistKey : widget.categoryId;
+      final songIds = _songs
+          .map((s) => s.songId)
+          .where((id) => id != null && id.trim().isNotEmpty)
+          .cast<String>()
+          .toList();
+      final audioUrls = _songs
+          .map((s) => s.audioUrl)
+          .where((u) => u != null && u.trim().isNotEmpty)
+          .cast<String>()
+          .toList();
+      final fallbackImage = widget.imageUrl.trim().isNotEmpty
+          ? widget.imageUrl.trim()
+          : (_songs.isNotEmpty ? (_songs.first.imageUrl ?? '') : '');
+
+      http.Response response;
+      final hasLocalCover = _localPlaylistCoverPath.isNotEmpty &&
+          File(_localPlaylistCoverPath).existsSync() &&
+          fallbackImage.isEmpty;
+
+      if (hasLocalCover) {
+        final req = http.MultipartRequest(
+          'POST',
+          Uri.parse('http://aruvi.thirai.net/api/playlist/publish'),
+        );
+        req.headers['Authorization'] = authHeader;
+        req.fields['clientPlaylistKey'] = keyToUse;
+        req.fields['categoryId'] = _publishedCategoryId ?? widget.categoryId;
+        req.fields['title'] = widget.title;
+        req.fields['songIds'] = json.encode(songIds);
+        req.fields['audioUrls'] = json.encode(audioUrls);
+        req.files.add(await http.MultipartFile.fromPath('image', _localPlaylistCoverPath));
+        final streamed = await req.send();
+        response = await http.Response.fromStream(streamed);
+      } else {
+        response = await http.post(
+          Uri.parse('http://aruvi.thirai.net/api/playlist/publish'),
+          headers: {
+            'Authorization': authHeader,
+            'Content-Type': 'application/json',
+          },
+          body: json.encode({
+            'clientPlaylistKey': keyToUse,
+            'categoryId': _publishedCategoryId ?? widget.categoryId,
+            'title': widget.title,
+            'imageUrl': fallbackImage,
+            'songIds': songIds,
+            'audioUrls': audioUrls,
+          }),
+        );
+      }
+
+      final data = json.decode(response.body);
+      if (response.statusCode == 200 && data is Map && data['status'] == true) {
+        final pubCatId = data['publishedCategoryId']?.toString();
+        await prefs.setBool('published_playlist_$keyToUse', true);
+        await prefs.setBool('published_playlist_${widget.categoryId}', true);
+        if (pubCatId != null && pubCatId.isNotEmpty) {
+          await prefs.setString('published_cat_id_$keyToUse', pubCatId);
+          await prefs.setString('published_cat_id_${widget.categoryId}', pubCatId);
+        }
+        await DatabaseService().clearPublishedFeedCaches();
+        PlaylistScreen.communityPlaylistsChanged.value++;
+
+        if (mounted) {
+          setState(() {
+            _isPublished = true;
+            _publishedCategoryId = pubCatId ?? _publishedCategoryId;
+            _isTogglingPublish = false;
+          });
+          if (showFeedback) {
+            ScaffoldMessenger.of(context).clearSnackBars();
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text('Playlist published! Now visible to all users.'),
+                behavior: SnackBarBehavior.floating,
+              ),
+            );
+          }
+        }
+      } else {
+        final errMsg = (data is Map ? data['message']?.toString() : null) ??
+            'Failed to publish playlist.';
+        if (mounted) {
+          setState(() {
+            if (showFeedback) _isPublished = false;
+            _isTogglingPublish = false;
+          });
+          if (showFeedback) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(errMsg),
+                behavior: SnackBarBehavior.floating,
+              ),
+            );
+          }
+        }
+      }
+    } catch (e) {
+      debugPrint('Failed to publish playlist: $e');
+      if (mounted) {
+        setState(() {
+          if (showFeedback) _isPublished = false;
+          _isTogglingPublish = false;
+        });
+        if (showFeedback) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Failed to publish playlist. Check your connection.'),
+              behavior: SnackBarBehavior.floating,
+            ),
+          );
+        }
+      }
+    }
+  }
+
+  Widget _buildPublishSwitch() {
+    return Container(
+      padding: const EdgeInsets.only(left: 10, right: 4, top: 2, bottom: 2),
+      decoration: BoxDecoration(
+        color: _isPublished
+            ? const Color(0xFFEB1C24).withOpacity(0.16)
+            : Colors.white.withOpacity(0.08),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(
+          color: _isPublished
+              ? const Color(0xFFEB1C24).withOpacity(0.70)
+              : Colors.white24,
+          width: 1,
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (_isTogglingPublish) ...[
+            const SizedBox(
+              width: 12,
+              height: 12,
+              child: CircularProgressIndicator(
+                strokeWidth: 1.8,
+                color: Color(0xFFEB1C24),
+              ),
+            ),
+            const SizedBox(width: 6),
+          ] else ...[
+            Icon(
+              _isPublished ? Icons.public : Icons.lock_outline,
+              size: 14,
+              color: _isPublished ? const Color(0xFFEB1C24) : Colors.white70,
+            ),
+            const SizedBox(width: 5),
+          ],
+          Text(
+            _isPublished ? 'Published' : 'Publish',
+            style: TextStyle(
+              color: _isPublished ? Colors.white : Colors.white70,
+              fontSize: 12.5,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(width: 2),
+          SizedBox(
+            height: 26,
+            width: 40,
+            child: FittedBox(
+              fit: BoxFit.contain,
+              child: Switch(
+                value: _isPublished,
+                activeColor: Colors.white,
+                activeTrackColor: const Color(0xFFEB1C24),
+                inactiveThumbColor: Colors.white70,
+                inactiveTrackColor: Colors.white24,
+                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                onChanged: _isTogglingPublish ? null : _togglePublishPlaylist,
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -1787,23 +2160,34 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  AnimatedBuilder(
-                    animation: AudioService().songOrStateChanged,
-                    builder: (context, child) {
-                      final audioService = AudioService();
-                      final isThisPlaylistActive = widget.songs.isNotEmpty &&
-                          audioService.currentSong != null &&
-                          widget.songs.any((s) => s.audioUrl == audioService.currentSong!.audioUrl);
-                          
-                      return Text(
-                        widget.title,
-                        style: TextStyle(
-                          color: isThisPlaylistActive ? const Color(0xFFEB1C24) : Colors.white,
-                          fontSize: 24,
-                          fontWeight: FontWeight.bold,
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      Expanded(
+                        child: AnimatedBuilder(
+                          animation: AudioService().songOrStateChanged,
+                          builder: (context, child) {
+                            final audioService = AudioService();
+                            final isThisPlaylistActive = _songs.isNotEmpty &&
+                                audioService.currentSong != null &&
+                                _songs.any((s) => s.audioUrl == audioService.currentSong!.audioUrl);
+
+                            return Text(
+                              widget.title,
+                              style: TextStyle(
+                                color: isThisPlaylistActive ? const Color(0xFFEB1C24) : Colors.white,
+                                fontSize: 24,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            );
+                          },
                         ),
-                      );
-                    },
+                      ),
+                      if (_canPublishPlaylist) ...[
+                        const SizedBox(width: 12),
+                        _buildPublishSwitch(),
+                      ],
+                    ],
                   ),
                   const SizedBox(height: 4),
                   Builder(
@@ -2250,6 +2634,9 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
                               _songs = updatedSongs;
                             });
                             _refreshStorageWithNewSongs();
+                            if (_isPublished) {
+                              _syncPublishToBackend(showFeedback: false);
+                            }
                           }
                         }
                       },
@@ -2459,6 +2846,9 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
                 // Save this new order to SharedPreferences
                 _saveCustomOrder();
               });
+              if (_isPublished) {
+                _syncPublishToBackend(showFeedback: false);
+              }
             },
           ),
           
@@ -2488,6 +2878,9 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
                               _songs = updatedSongs;
                             });
                             _refreshStorageWithNewSongs();
+                            if (_isPublished) {
+                              _syncPublishToBackend(showFeedback: false);
+                            }
                           }
                         }
                       },

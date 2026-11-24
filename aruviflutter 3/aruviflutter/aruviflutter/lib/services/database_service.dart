@@ -874,4 +874,26 @@ class DatabaseService {
     }
     return null;
   }
+
+  Future<void> deleteApiCache(String endpoint) async {
+    try {
+      final db = await database;
+      await db.delete(
+        'api_cache',
+        where: 'endpoint = ?',
+        whereArgs: [endpoint],
+      );
+    } catch (_) {}
+  }
+
+  Future<void> clearPublishedFeedCaches() async {
+    try {
+      final db = await database;
+      await db.delete(
+        'api_cache',
+        where: 'endpoint = ? OR endpoint LIKE ?',
+        whereArgs: ['api/home', '%/api/content/%'],
+      );
+    } catch (_) {}
+  }
 }

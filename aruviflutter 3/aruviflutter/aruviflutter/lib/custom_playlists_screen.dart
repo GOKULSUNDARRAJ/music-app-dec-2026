@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'services/database_service.dart';
 import 'playlist_screen.dart';
 import 'create_playlist_screen.dart';
@@ -18,6 +19,7 @@ class CustomPlaylistsScreen extends StatefulWidget {
 
 class _CustomPlaylistsScreenState extends State<CustomPlaylistsScreen> {
   List<Map<String, dynamic>> _playlists = [];
+  Set<String> _publishedIds = {};
   bool _isLoading = true;
 
   @override
@@ -28,14 +30,23 @@ class _CustomPlaylistsScreenState extends State<CustomPlaylistsScreen> {
 
   Future<void> _loadPlaylists() async {
     final allPlaylists = await DatabaseService().getCustomPlaylists();
+    final prefs = await SharedPreferences.getInstance();
     final filtered = allPlaylists.where((p) {
       final id = (p['playlistId'] as String?) ?? '';
       final isDj = id.startsWith('dj_');
       return widget.onlyDjPlaylists ? isDj : !isDj;
     }).toList();
+    final pubSet = <String>{};
+    for (final p in filtered) {
+      final id = (p['playlistId'] as String?) ?? '';
+      if (id.isNotEmpty && (prefs.getBool('published_playlist_$id') ?? false)) {
+        pubSet.add(id);
+      }
+    }
     if (mounted) {
       setState(() {
         _playlists = filtered;
+        _publishedIds = pubSet;
         _isLoading = false;
       });
     }
@@ -151,9 +162,23 @@ class _CustomPlaylistsScreenState extends State<CustomPlaylistsScreen> {
                       ),
                       subtitle: Padding(
                         padding: const EdgeInsets.only(top: 4.0),
-                        child: Text(
-                          id.startsWith('dj_') ? 'DJ Playlist' : 'Local Custom Playlist',
-                          style: const TextStyle(color: Colors.white54, fontSize: 13),
+                        child: Row(
+                          children: [
+                            if (_publishedIds.contains(id)) ...[
+                              const Icon(Icons.public, size: 13, color: Color(0xFFEB1C24)),
+                              const SizedBox(width: 4),
+                              Text(
+                                id.startsWith('dj_')
+                                    ? 'Published • Public DJ Playlist'
+                                    : 'Published • Public Playlist',
+                                style: const TextStyle(color: Colors.white70, fontSize: 13),
+                              ),
+                            ] else
+                              Text(
+                                id.startsWith('dj_') ? 'DJ Playlist' : 'Local Custom Playlist',
+                                style: const TextStyle(color: Colors.white54, fontSize: 13),
+                              ),
+                          ],
                         ),
                       ),
                       trailing: const Icon(Icons.chevron_right, color: Colors.white54),

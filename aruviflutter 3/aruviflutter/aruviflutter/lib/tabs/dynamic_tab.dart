@@ -31,6 +31,19 @@ class _DynamicTabState extends State<DynamicTab> {
   void initState() {
     super.initState();
     _fetchData();
+    PlaylistScreen.communityPlaylistsChanged.addListener(_onCommunityPlaylistsChanged);
+  }
+
+  @override
+  void dispose() {
+    PlaylistScreen.communityPlaylistsChanged.removeListener(_onCommunityPlaylistsChanged);
+    super.dispose();
+  }
+
+  void _onCommunityPlaylistsChanged() {
+    if (mounted) {
+      _fetchData();
+    }
   }
 
   Future<void> _fetchData() async {
