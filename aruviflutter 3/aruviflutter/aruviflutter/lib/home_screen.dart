@@ -168,10 +168,10 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
           : TabBarView(
               controller: _tabController,
               children: _tabs.map((tab) {
-                final tabName = tab.topmenuName.toLowerCase();
+                final tabName = tab.topmenuName.trim().toLowerCase();
                 if (tabName == 'all') {
                   return const HomeAllTab();
-                } else if (tabName == 'artist') {
+                } else if (tabName == 'artist' || tabName == 'artists') {
                   return const HomeArtistTab();
                 } else if (tabName == 'divotional' || tabName == 'devotional') {
                   return const HomeDevotionalTab();

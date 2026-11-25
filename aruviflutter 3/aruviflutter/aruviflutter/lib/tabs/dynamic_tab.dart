@@ -593,6 +593,103 @@ class _DynamicTabState extends State<DynamicTab> {
   Widget _buildSection(PlaylistSection section) {
     if (section.categories.isEmpty) return const SizedBox.shrink();
 
+    if (widget.endpoint.toLowerCase().contains('/artist')) {
+      return Padding(
+        padding: const EdgeInsets.only(left: 14, right: 14, bottom: 25, top: 10),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            const crossAxisSpacing = 12.0;
+            final cardWidth = (constraints.maxWidth - (crossAxisSpacing * 2)) / 3;
+            final circleSize = (cardWidth * 0.86).clamp(82.0, 96.0);
+            final mainAxisExtent = circleSize + 44;
+
+            return GridView.builder(
+              padding: EdgeInsets.zero,
+              physics: const NeverScrollableScrollPhysics(),
+              shrinkWrap: true,
+              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: 3,
+                crossAxisSpacing: crossAxisSpacing,
+                mainAxisSpacing: 16,
+                mainAxisExtent: mainAxisExtent,
+              ),
+              itemCount: section.categories.length,
+              itemBuilder: (context, index) {
+                final category = section.categories[index];
+                return GestureDetector(
+                  onTapDown: (_) => PaletteCache.warmUp(category.categoryImage),
+                  onTap: () async {
+                    await Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (context) => PlaylistScreen(
+                          title: category.categoryName ?? 'Unknown',
+                          subtitle: category.songs.isNotEmpty
+                              ? '${category.songs.length} Songs'
+                              : 'Artist',
+                          imageUrl: category.categoryImage ?? '',
+                          categoryId: category.categoryId?.toString() ?? '',
+                          songs: category.songs,
+                          isArtist: true,
+                        ),
+                      ),
+                    );
+                    _fetchData();
+                  },
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      SizedBox(
+                        width: circleSize,
+                        height: circleSize,
+                        child: _buildImage(category.categoryImage, isCircle: true),
+                      ),
+                      const SizedBox(height: 9),
+                      AnimatedBuilder(
+                        animation: AudioService().songOrStateChanged,
+                        builder: (context, child) {
+                          final isActive = AudioService().isCategoryActive(category);
+                          return Column(
+                            crossAxisAlignment: CrossAxisAlignment.center,
+                            children: [
+                              Text(
+                                category.categoryName ?? 'Unknown',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  color: isActive ? const Color(0xFFEB1C24) : Colors.white,
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              if (category.songs.isNotEmpty) ...[
+                                const SizedBox(height: 2),
+                                Text(
+                                  '${category.songs.length} Songs',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  textAlign: TextAlign.center,
+                                  style: const TextStyle(
+                                    color: Color(0xFFAAAAAA),
+                                    fontSize: 10.5,
+                                  ),
+                                ),
+                              ],
+                            ],
+                          );
+                        },
+                      ),
+                    ],
+                  ),
+                );
+              },
+            );
+          },
+        ),
+      );
+    }
+
     final bool isGrid = section.layoutType == 3;
     final int rowStyle = section.layoutType;
     final double rowHeight = rowStyle == 4
