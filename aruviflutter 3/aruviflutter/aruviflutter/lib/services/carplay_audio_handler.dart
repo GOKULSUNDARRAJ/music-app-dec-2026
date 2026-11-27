@@ -53,6 +53,7 @@ class CarPlayAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandle
         case 'refreshNowPlaying':
           _syncActiveMediaItem(force: true);
           _broadcastState(_player.playbackEvent);
+          _pushNativeNowPlaying();
           return true;
         case 'getPlaylistSongs':
           final playlistId = call.arguments['playlistId']?.toString() ?? '';
@@ -65,7 +66,41 @@ class CarPlayAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandle
         case 'playSong':
           final songId = call.arguments['songId']?.toString() ?? '';
           final playlistId = call.arguments['playlistId']?.toString();
-          await _handlePlaySong(songId, playlistId);
+          final fallbackTitle = call.arguments['title']?.toString();
+          unawaited(_handlePlaySong(songId, playlistId, fallbackTitle: fallbackTitle));
+          return true;
+        case 'remotePlay':
+          await _appAudioService.play();
+          _pushNativeNowPlaying();
+          return true;
+        case 'remotePause':
+          await _appAudioService.pause();
+          _pushNativeNowPlaying();
+          return true;
+        case 'remoteTogglePlayPause':
+          await _appAudioService.togglePlayPause();
+          _pushNativeNowPlaying();
+          return true;
+        case 'remoteNext':
+          final now = DateTime.now();
+          if (now.difference(_lastRemoteTrackSkipAt).inMilliseconds >= 250) {
+            _lastRemoteTrackSkipAt = now;
+            await _appAudioService.skipToNext();
+            _pushNativeNowPlaying();
+          }
+          return true;
+        case 'remotePrevious':
+          final now = DateTime.now();
+          if (now.difference(_lastRemoteTrackSkipAt).inMilliseconds >= 250) {
+            _lastRemoteTrackSkipAt = now;
+            await _appAudioService.skipToPrevious();
+            _pushNativeNowPlaying();
+          }
+          return true;
+        case 'remoteSeek':
+          final posMs = (call.arguments is Map ? (call.arguments['positionMs'] as num?)?.toInt() : null) ?? 0;
+          await seek(Duration(milliseconds: posMs));
+          _pushNativeNowPlaying();
           return true;
         default:
           throw PlatformException(
@@ -335,7 +370,7 @@ class CarPlayAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandle
     }
   }
 
-  Future<void> _handlePlaySong(String songId, String? playlistId) async {
+  Future<void> _handlePlaySong(String songId, String? playlistId, {String? fallbackTitle}) async {
     try {
       final db = DatabaseService();
 
@@ -343,11 +378,15 @@ class CarPlayAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandle
         if (playlistId == '__recent__') {
           final recentSongs = await db.getRecentlyPlayedSongs();
           if (recentSongs.isNotEmpty) {
-            final idx = recentSongs.indexWhere((s) => s.songId == songId);
+            final idx = recentSongs.indexWhere((s) =>
+                (songId.isNotEmpty && s.songId == songId) ||
+                (fallbackTitle != null && fallbackTitle.isNotEmpty && s.audioName == fallbackTitle));
             await _appAudioService.playSongs(
               recentSongs,
               initialIndex: idx >= 0 ? idx : 0,
               playlistName: 'Recently Played',
+              skipPreRollAd: true,
+              fromCarPlay: true,
             );
             return;
           }
@@ -355,6 +394,7 @@ class CarPlayAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandle
 
         final bool isKnownPlaylist = playlistId == '__liked__' ||
             playlistId.startsWith('custom_') ||
+            playlistId.startsWith('dj_') ||
             playlistId.startsWith('cpl_') ||
             playlistId.startsWith('cat_') ||
             _cachedAutoCategories.containsKey(playlistId) ||
@@ -383,16 +423,19 @@ class CarPlayAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandle
         }
 
         if (songs.isNotEmpty) {
-          final index = songs.indexWhere((s) => s.songId == songId);
-          if (index >= 0) {
-            await _appAudioService.playSongs(
-              songs,
-              initialIndex: index,
-              playlistName: resolvedPlaylistName,
-              playlistId: resolvedPlaylistId,
-            );
-            return;
+          int index = songs.indexWhere((s) => songId.isNotEmpty && s.songId == songId);
+          if (index < 0 && fallbackTitle != null && fallbackTitle.trim().isNotEmpty) {
+            index = songs.indexWhere((s) => (s.audioName ?? '').trim() == fallbackTitle.trim());
           }
+          await _appAudioService.playSongs(
+            songs,
+            initialIndex: index >= 0 ? index : 0,
+            playlistName: resolvedPlaylistName,
+            playlistId: resolvedPlaylistId,
+            skipPreRollAd: true,
+            fromCarPlay: true,
+          );
+          return;
         }
       }
 
@@ -421,13 +464,25 @@ class CarPlayAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandle
       }
 
       if (song != null) {
-        await _appAudioService.playSongs([song], initialIndex: 0, playlistName: 'Aruvi');
+        await _appAudioService.playSongs(
+          [song],
+          initialIndex: 0,
+          playlistName: 'Aruvi',
+          skipPreRollAd: true,
+          fromCarPlay: true,
+        );
       } else {
         final results = await db.searchApi(songId);
         final apiSongs = results['songs'] as List<AudioModel>? ?? [];
         if (apiSongs.isNotEmpty) {
-          final songFromApi = apiSongs.firstWhere((s) => s.songId == songId, orElse: () => apiSongs.first);
-          await _appAudioService.playSongs([songFromApi], initialIndex: 0, playlistName: 'Search Results');
+          final idx = apiSongs.indexWhere((s) => s.songId == songId);
+          await _appAudioService.playSongs(
+            apiSongs,
+            initialIndex: idx >= 0 ? idx : 0,
+            playlistName: 'Search Results',
+            skipPreRollAd: true,
+            fromCarPlay: true,
+          );
         }
       }
     } catch (e) {
@@ -435,6 +490,7 @@ class CarPlayAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandle
     }
   }
 
+  DateTime _lastRemoteTrackSkipAt = DateTime.fromMillisecondsSinceEpoch(0);
   DateTime _lastReentryRefresh = DateTime.fromMillisecondsSinceEpoch(0);
   String _lastQueueSignature = '';
 
@@ -514,19 +570,22 @@ class CarPlayAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandle
     }
 
     MediaItem? baseMedia;
+    final activeAppSong = _appAudioService.currentSong;
     final currentSource = _player.sequenceState?.currentSource;
-    if (currentSource != null && currentSource.tag is MediaItem) {
-      baseMedia = currentSource.tag as MediaItem;
-    } else if (_appAudioService.currentSong != null) {
-      final s = _appAudioService.currentSong!;
+    if (activeAppSong != null) {
+      final fallbackPlaylistArt = _appAudioService.currentPlaylistId != null
+          ? _cachedAutoCategories[_appAudioService.currentPlaylistId!]?.categoryImage
+          : null;
       baseMedia = MediaItem(
-        id: s.songId?.toString() ?? s.audioName ?? 'unknown',
-        album: s.categoryName ?? 'Unknown Album',
-        title: s.audioName ?? 'Unknown Title',
-        artist: s.displaySubtitle,
-        artUri: _safeArtUri(s.imageUrl),
-        duration: _parseSongDuration(s),
+        id: activeAppSong.songId?.toString() ?? activeAppSong.audioName ?? 'unknown',
+        album: _appAudioService.currentPlaylistName ?? activeAppSong.categoryName ?? 'Aruvi',
+        title: activeAppSong.audioName ?? 'Unknown Title',
+        artist: activeAppSong.displaySubtitle,
+        artUri: _safeArtUri(activeAppSong.imageUrl ?? fallbackPlaylistArt),
+        duration: _parseSongDuration(activeAppSong),
       );
+    } else if (currentSource != null && currentSource.tag is MediaItem) {
+      baseMedia = currentSource.tag as MediaItem;
     }
 
     if (baseMedia == null) return;
@@ -551,6 +610,31 @@ class CarPlayAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandle
         _notifyNativeCarPlay('reloadRecents');
       }
     }
+    _pushNativeNowPlaying();
+  }
+
+  void _pushNativeNowPlaying() {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.iOS) return;
+    final s = _appAudioService.currentSong;
+    if (s == null) return;
+    final fallbackPlaylistArt = _appAudioService.currentPlaylistId != null
+        ? _cachedAutoCategories[_appAudioService.currentPlaylistId!]?.categoryImage
+        : null;
+    final artUrl = _safeArtUri(s.imageUrl ?? fallbackPlaylistArt)?.toString() ?? '';
+    final dur = _player.duration ?? _parseSongDuration(s);
+    final bool activeOrLoading = _appAudioService.isPlaying || _appAudioService.isBufferingOrLoading;
+
+    _notifyNativeCarPlay('updateNowPlaying', {
+      'songId': s.songId ?? '',
+      'title': s.audioName ?? 'Unknown Title',
+      'subtitle': s.displaySubtitle,
+      'album': _appAudioService.currentPlaylistName ?? s.categoryName ?? 'Aruvi',
+      'imageUrl': artUrl,
+      'durationMs': (dur != null && dur > Duration.zero) ? dur.inMilliseconds : 0,
+      'positionMs': _player.position.inMilliseconds,
+      'isPlaying': activeOrLoading,
+      'speed': _player.speed <= 0 ? 1.0 : _player.speed,
+    });
   }
 
   void _init() {
@@ -636,31 +720,35 @@ class CarPlayAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandle
   void _broadcastState(PlaybackEvent event) {
     final bool isAdPlaying = _appAudioService.isAdPlaying;
     final adController = _appAudioService.adVideoController;
+    final bool isIos = !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
     
-    final playing = isAdPlaying 
+    final rawPlaying = isAdPlaying 
         ? (adController?.value.isPlaying ?? false) 
         : _player.playing;
+    final playing = isIos
+        ? (rawPlaying || (!isAdPlaying && _appAudioService.isBufferingOrLoading))
+        : rawPlaying;
 
     playbackState.add(playbackState.value.copyWith(
       controls: isAdPlaying
           ? [
               if (playing) MediaControl.pause else MediaControl.play,
-              _closeControl,
+              if (!isIos) _closeControl,
             ]
           : [
               MediaControl.skipToPrevious,
               if (playing) MediaControl.pause else MediaControl.play,
-              _closeControl,
+              if (!isIos) _closeControl,
               MediaControl.skipToNext,
             ],
-      systemActions: const {
+      systemActions: {
         MediaAction.seek,
         MediaAction.seekForward,
         MediaAction.seekBackward,
         MediaAction.play,
         MediaAction.pause,
         MediaAction.playPause,
-        MediaAction.stop,
+        if (!isIos) MediaAction.stop,
         MediaAction.skipToNext,
         MediaAction.skipToPrevious,
       },
@@ -696,6 +784,7 @@ class CarPlayAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandle
           ? AudioServiceShuffleMode.all 
           : AudioServiceShuffleMode.none,
     ));
+    _pushNativeNowPlaying();
   }
 
   @override
@@ -888,7 +977,7 @@ class CarPlayAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandle
     }
     final cached = _cachedAutoCategories[cid]?.songs ?? <AudioModel>[];
     if (cached.isNotEmpty) return cached;
-    if (cid.startsWith('custom_')) {
+    if (cid.startsWith('custom_') || cid.startsWith('dj_')) {
       return await DatabaseService().getCustomPlaylistSongs(cid);
     }
     if (cid.startsWith('cpl_')) {

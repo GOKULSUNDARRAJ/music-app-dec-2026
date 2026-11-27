@@ -2,16 +2,34 @@ import Flutter
 import UIKit
 import AVFoundation
 import MediaPlayer
+import CarPlay
 
 @main
 @objc class AppDelegate: FlutterAppDelegate {
+  static weak var shared: AppDelegate?
+
   var carplayChannel: FlutterMethodChannel?
   var speechAudioChannel: FlutterMethodChannel?
   var volumeChannel: FlutterMethodChannel?
 
+  private weak var boundMessenger: FlutterBinaryMessenger?
   private var isVoiceListeningRequested: Bool = false
   private var isAppInBackground: Bool = false
   private var backgroundTaskId: UIBackgroundTaskIdentifier = .invalid
+  private var observersRegistered: Bool = false
+
+  func isCarPlayConnected() -> Bool {
+    let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
+    if outputs.contains(where: { $0.portType == .carAudio }) {
+      return true
+    }
+    for scene in UIApplication.shared.connectedScenes {
+      if scene is CPTemplateApplicationScene {
+        return true
+      }
+    }
+    return false
+  }
 
   private func isEarPodOrHeadsetConnected() -> Bool {
     let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
@@ -26,11 +44,12 @@ import MediaPlayer
     return false
   }
 
-  /// Ensures AVAudioSession is never left in `.soloAmbient` or deactivated (`setActive(false)`)
-  /// after `speech_to_text` stops or when the app enters the background.
-  private func configureAudioSession(voiceActive: Bool) {
+  /// Ensures AVAudioSession uses pure `.playback` (WITHOUT `.mixWithOthers`) whenever playing music
+  /// or connected to CarPlay so iOS grants Now Playing ownership, CarPlay mini-player bar button,
+  /// artwork/title display, and Next/Previous/Play/Pause remote commands.
+  func configureAudioSession(voiceActive: Bool) {
     let session = AVAudioSession.sharedInstance()
-    let useVoiceCategory = voiceActive && !isAppInBackground
+    let useVoiceCategory = voiceActive && !isAppInBackground && !isCarPlayConnected()
 
     do {
       if useVoiceCategory {
@@ -51,35 +70,45 @@ import MediaPlayer
           try? session.overrideOutputAudioPort(.speaker)
         }
       } else {
-        // Pure playback category guarantees background audio playback, Lock Screen / Control Center Now Playing,
-        // full A2DP/speaker fidelity, and plays even when the physical iPhone Ring/Silent switch is on Silent.
-        if session.category != .playback {
+        // CRITICAL FOR CARPLAY & LOCK SCREEN:
+        // Pure `.playback` with empty options (`[]`, NEVER `.mixWithOthers`) is required by iOS
+        // to make Aruvi the active Now Playing app for CPNowPlayingTemplate & MPRemoteCommandCenter.
+        if session.category != .playback || !session.categoryOptions.isEmpty {
           try session.setCategory(.playback, mode: .default, options: [])
         }
         try session.setActive(true)
+        DispatchQueue.main.async {
+          UIApplication.shared.beginReceivingRemoteControlEvents()
+        }
       }
     } catch {
-      // Fallback: if `.playback` without options failed because another audio engine tap is still closing,
-      // force `.playAndRecord` with `.defaultToSpeaker` and `.mixWithOthers` + `setActive(true)`
-      do {
-        try session.setCategory(
+      if !useVoiceCategory {
+        // Retry pure `.playback` without `.mixWithOthers` so Now Playing ownership is never lost
+        try? session.setCategory(.playback, mode: .default, options: [])
+        try? session.setActive(true)
+        DispatchQueue.main.async {
+          UIApplication.shared.beginReceivingRemoteControlEvents()
+        }
+      } else {
+        try? session.setCategory(
           .playAndRecord,
           mode: .default,
           options: [.defaultToSpeaker, .allowBluetooth, .allowBluetoothA2DP, .allowAirPlay, .mixWithOthers]
         )
-        try session.setActive(true)
-        if !isEarPodOrHeadsetConnected() {
-          try? session.overrideOutputAudioPort(.speaker)
-        }
-      } catch {
         try? session.setActive(true)
       }
     }
   }
 
+  func activatePlaybackAudioSessionForCarPlay() {
+    isVoiceListeningRequested = false
+    configureAudioSession(voiceActive: false)
+  }
+
   /// Re-asserts AVAudioSession across async `SpeechToTextPlugin` teardown callbacks (`stopCurrentListen`)
   /// and notifies Dart so `AudioService` can re-assert `AVQueuePlayer.rate`.
   private func enforceAudioSessionWithRetries(voiceActive: Bool, notifyFlutter: Bool = true) {
+    ensureFlutterChannels()
     configureAudioSession(voiceActive: voiceActive)
     if notifyFlutter {
       speechAudioChannel?.invokeMethod("onIosAudioSessionRestored", arguments: nil)
@@ -89,7 +118,7 @@ import MediaPlayer
     for delay in delays {
       DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
         guard let self = self else { return }
-        let effectiveVoice = self.isVoiceListeningRequested && !self.isAppInBackground
+        let effectiveVoice = self.isVoiceListeningRequested && !self.isAppInBackground && !self.isCarPlayConnected()
         self.configureAudioSession(voiceActive: effectiveVoice)
         if notifyFlutter {
           self.speechAudioChannel?.invokeMethod("onIosAudioSessionRestored", arguments: nil)
@@ -112,12 +141,169 @@ import MediaPlayer
     }
   }
 
+  func findSceneFlutterViewController() -> FlutterViewController? {
+    if let root = window?.rootViewController as? FlutterViewController {
+      return root
+    }
+    for scene in UIApplication.shared.connectedScenes {
+      if let windowScene = scene as? UIWindowScene {
+        for win in windowScene.windows {
+          if let flutterVC = win.rootViewController as? FlutterViewController {
+            return flutterVC
+          }
+          if let rootVC = win.rootViewController {
+            for child in rootVC.children {
+              if let flutterVC = child as? FlutterViewController {
+                return flutterVC
+              }
+            }
+          }
+        }
+      }
+    }
+    return nil
+  }
+
+  @discardableResult
+  func ensureFlutterChannels() -> FlutterBinaryMessenger? {
+    var messenger: FlutterBinaryMessenger? = findSceneFlutterViewController()?.binaryMessenger
+    if messenger == nil {
+      messenger = self.registrar(forPlugin: "AruviNativeBridge")?.messenger()
+    }
+    guard let resolvedMessenger = messenger else {
+      return nil
+    }
+
+    if boundMessenger === resolvedMessenger && speechAudioChannel != nil && carplayChannel != nil {
+      return resolvedMessenger
+    }
+    boundMessenger = resolvedMessenger
+
+    let cpChannel = FlutterMethodChannel(
+      name: "com.saalai.salaimusicapp/carplay",
+      binaryMessenger: resolvedMessenger
+    )
+    carplayChannel = cpChannel
+
+    let spChannel = FlutterMethodChannel(
+      name: "com.saalai.salaimusicapp/speech_audio",
+      binaryMessenger: resolvedMessenger
+    )
+    speechAudioChannel = spChannel
+
+    spChannel.setMethodCallHandler { [weak self] call, result in
+      guard let self = self else {
+        result(false)
+        return
+      }
+      switch call.method {
+      case "isEarPodConnected":
+        result(self.isEarPodOrHeadsetConnected())
+      case "muteBeep":
+        self.isVoiceListeningRequested = true
+        self.configureAudioSession(voiceActive: !self.isAppInBackground && !self.isCarPlayConnected())
+        result(true)
+      case "unmuteBeep":
+        self.isVoiceListeningRequested = false
+        self.enforceAudioSessionWithRetries(voiceActive: false, notifyFlutter: true)
+        result(true)
+      case "ensureAudioSession":
+        if let args = call.arguments as? [String: Any] {
+          if let voiceActive = args["voiceActive"] as? Bool {
+            self.isVoiceListeningRequested = voiceActive
+          }
+          if let inBackground = args["inBackground"] as? Bool {
+            self.isAppInBackground = inBackground
+          }
+        }
+        self.enforceAudioSessionWithRetries(
+          voiceActive: self.isVoiceListeningRequested && !self.isAppInBackground && !self.isCarPlayConnected(),
+          notifyFlutter: true
+        )
+        result(true)
+      case "onAppBackgrounded":
+        self.isAppInBackground = true
+        self.isVoiceListeningRequested = false
+        self.beginTemporaryBackgroundTask()
+        self.enforceAudioSessionWithRetries(voiceActive: false, notifyFlutter: true)
+        result(true)
+      case "onAppForegrounded":
+        self.isAppInBackground = false
+        self.endTemporaryBackgroundTask()
+        self.enforceAudioSessionWithRetries(
+          voiceActive: self.isVoiceListeningRequested && !self.isCarPlayConnected(),
+          notifyFlutter: true
+        )
+        result(true)
+      default:
+        result(FlutterMethodNotImplemented)
+      }
+    }
+
+    return resolvedMessenger
+  }
+
+  private func registerSystemObserversIfNeeded() {
+    if observersRegistered { return }
+    observersRegistered = true
+
+    NotificationCenter.default.addObserver(
+      self,
+      selector: #selector(handleAudioRouteChange(_:)),
+      name: AVAudioSession.routeChangeNotification,
+      object: nil
+    )
+    NotificationCenter.default.addObserver(
+      self,
+      selector: #selector(handleAudioInterruption(_:)),
+      name: AVAudioSession.interruptionNotification,
+      object: nil
+    )
+    NotificationCenter.default.addObserver(
+      self,
+      selector: #selector(handleAudioInterruption(_:)),
+      name: AVAudioSession.mediaServicesWereResetNotification,
+      object: nil
+    )
+    NotificationCenter.default.addObserver(
+      self,
+      selector: #selector(handleAppDidEnterBackground(_:)),
+      name: UIApplication.didEnterBackgroundNotification,
+      object: nil
+    )
+    NotificationCenter.default.addObserver(
+      self,
+      selector: #selector(handleAppDidBecomeActive(_:)),
+      name: UIApplication.didBecomeActiveNotification,
+      object: nil
+    )
+    NotificationCenter.default.addObserver(
+      self,
+      selector: #selector(handleSceneDidActivate(_:)),
+      name: UIScene.didActivateNotification,
+      object: nil
+    )
+  }
+
+  @objc private func handleSceneDidActivate(_ notification: Notification) {
+    DispatchQueue.main.async { [weak self] in
+      guard let self = self else { return }
+      self.ensureFlutterChannels()
+      if self.isCarPlayConnected() {
+        self.activatePlaybackAudioSessionForCarPlay()
+      }
+    }
+  }
+
   @objc private func handleAudioRouteChange(_ notification: Notification) {
     DispatchQueue.main.async { [weak self] in
       guard let self = self else { return }
+      self.ensureFlutterChannels()
       let connected = self.isEarPodOrHeadsetConnected()
       self.speechAudioChannel?.invokeMethod("onEarPodStateChanged", arguments: connected)
-      self.configureAudioSession(voiceActive: self.isVoiceListeningRequested && !self.isAppInBackground)
+      self.configureAudioSession(
+        voiceActive: self.isVoiceListeningRequested && !self.isAppInBackground && !self.isCarPlayConnected()
+      )
       self.speechAudioChannel?.invokeMethod("onIosAudioSessionRestored", arguments: nil)
     }
   }
@@ -126,7 +312,7 @@ import MediaPlayer
     DispatchQueue.main.async { [weak self] in
       guard let self = self else { return }
       self.enforceAudioSessionWithRetries(
-        voiceActive: self.isVoiceListeningRequested && !self.isAppInBackground,
+        voiceActive: self.isVoiceListeningRequested && !self.isAppInBackground && !self.isCarPlayConnected(),
         notifyFlutter: true
       )
     }
@@ -136,6 +322,7 @@ import MediaPlayer
     DispatchQueue.main.async { [weak self] in
       guard let self = self else { return }
       self.isAppInBackground = true
+      self.isVoiceListeningRequested = false
       self.beginTemporaryBackgroundTask()
       self.enforceAudioSessionWithRetries(voiceActive: false, notifyFlutter: true)
       DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
@@ -154,8 +341,9 @@ import MediaPlayer
       guard let self = self else { return }
       self.isAppInBackground = false
       self.endTemporaryBackgroundTask()
+      self.ensureFlutterChannels()
       self.enforceAudioSessionWithRetries(
-        voiceActive: self.isVoiceListeningRequested,
+        voiceActive: self.isVoiceListeningRequested && !self.isCarPlayConnected(),
         notifyFlutter: true
       )
     }
@@ -165,101 +353,20 @@ import MediaPlayer
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
-    // Configure AVAudioSession before plugins initialize so `SpeechToTextPlugin` never remembers `.soloAmbient`
-    configureAudioSession(voiceActive: true)
+    AppDelegate.shared = self
+
+    // Start in pure `.playback` (NO `.mixWithOthers`) so Lock Screen, Control Center, and CarPlay
+    // immediately recognize Aruvi as a Now Playing audio app.
+    configureAudioSession(voiceActive: false)
+    UIApplication.shared.beginReceivingRemoteControlEvents()
 
     GeneratedPluginRegistrant.register(with: self)
-    
+
     let result = super.application(application, didFinishLaunchingWithOptions: launchOptions)
-    
-    if let controller = window?.rootViewController as? FlutterViewController {
-      carplayChannel = FlutterMethodChannel(
-        name: "com.saalai.salaimusicapp/carplay",
-        binaryMessenger: controller.binaryMessenger
-      )
 
-      speechAudioChannel = FlutterMethodChannel(
-        name: "com.saalai.salaimusicapp/speech_audio",
-        binaryMessenger: controller.binaryMessenger
-      )
-      speechAudioChannel?.setMethodCallHandler { [weak self] call, result in
-        guard let self = self else {
-          result(false)
-          return
-        }
-        switch call.method {
-        case "isEarPodConnected":
-          result(self.isEarPodOrHeadsetConnected())
-        case "muteBeep":
-          self.isVoiceListeningRequested = true
-          self.configureAudioSession(voiceActive: !self.isAppInBackground)
-          result(true)
-        case "unmuteBeep":
-          self.isVoiceListeningRequested = false
-          self.enforceAudioSessionWithRetries(voiceActive: false, notifyFlutter: true)
-          result(true)
-        case "ensureAudioSession":
-          if let args = call.arguments as? [String: Any] {
-            if let voiceActive = args["voiceActive"] as? Bool {
-              self.isVoiceListeningRequested = voiceActive
-            }
-            if let inBackground = args["inBackground"] as? Bool {
-              self.isAppInBackground = inBackground
-            }
-          }
-          self.enforceAudioSessionWithRetries(
-            voiceActive: self.isVoiceListeningRequested && !self.isAppInBackground,
-            notifyFlutter: true
-          )
-          result(true)
-        case "onAppBackgrounded":
-          self.isAppInBackground = true
-          self.isVoiceListeningRequested = false
-          self.beginTemporaryBackgroundTask()
-          self.enforceAudioSessionWithRetries(voiceActive: false, notifyFlutter: true)
-          result(true)
-        case "onAppForegrounded":
-          self.isAppInBackground = false
-          self.endTemporaryBackgroundTask()
-          self.enforceAudioSessionWithRetries(voiceActive: self.isVoiceListeningRequested, notifyFlutter: true)
-          result(true)
-        default:
-          result(FlutterMethodNotImplemented)
-        }
-      }
+    registerSystemObserversIfNeeded()
+    ensureFlutterChannels()
 
-      NotificationCenter.default.addObserver(
-        self,
-        selector: #selector(handleAudioRouteChange(_:)),
-        name: AVAudioSession.routeChangeNotification,
-        object: nil
-      )
-      NotificationCenter.default.addObserver(
-        self,
-        selector: #selector(handleAudioInterruption(_:)),
-        name: AVAudioSession.interruptionNotification,
-        object: nil
-      )
-      NotificationCenter.default.addObserver(
-        self,
-        selector: #selector(handleAudioInterruption(_:)),
-        name: AVAudioSession.mediaServicesWereResetNotification,
-        object: nil
-      )
-      NotificationCenter.default.addObserver(
-        self,
-        selector: #selector(handleAppDidEnterBackground(_:)),
-        name: UIApplication.didEnterBackgroundNotification,
-        object: nil
-      )
-      NotificationCenter.default.addObserver(
-        self,
-        selector: #selector(handleAppDidBecomeActive(_:)),
-        name: UIApplication.didBecomeActiveNotification,
-        object: nil
-      )
-    }
-    
     return result
   }
 }

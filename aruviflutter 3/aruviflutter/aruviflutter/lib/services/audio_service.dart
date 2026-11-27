@@ -654,8 +654,13 @@ class AudioService extends ChangeNotifier {
     bool autoPlay = true,
     bool skipPreRollAd = false,
     bool fromListenTogetherSync = false,
+    bool fromCarPlay = false,
   }) async {
     if (songs.isEmpty) return;
+
+    if (fromCarPlay) {
+      skipPreRollAd = true;
+    }
 
     if (!fromListenTogetherSync && onExternalPlaybackRequested != null) {
       await onExternalPlaybackRequested!();
@@ -690,41 +695,65 @@ class AudioService extends ChangeNotifier {
       return;
     }
 
-    // Verify playback permission with backend
-    final allowedByBackend = await monetization.verifyPlaybackPermission(songId: targetSong.songId);
-    if (!allowedByBackend) {
-      _isPreparingSong = false;
-      _loadingSongId = null;
-      _loadingAudioUrl = null;
-      await _player.pause();
-      onPlaybackBlocked?.call(
-        monetization.playbackReason ?? 'An active subscription is required to play songs.',
-      );
-      _notifySongOrStateChanged();
-      return;
+    // In CarPlay (or when already verified), validate in background so cellular latency never blocks instant start
+    if (fromCarPlay) {
+      unawaited(monetization.verifyPlaybackPermission(songId: targetSong.songId).then((allowed) async {
+        if (!allowed) {
+          await _player.pause();
+          onPlaybackBlocked?.call(
+            monetization.playbackReason ?? 'An active subscription is required to play songs.',
+          );
+          _notifySongOrStateChanged();
+        }
+      }));
+    } else {
+      final allowedByBackend = await monetization.verifyPlaybackPermission(songId: targetSong.songId);
+      if (!allowedByBackend) {
+        _isPreparingSong = false;
+        _loadingSongId = null;
+        _loadingAudioUrl = null;
+        await _player.pause();
+        onPlaybackBlocked?.call(
+          monetization.playbackReason ?? 'An active subscription is required to play songs.',
+        );
+        _notifySongOrStateChanged();
+        return;
+      }
     }
     
     try {
       final List<AudioSource> audioSources = [];
       final dir = await getApplicationDocumentsDirectory();
       final bool allowOffline = monetization.canDownload;
+      final Set<String> downloadedIds = allowOffline
+          ? await DatabaseService().getAllDownloadedSongIds()
+          : const <String>{};
+      final String? playlistFallbackArt = songs.firstWhere(
+        (s) => s.imageUrl != null && s.imageUrl!.trim().isNotEmpty,
+        orElse: () => targetSong,
+      ).imageUrl;
       
-          for (var song in songs) {
-            String? localPath;
-            if (allowOffline && song.songId != null) {
-              final dbSong = await DatabaseService().getDownload(song.songId!);
-              if (dbSong != null) {
-                final localFile = File('${dir.path}/song_${song.songId}.mp3');
-                if (localFile.existsSync()) {
-                  localPath = localFile.path;
-                  song.isDownloaded = true;
-                }
-              }
-            } else {
-              song.isDownloaded = false;
-            }
-            audioSources.add(_createAudioSource(song, localPath: localPath));
+      for (var song in songs) {
+        String? localPath;
+        if (allowOffline && song.songId != null && downloadedIds.contains(song.songId)) {
+          final localFile = File('${dir.path}/song_${song.songId}.mp3');
+          if (localFile.existsSync()) {
+            localPath = localFile.path;
+            song.isDownloaded = true;
+          } else {
+            song.isDownloaded = false;
           }
+        } else {
+          song.isDownloaded = false;
+        }
+        audioSources.add(
+          _createAudioSource(
+            song,
+            localPath: localPath,
+            fallbackArtworkUrl: playlistFallbackArt,
+          ),
+        );
+      }
       _audioSource = ConcatenatingAudioSource(children: audioSources);
       _queuedCount = 0;
       
@@ -824,15 +853,15 @@ class AudioService extends ChangeNotifier {
       return;
     }
 
-    final allowedByBackend = await monetization.verifyPlaybackPermission(songId: currentSong?.songId);
-    if (!allowedByBackend) {
-      await _player.pause();
-      onPlaybackBlocked?.call(
-        monetization.playbackReason ?? 'An active subscription is required to play songs.',
-      );
-      _notifySongOrStateChanged();
-      return;
-    }
+    unawaited(monetization.verifyPlaybackPermission(songId: currentSong?.songId).then((allowedByBackend) async {
+      if (!allowedByBackend) {
+        await _player.pause();
+        onPlaybackBlocked?.call(
+          monetization.playbackReason ?? 'An active subscription is required to play songs.',
+        );
+        _notifySongOrStateChanged();
+      }
+    }));
 
     if (isAdPlaying) {
       try {
@@ -962,24 +991,44 @@ class AudioService extends ChangeNotifier {
 
   Future<void> skipToNext({bool autoPlay = true}) async {
     if (isAdPlaying || MonetizationService().isTransportRestricted) return;
-    final wasPlaying = _player.playing || autoPlay;
-    debugPrint('[ARUVI_AUDIO] skipToNext(autoPlay: $autoPlay) called: hasNext=${_player.hasNext}, wasPlaying=$wasPlaying, currentIndex=$_currentIndex, total=${_playlist.length}');
+    if (_playlist.isEmpty) return;
+    final wasPlaying = _player.playing || autoPlay || _isPreparingSong;
+    debugPrint('[ARUVI_AUDIO] skipToNext(autoPlay: $autoPlay) called: hasNext=${_player.hasNext}, isPreparing=$_isPreparingSong, wasPlaying=$wasPlaying, currentIndex=$_currentIndex, total=${_playlist.length}');
     if (Platform.isIOS && wasPlaying) {
       await ensureIosPlaybackActive(forceKickRate: false);
     }
-    if (_player.hasNext) {
+    if (!_isPreparingSong && _player.hasNext) {
       await _player.seekToNext();
       if (wasPlaying) {
         unawaited(_player.play());
         if (Platform.isIOS) _scheduleIosPlaybackKick();
-        debugPrint('[ARUVI_AUDIO] skipToNext seekToNext completed, playing track');
       }
-    } else if (_playlist.isNotEmpty) {
+    } else if (_playlist.length > 1) {
+      final nextIndex = (_currentIndex + 1) % _playlist.length;
+      _currentIndex = nextIndex;
+      if (!_isPreparingSong && _audioSource != null) {
+        await _player.seek(Duration.zero, index: nextIndex);
+        if (wasPlaying) {
+          unawaited(_player.play());
+          if (Platform.isIOS) _scheduleIosPlaybackKick();
+        }
+      } else {
+        unawaited(playSongs(
+          _playlist,
+          initialIndex: nextIndex,
+          playlistName: _currentPlaylistName,
+          playlistId: _currentPlaylistId,
+          autoPlay: wasPlaying,
+          skipPreRollAd: true,
+          fromCarPlay: Platform.isIOS,
+        ));
+        return;
+      }
+    } else {
       await _player.seek(Duration.zero, index: 0);
       if (wasPlaying) {
         unawaited(_player.play());
         if (Platform.isIOS) _scheduleIosPlaybackKick();
-        debugPrint('[ARUVI_AUDIO] skipToNext wrapped to index 0, playing track');
       }
     }
     _notifySongOrStateChanged();
@@ -987,28 +1036,50 @@ class AudioService extends ChangeNotifier {
 
   Future<void> skipToPrevious({bool autoPlay = true}) async {
     if (isAdPlaying || MonetizationService().isTransportRestricted) return;
-    final wasPlaying = _player.playing || autoPlay;
-    debugPrint('[ARUVI_AUDIO] skipToPrevious(autoPlay: $autoPlay) called: hasPrevious=${_player.hasPrevious}, wasPlaying=$wasPlaying, currentIndex=$_currentIndex, pos=${_player.position.inSeconds}s');
+    if (_playlist.isEmpty) return;
+    final wasPlaying = _player.playing || autoPlay || _isPreparingSong;
+    debugPrint('[ARUVI_AUDIO] skipToPrevious(autoPlay: $autoPlay) called: hasPrevious=${_player.hasPrevious}, isPreparing=$_isPreparingSong, wasPlaying=$wasPlaying, currentIndex=$_currentIndex, pos=${_player.position.inSeconds}s');
     if (Platform.isIOS && wasPlaying) {
       await ensureIosPlaybackActive(forceKickRate: false);
     }
-    if (_player.hasPrevious) {
+    if (!_isPreparingSong && _player.position.inSeconds > 3) {
+      await _player.seek(Duration.zero);
+      if (wasPlaying) {
+        unawaited(_player.play());
+        if (Platform.isIOS) _scheduleIosPlaybackKick();
+      }
+    } else if (!_isPreparingSong && _player.hasPrevious) {
       await _player.seekToPrevious();
       if (wasPlaying) {
         unawaited(_player.play());
         if (Platform.isIOS) _scheduleIosPlaybackKick();
-        debugPrint('[ARUVI_AUDIO] skipToPrevious seekToPrevious completed, playing track');
       }
-    } else if (_playlist.isNotEmpty) {
-      if (_player.position.inSeconds > 3) {
-        await _player.seek(Duration.zero);
+    } else if (_playlist.length > 1) {
+      final prevIndex = (_currentIndex - 1 + _playlist.length) % _playlist.length;
+      _currentIndex = prevIndex;
+      if (!_isPreparingSong && _audioSource != null) {
+        await _player.seek(Duration.zero, index: prevIndex);
+        if (wasPlaying) {
+          unawaited(_player.play());
+          if (Platform.isIOS) _scheduleIosPlaybackKick();
+        }
       } else {
-        await _player.seek(Duration.zero, index: _playlist.length - 1);
+        unawaited(playSongs(
+          _playlist,
+          initialIndex: prevIndex,
+          playlistName: _currentPlaylistName,
+          playlistId: _currentPlaylistId,
+          autoPlay: wasPlaying,
+          skipPreRollAd: true,
+          fromCarPlay: Platform.isIOS,
+        ));
+        return;
       }
+    } else {
+      await _player.seek(Duration.zero, index: 0);
       if (wasPlaying) {
         unawaited(_player.play());
         if (Platform.isIOS) _scheduleIosPlaybackKick();
-        debugPrint('[ARUVI_AUDIO] skipToPrevious seek completed, playing track');
       }
     }
     _notifySongOrStateChanged();

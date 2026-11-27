@@ -6,6 +6,8 @@
 import UIKit
 import CarPlay
 import Flutter
+import MediaPlayer
+import AVFoundation
 
 @objc(CarPlaySceneDelegate)
 final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate, CPInterfaceControllerDelegate {
@@ -19,12 +21,29 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     private var libraryTemplate: CPListTemplate?
     private var tabBarTemplate: CPTabBarTemplate?
 
+    private weak var currentPushedListTemplate: CPListTemplate?
+    private var currentPushedSongItems: [(songId: String, item: CPListItem)] = []
+
     private var activeSearchQuery: String = ""
     private var activeSearchSongs: [[String: Any]] = []
     private var activeSearchPlaylists: [[String: Any]] = []
 
     private var cachedHomeSections: [[String: Any]] = []
+    private var cachedRecentsPlaylists: [[String: Any]] = []
+    private var cachedRecentsSongs: [[String: Any]] = []
     private var cachedRecentSearches: [String] = []
+
+    // Live Now Playing & Mini-Player state
+    private var nowPlayingSongId: String = ""
+    private var nowPlayingTitle: String = ""
+    private var nowPlayingSubtitle: String = ""
+    private var nowPlayingAlbum: String = ""
+    private var nowPlayingImageUrl: String = ""
+    private var nowPlayingDurationSec: Double = 0
+    private var nowPlayingPositionSec: Double = 0
+    private var nowPlayingIsPlaying: Bool = false
+    private var nowPlayingSpeed: Double = 1.0
+    private var lastMiniPlayerBannerSignature: String = ""
 
     private let imageCache = NSCache<NSString, UIImage>()
 
@@ -39,6 +58,10 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     // MARK: - Flutter Channel Discovery & Cold-Boot Retry
 
     private func findFlutterViewController() -> FlutterViewController? {
+        if let appDelegate = UIApplication.shared.delegate as? AppDelegate,
+           let vc = appDelegate.findSceneFlutterViewController() {
+            return vc
+        }
         for scene in UIApplication.shared.connectedScenes {
             if let windowScene = scene as? UIWindowScene {
                 for window in windowScene.windows {
@@ -62,10 +85,11 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     private func ensureMethodChannel() -> FlutterMethodChannel? {
         var resolved: FlutterMethodChannel?
 
-        if let appDelegate = UIApplication.shared.delegate as? AppDelegate,
-           let channel = appDelegate.carplayChannel {
-            resolved = channel
-        } else if let controller = findFlutterViewController() {
+        if let appDelegate = UIApplication.shared.delegate as? AppDelegate {
+            appDelegate.ensureFlutterChannels()
+            resolved = appDelegate.carplayChannel
+        }
+        if resolved == nil, let controller = findFlutterViewController() {
             let channel = FlutterMethodChannel(
                 name: "com.saalai.salaimusicapp/carplay",
                 binaryMessenger: controller.binaryMessenger
@@ -92,7 +116,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     ) {
         guard let channel = ensureMethodChannel() else {
             if retriesLeft > 0 {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
                     self?.invokeFlutter(
                         method: method,
                         arguments: arguments,
@@ -108,7 +132,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
 
         channel.invokeMethod(method, arguments: arguments) { [weak self] result in
             if (result as AnyObject) === (FlutterMethodNotImplemented as AnyObject), retriesLeft > 0 {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
                     self?.invokeFlutter(
                         method: method,
                         arguments: arguments,
@@ -122,6 +146,224 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         }
     }
 
+    // MARK: - Native Remote Command Center & MPNowPlayingInfoCenter (Real CarPlay Hardware)
+
+    private func configureRemoteCommandCenter() {
+        let cc = MPRemoteCommandCenter.shared()
+
+        // Disable stopCommand so CarPlay always displays Pause/Play instead of a Stop square
+        cc.stopCommand.isEnabled = false
+        cc.stopCommand.removeTarget(nil)
+
+        cc.playCommand.isEnabled = true
+        cc.playCommand.removeTarget(nil)
+        cc.playCommand.addTarget(self, action: #selector(handleRemotePlay(_:)))
+
+        cc.pauseCommand.isEnabled = true
+        cc.pauseCommand.removeTarget(nil)
+        cc.pauseCommand.addTarget(self, action: #selector(handleRemotePause(_:)))
+
+        cc.togglePlayPauseCommand.isEnabled = true
+        cc.togglePlayPauseCommand.removeTarget(nil)
+        cc.togglePlayPauseCommand.addTarget(self, action: #selector(handleRemoteTogglePlayPause(_:)))
+
+        cc.nextTrackCommand.isEnabled = true
+        cc.nextTrackCommand.removeTarget(nil)
+        cc.nextTrackCommand.addTarget(self, action: #selector(handleRemoteNextTrack(_:)))
+
+        cc.previousTrackCommand.isEnabled = true
+        cc.previousTrackCommand.removeTarget(nil)
+        cc.previousTrackCommand.addTarget(self, action: #selector(handleRemotePreviousTrack(_:)))
+
+        cc.changePlaybackPositionCommand.isEnabled = true
+        cc.changePlaybackPositionCommand.removeTarget(nil)
+        cc.changePlaybackPositionCommand.addTarget(self, action: #selector(handleRemoteChangePosition(_:)))
+    }
+
+    @objc private func handleRemotePlay(_ event: MPRemoteCommandEvent) -> MPRemoteCommandHandlerStatus {
+        nowPlayingIsPlaying = true
+        applyNativeNowPlayingInfo()
+        invokeFlutter(method: "remotePlay", retriesLeft: 2) { _ in }
+        return .success
+    }
+
+    @objc private func handleRemotePause(_ event: MPRemoteCommandEvent) -> MPRemoteCommandHandlerStatus {
+        nowPlayingIsPlaying = false
+        applyNativeNowPlayingInfo()
+        invokeFlutter(method: "remotePause", retriesLeft: 2) { _ in }
+        return .success
+    }
+
+    @objc private func handleRemoteTogglePlayPause(_ event: MPRemoteCommandEvent) -> MPRemoteCommandHandlerStatus {
+        nowPlayingIsPlaying.toggle()
+        applyNativeNowPlayingInfo()
+        invokeFlutter(method: "remoteTogglePlayPause", retriesLeft: 2) { _ in }
+        return .success
+    }
+
+    @objc private func handleRemoteNextTrack(_ event: MPRemoteCommandEvent) -> MPRemoteCommandHandlerStatus {
+        nowPlayingIsPlaying = true
+        nowPlayingPositionSec = 0
+        applyNativeNowPlayingInfo()
+        invokeFlutter(method: "remoteNext", retriesLeft: 2) { _ in }
+        return .success
+    }
+
+    @objc private func handleRemotePreviousTrack(_ event: MPRemoteCommandEvent) -> MPRemoteCommandHandlerStatus {
+        nowPlayingIsPlaying = true
+        nowPlayingPositionSec = 0
+        applyNativeNowPlayingInfo()
+        invokeFlutter(method: "remotePrevious", retriesLeft: 2) { _ in }
+        return .success
+    }
+
+    @objc private func handleRemoteChangePosition(_ event: MPChangePlaybackPositionCommandEvent) -> MPRemoteCommandHandlerStatus {
+        nowPlayingPositionSec = max(0, event.positionTime)
+        applyNativeNowPlayingInfo()
+        let posMs = Int(nowPlayingPositionSec * 1000.0)
+        invokeFlutter(method: "remoteSeek", arguments: ["positionMs": posMs], retriesLeft: 1) { _ in }
+        return .success
+    }
+
+    private func applyNativeNowPlayingInfo() {
+        guard !nowPlayingTitle.isEmpty else { return }
+
+        (UIApplication.shared.delegate as? AppDelegate)?.activatePlaybackAudioSessionForCarPlay()
+        configureRemoteCommandCenter()
+
+        let center = MPNowPlayingInfoCenter.default()
+        var info = center.nowPlayingInfo ?? [String: Any]()
+
+        info[MPMediaItemPropertyTitle] = nowPlayingTitle
+        info[MPMediaItemPropertyArtist] = nowPlayingSubtitle.isEmpty ? "Aruvi Music" : nowPlayingSubtitle
+        info[MPMediaItemPropertyAlbumTitle] = nowPlayingAlbum.isEmpty ? "Aruvi" : nowPlayingAlbum
+        info[MPNowPlayingInfoPropertyMediaType] = MPNowPlayingInfoMediaType.audio.rawValue
+        info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = max(0.0, nowPlayingPositionSec)
+        info[MPNowPlayingInfoPropertyPlaybackRate] = nowPlayingIsPlaying ? max(0.5, nowPlayingSpeed) : 0.0
+        info[MPNowPlayingInfoPropertyDefaultPlaybackRate] = 1.0
+
+        if nowPlayingDurationSec > 0 {
+            info[MPMediaItemPropertyPlaybackDuration] = nowPlayingDurationSec
+        } else {
+            info.removeValue(forKey: MPMediaItemPropertyPlaybackDuration)
+        }
+
+        let fullArtKey = "np_art_\(nowPlayingImageUrl)" as NSString
+        if !nowPlayingImageUrl.isEmpty, let cachedFull = imageCache.object(forKey: fullArtKey) {
+            info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: cachedFull.size) { _ in cachedFull }
+        } else if !nowPlayingImageUrl.isEmpty,
+                  let thumb = cachedSongThumb(urlString: nowPlayingImageUrl, size: resolvedSongThumbSize()) {
+            info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: thumb.size) { _ in thumb }
+            loadFullNowPlayingArtworkAsync(urlString: nowPlayingImageUrl)
+        } else if !nowPlayingImageUrl.isEmpty {
+            loadFullNowPlayingArtworkAsync(urlString: nowPlayingImageUrl)
+        }
+
+        center.nowPlayingInfo = info
+        center.playbackState = nowPlayingIsPlaying ? .playing : .paused
+    }
+
+    private func loadFullNowPlayingArtworkAsync(urlString: String) {
+        let key = "np_art_\(urlString)" as NSString
+        if imageCache.object(forKey: key) != nil { return }
+        guard let url = normalizedHttpsUrl(from: urlString) else { return }
+
+        urlSession.dataTask(with: url) { [weak self] data, _, _ in
+            guard let self = self,
+                  let data = data,
+                  let img = UIImage(data: data) else { return }
+            self.imageCache.setObject(img, forKey: key)
+            DispatchQueue.main.async {
+                guard self.nowPlayingImageUrl == urlString else { return }
+                let center = MPNowPlayingInfoCenter.default()
+                var info = center.nowPlayingInfo ?? [String: Any]()
+                info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: img.size) { _ in img }
+                center.nowPlayingInfo = info
+                self.refreshMiniPlayerUI(forceBannerRebuild: true)
+            }
+        }.resume()
+    }
+
+    // MARK: - CarPlay Mini-Player (Top-Right Bar Button + Live Banner + Playing Indicators)
+
+    private func makeNowPlayingBarButton() -> CPBarButton {
+        return CPBarButton(title: "Now Playing ›") { [weak self] _ in
+            self?.pushNowPlayingIfNeeded()
+        }
+    }
+
+    private func makeMiniPlayerSection() -> CPListSection? {
+        guard !nowPlayingTitle.isEmpty else { return nil }
+        let thumbSize = resolvedSongThumbSize()
+        let fullArtKey = "np_art_\(nowPlayingImageUrl)" as NSString
+        let artImage: UIImage
+        if !nowPlayingImageUrl.isEmpty, let full = imageCache.object(forKey: fullArtKey) {
+            artImage = renderRoundedSquareCard(
+                source: full,
+                title: "",
+                subtitle: "",
+                embedCaption: false,
+                size: thumbSize,
+                cornerRadius: 6
+            )
+        } else if let thumb = cachedSongThumb(urlString: nowPlayingImageUrl, size: thumbSize) {
+            artImage = thumb
+        } else {
+            artImage = makeSongPlaceholderImage(size: thumbSize)
+        }
+
+        let statusPrefix = nowPlayingIsPlaying ? "Playing" : "Paused"
+        let detail = nowPlayingSubtitle.isEmpty
+            ? "\(statusPrefix) • Tap to open player"
+            : "\(statusPrefix) • \(nowPlayingSubtitle)"
+
+        let item = CPListItem(text: nowPlayingTitle, detailText: detail, image: artImage)
+        item.isPlaying = nowPlayingIsPlaying
+        item.playingIndicatorLocation = .trailing
+        item.accessoryType = .disclosureIndicator
+        item.handler = { [weak self] _, completion in
+            completion()
+            self?.pushNowPlayingIfNeeded()
+        }
+        return CPListSection(items: [item], header: "Now Playing", sectionIndexTitle: nil)
+    }
+
+    private func updateNavigationBarMiniPlayerButtons() {
+        let hasActiveSong = !nowPlayingTitle.isEmpty
+        let templates: [CPListTemplate?] = [
+            homeTemplate,
+            recentsTemplate,
+            browseTemplate,
+            libraryTemplate,
+            currentPushedListTemplate
+        ]
+        for tpl in templates {
+            guard let listTpl = tpl else { continue }
+            listTpl.trailingNavigationBarButtons = hasActiveSong ? [makeNowPlayingBarButton()] : []
+        }
+    }
+
+    private func updatePlayingIndicatorsInLists() {
+        for entry in currentPushedSongItems {
+            let isMatch = !nowPlayingSongId.isEmpty && entry.songId == nowPlayingSongId
+            if entry.item.isPlaying != isMatch {
+                entry.item.isPlaying = isMatch
+            }
+        }
+    }
+
+    private func refreshMiniPlayerUI(forceBannerRebuild: Bool = false) {
+        updateNavigationBarMiniPlayerButtons()
+        updatePlayingIndicatorsInLists()
+
+        let sig = "\(nowPlayingSongId)|\(nowPlayingTitle)|\(nowPlayingSubtitle)|\(nowPlayingIsPlaying)|\(nowPlayingImageUrl)"
+        if forceBannerRebuild || sig != lastMiniPlayerBannerSignature {
+            lastMiniPlayerBannerSignature = sig
+            rebuildHomeSectionsFromCache()
+            rebuildRecentsSectionsFromCache()
+        }
+    }
+
     // MARK: - Scene Lifecycle
 
     func templateApplicationScene(
@@ -129,7 +371,10 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         didConnect interfaceController: CPInterfaceController
     ) {
         self.interfaceController = interfaceController
-        imageCache.countLimit = 250
+        imageCache.countLimit = 300
+
+        (UIApplication.shared.delegate as? AppDelegate)?.activatePlaybackAudioSessionForCarPlay()
+        configureRemoteCommandCenter()
 
         let home = CPListTemplate(title: "Home", sections: [])
         home.tabTitle = "Home"
@@ -164,19 +409,30 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         }
 
         ensureMethodChannel()
+        CPNowPlayingTemplate.shared.isUpNextButtonEnabled = false
+        CPNowPlayingTemplate.shared.isAlbumArtistButtonEnabled = false
         CPNowPlayingTemplate.shared.updateNowPlayingButtons([])
 
         reloadAllTabs()
-        invokeFlutter(method: "refreshNowPlaying", retriesLeft: 2) { _ in }
+        invokeFlutter(method: "refreshNowPlaying", retriesLeft: 3) { _ in }
     }
 
     func sceneDidBecomeActive(_ scene: UIScene) {
+        (UIApplication.shared.delegate as? AppDelegate)?.activatePlaybackAudioSessionForCarPlay()
+        configureRemoteCommandCenter()
+        applyNativeNowPlayingInfo()
         invokeFlutter(method: "refreshNowPlaying", retriesLeft: 2) { _ in }
     }
 
     func templateWillAppear(_ aTemplate: CPTemplate, animated: Bool) {
         if aTemplate is CPNowPlayingTemplate {
+            (UIApplication.shared.delegate as? AppDelegate)?.activatePlaybackAudioSessionForCarPlay()
+            configureRemoteCommandCenter()
+            applyNativeNowPlayingInfo()
             invokeFlutter(method: "refreshNowPlaying", retriesLeft: 1) { _ in }
+        } else if let listTpl = aTemplate as? CPListTemplate {
+            listTpl.trailingNavigationBarButtons = nowPlayingTitle.isEmpty ? [] : [makeNowPlayingBarButton()]
+            updatePlayingIndicatorsInLists()
         }
     }
 
@@ -185,6 +441,8 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         didDisconnect interfaceController: CPInterfaceController
     ) {
         self.interfaceController = nil
+        self.currentPushedListTemplate = nil
+        self.currentPushedSongItems.removeAll()
     }
 
     private func reloadAllTabs() {
@@ -211,6 +469,11 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
             case "reloadRecentSearches":
                 self.loadRecentSearches()
                 result(true)
+            case "updateNowPlaying":
+                if let args = call.arguments as? [String: Any] {
+                    self.handleFlutterNowPlayingUpdate(args)
+                }
+                result(true)
             case "updateActiveSearch":
                 if let args = call.arguments as? [String: Any] {
                     self.activeSearchQuery = (args["query"] as? String ?? "")
@@ -226,7 +489,50 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         }
     }
 
+    private func handleFlutterNowPlayingUpdate(_ args: [String: Any]) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            let incomingTitle = (args["title"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if incomingTitle.isEmpty { return }
+
+            self.nowPlayingSongId = args["songId"] as? String ?? self.nowPlayingSongId
+            self.nowPlayingTitle = incomingTitle
+            self.nowPlayingSubtitle = args["subtitle"] as? String ?? ""
+            self.nowPlayingAlbum = args["album"] as? String ?? "Aruvi"
+            let incomingImg = args["imageUrl"] as? String ?? ""
+            if !incomingImg.isEmpty {
+                self.nowPlayingImageUrl = incomingImg
+            }
+            if let durMs = (args["durationMs"] as? NSNumber)?.doubleValue, durMs > 0 {
+                self.nowPlayingDurationSec = durMs / 1000.0
+            }
+            if let posMs = (args["positionMs"] as? NSNumber)?.doubleValue, posMs >= 0 {
+                self.nowPlayingPositionSec = posMs / 1000.0
+            }
+            if let playing = args["isPlaying"] as? Bool {
+                self.nowPlayingIsPlaying = playing
+            }
+            if let spd = (args["speed"] as? NSNumber)?.doubleValue, spd > 0 {
+                self.nowPlayingSpeed = spd
+            }
+
+            self.applyNativeNowPlayingInfo()
+            self.refreshMiniPlayerUI(forceBannerRebuild: false)
+        }
+    }
+
     // MARK: - Data Loaders (4 Tabs)
+
+    private func rebuildHomeSectionsFromCache() {
+        guard !cachedHomeSections.isEmpty || !nowPlayingTitle.isEmpty else { return }
+        var sections: [CPListSection] = []
+        if let mini = makeMiniPlayerSection() {
+            sections.append(mini)
+        }
+        sections.append(contentsOf: buildSectionsFromHomeData(cachedHomeSections))
+        homeTemplate?.trailingNavigationBarButtons = nowPlayingTitle.isEmpty ? [] : [makeNowPlayingBarButton()]
+        homeTemplate?.updateSections(sections)
+    }
 
     private func loadHomeData() {
         invokeFlutter(method: "getHomeData") { [weak self] result in
@@ -237,15 +543,49 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
             }
 
             self.cachedHomeSections = sectionsData
-            let sections = self.buildSectionsFromHomeData(sectionsData)
-
             DispatchQueue.main.async {
-                self.homeTemplate?.updateSections(sections)
+                self.rebuildHomeSectionsFromCache()
                 if self.activeSearchQuery.isEmpty {
                     self.rebuildBrowseTab()
                 }
             }
         }
+    }
+
+    private func rebuildRecentsSectionsFromCache() {
+        var sections: [CPListSection] = []
+        if let mini = makeMiniPlayerSection() {
+            sections.append(mini)
+        }
+
+        if !cachedRecentsPlaylists.isEmpty {
+            let cardRows = buildPlaylistCardRows(
+                sectionTitle: "Recently Played",
+                playlists: cachedRecentsPlaylists
+            )
+            if !cardRows.isEmpty {
+                sections.append(CPListSection(items: cardRows, header: nil, sectionIndexTitle: nil))
+            }
+        }
+
+        if !cachedRecentsSongs.isEmpty {
+            let songItems = cachedRecentsSongs.map { dict in
+                self.makeSongListItem(from: dict, playlistId: "__recent__", playlistTitle: "Recently Played")
+            }
+            sections.append(CPListSection(items: songItems, header: "Recently Played Songs", sectionIndexTitle: nil))
+        }
+
+        if sections.isEmpty {
+            let empty = CPListItem(
+                text: "No recent playback yet",
+                detailText: "Play music in Aruvi to see recents here",
+                image: UIImage(systemName: "clock")
+            )
+            sections.append(CPListSection(items: [empty]))
+        }
+
+        recentsTemplate?.trailingNavigationBarButtons = nowPlayingTitle.isEmpty ? [] : [makeNowPlayingBarButton()]
+        recentsTemplate?.updateSections(sections)
     }
 
     private func loadRecentsData() {
@@ -255,35 +595,11 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
                 return
             }
 
-            let playlists = data["playlists"] as? [[String: Any]] ?? []
-            let songs = data["songs"] as? [[String: Any]] ?? []
-
-            var sections: [CPListSection] = []
-
-            if !playlists.isEmpty {
-                let cardRows = self.buildPlaylistCardRows(
-                    sectionTitle: "Recently Played",
-                    playlists: playlists
-                )
-                if !cardRows.isEmpty {
-                    sections.append(CPListSection(items: cardRows, header: nil, sectionIndexTitle: nil))
-                }
-            }
-
-            if !songs.isEmpty {
-                let songItems = songs.map { dict in
-                    self.makeSongListItem(from: dict, playlistId: "__recent__")
-                }
-                sections.append(CPListSection(items: songItems, header: "Recently Played Songs", sectionIndexTitle: nil))
-            }
-
-            if sections.isEmpty {
-                let empty = CPListItem(text: "No recent playback yet", detailText: "Play music in Aruvi to see recents here", image: UIImage(systemName: "clock"))
-                sections.append(CPListSection(items: [empty]))
-            }
+            self.cachedRecentsPlaylists = data["playlists"] as? [[String: Any]] ?? []
+            self.cachedRecentsSongs = data["songs"] as? [[String: Any]] ?? []
 
             DispatchQueue.main.async {
-                self.recentsTemplate?.updateSections(sections)
+                self.rebuildRecentsSectionsFromCache()
             }
         }
     }
@@ -326,6 +642,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
             }
 
             DispatchQueue.main.async {
+                self.libraryTemplate?.trailingNavigationBarButtons = self.nowPlayingTitle.isEmpty ? [] : [self.makeNowPlayingBarButton()]
                 self.libraryTemplate?.updateSections(sections)
             }
         }
@@ -358,7 +675,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
 
             if !activeSearchSongs.isEmpty {
                 let songItems = activeSearchSongs.map { song in
-                    makeSongListItem(from: song, playlistId: activeSearchQuery)
+                    makeSongListItem(from: song, playlistId: activeSearchQuery, playlistTitle: headerText)
                 }
                 let songsHeader = activeSearchPlaylists.isEmpty ? headerText : "Songs"
                 sections.append(CPListSection(items: songItems, header: songsHeader, sectionIndexTitle: nil))
@@ -379,8 +696,8 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
                 )
                 item.accessoryType = .disclosureIndicator
                 item.handler = { [weak self] _, completion in
-                    self?.performSearch(query: query)
                     completion()
+                    self?.performSearch(query: query)
                 }
                 return item
             }
@@ -400,6 +717,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         }
 
         DispatchQueue.main.async {
+            self.browseTemplate?.trailingNavigationBarButtons = self.nowPlayingTitle.isEmpty ? [] : [self.makeNowPlayingBarButton()]
             self.browseTemplate?.updateSections(sections)
         }
     }
@@ -434,7 +752,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
             }
 
             if !songDicts.isEmpty {
-                let songItems = songDicts.map { makeSongListItem(from: $0, playlistId: nil) }
+                let songItems = songDicts.map { makeSongListItem(from: $0, playlistId: nil, playlistTitle: sectionTitle) }
                 sections.append(CPListSection(items: songItems, header: sectionTitle, sectionIndexTitle: nil))
             }
         }
@@ -515,8 +833,8 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
             }
 
             rowItem.listImageRowHandler = { [weak self] _, selectedIndex, completion in
+                completion()
                 guard let self = self, selectedIndex >= 0, selectedIndex < chunk.count else {
-                    completion()
                     return
                 }
                 let selected = chunk[selectedIndex]
@@ -525,15 +843,12 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
                 if !playlistId.isEmpty {
                     self.openPlaylist(playlistId: playlistId, title: title)
                 } else {
-                    let songId = selected["songId"] as? String ?? ""
-                    if !songId.isEmpty {
-                        self.playSong(songId: songId)
-                    }
+                    self.playSong(from: selected, playlistId: nil, playlistTitle: sectionTitle)
                 }
-                completion()
             }
 
             rowItem.handler = { [weak self] _, completion in
+                completion()
                 if let self = self, let first = chunk.first {
                     let playlistId = first["playlistId"] as? String ?? ""
                     let title = first["title"] as? String ?? "Playlist"
@@ -541,7 +856,6 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
                         self.openPlaylist(playlistId: playlistId, title: title)
                     }
                 }
-                completion()
             }
 
             for (idx, dict) in chunk.enumerated() {
@@ -577,9 +891,13 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         return rows
     }
 
-    // MARK: - Song List Items & Navigation
+    // MARK: - Song List Items & Instant Navigation
 
-    private func makeSongListItem(from dict: [String: Any], playlistId: String?) -> CPListItem {
+    private func makeSongListItem(
+        from dict: [String: Any],
+        playlistId: String?,
+        playlistTitle: String? = nil
+    ) -> CPListItem {
         let title = dict["title"] as? String ?? "Unknown Title"
         let subtitle = dict["subtitle"] as? String ?? ""
         let songId = dict["songId"] as? String ?? ""
@@ -590,9 +908,12 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
             ?? makeSongPlaceholderImage(size: thumbSize)
 
         let item = CPListItem(text: title, detailText: subtitle, image: initialImage)
+        item.isPlaying = !nowPlayingSongId.isEmpty && songId == nowPlayingSongId
+        item.playingIndicatorLocation = .trailing
         item.handler = { [weak self] _, completion in
-            self?.playSong(songId: songId, playlistId: playlistId)
+            // Complete CarPlay tap immediately so the row never hangs with a 9-second spinner
             completion()
+            self?.playSong(from: dict, playlistId: playlistId, playlistTitle: playlistTitle)
         }
 
         if !imageUrl.isEmpty {
@@ -609,6 +930,8 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
 
     private func performSearch(query: String) {
         let resultsTemplate = CPListTemplate(title: "Results: \"\(query)\"", sections: [])
+        resultsTemplate.trailingNavigationBarButtons = nowPlayingTitle.isEmpty ? [] : [makeNowPlayingBarButton()]
+        currentPushedListTemplate = resultsTemplate
 
         DispatchQueue.main.async {
             self.interfaceController?.pushTemplate(resultsTemplate, animated: true, completion: nil)
@@ -647,8 +970,13 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
                 }
             }
 
+            var trackedItems: [(songId: String, item: CPListItem)] = []
             if !songDicts.isEmpty {
-                let songItems = songDicts.map { self.makeSongListItem(from: $0, playlistId: query) }
+                let songItems = songDicts.map { sDict -> CPListItem in
+                    let it = self.makeSongListItem(from: sDict, playlistId: query, playlistTitle: "Search: \(query)")
+                    trackedItems.append((songId: sDict["songId"] as? String ?? "", item: it))
+                    return it
+                }
                 sections.append(CPListSection(items: songItems, header: "Songs", sectionIndexTitle: nil))
             }
 
@@ -658,6 +986,8 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
             }
 
             DispatchQueue.main.async {
+                self.currentPushedSongItems = trackedItems
+                resultsTemplate.trailingNavigationBarButtons = self.nowPlayingTitle.isEmpty ? [] : [self.makeNowPlayingBarButton()]
                 resultsTemplate.updateSections(sections)
             }
         }
@@ -665,6 +995,9 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
 
     private func openPlaylist(playlistId: String, title: String) {
         let playlistSongsTemplate = CPListTemplate(title: title, sections: [])
+        playlistSongsTemplate.trailingNavigationBarButtons = nowPlayingTitle.isEmpty ? [] : [makeNowPlayingBarButton()]
+        currentPushedListTemplate = playlistSongsTemplate
+        currentPushedSongItems.removeAll()
 
         DispatchQueue.main.async {
             self.interfaceController?.pushTemplate(playlistSongsTemplate, animated: true, completion: nil)
@@ -677,31 +1010,61 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
             }
 
             let items: [CPListItem]
+            var trackedItems: [(songId: String, item: CPListItem)] = []
             if songs.isEmpty {
                 items = [CPListItem(text: "No songs in this playlist", detailText: nil, image: nil)]
             } else {
-                items = songs.map { self.makeSongListItem(from: $0, playlistId: playlistId) }
+                items = songs.map { sDict -> CPListItem in
+                    let it = self.makeSongListItem(from: sDict, playlistId: playlistId, playlistTitle: title)
+                    trackedItems.append((songId: sDict["songId"] as? String ?? "", item: it))
+                    return it
+                }
             }
 
             DispatchQueue.main.async {
+                self.currentPushedSongItems = trackedItems
+                playlistSongsTemplate.trailingNavigationBarButtons = self.nowPlayingTitle.isEmpty ? [] : [self.makeNowPlayingBarButton()]
                 playlistSongsTemplate.updateSections([CPListSection(items: items)])
             }
         }
     }
 
-    private func playSong(songId: String, playlistId: String? = nil) {
-        if songId.isEmpty { return }
+    private func playSong(from dict: [String: Any], playlistId: String? = nil, playlistTitle: String? = nil) {
+        let songId = dict["songId"] as? String ?? ""
+        let title = (dict["title"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if songId.isEmpty && title.isEmpty { return }
+
+        let subtitle = dict["subtitle"] as? String ?? ""
+        let imageUrl = dict["imageUrl"] as? String ?? ""
+
+        // 1. Optimistically populate MPNowPlayingInfoCenter & Mini-Player in 0ms
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            self.nowPlayingSongId = songId
+            self.nowPlayingTitle = title.isEmpty ? "Playing..." : title
+            self.nowPlayingSubtitle = subtitle
+            self.nowPlayingAlbum = playlistTitle ?? "Aruvi"
+            self.nowPlayingImageUrl = imageUrl
+            self.nowPlayingDurationSec = 0
+            self.nowPlayingPositionSec = 0
+            self.nowPlayingIsPlaying = true
+
+            self.applyNativeNowPlayingInfo()
+            self.refreshMiniPlayerUI(forceBannerRebuild: false)
+
+            // 2. Open CPNowPlayingTemplate IMMEDIATELY (0ms — no waiting for network/stream/ads!)
+            self.pushNowPlayingIfNeeded()
+        }
+
+        // 3. Start audio playback asynchronously in Dart
         invokeFlutter(
             method: "playSong",
             arguments: [
                 "songId": songId,
-                "playlistId": playlistId as Any
+                "playlistId": playlistId as Any,
+                "title": title
             ]
-        ) { [weak self] _ in
-            DispatchQueue.main.async {
-                self?.pushNowPlayingIfNeeded()
-            }
-        }
+        ) { _ in }
     }
 
     private func pushNowPlayingIfNeeded() {
@@ -826,6 +1189,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
                 completion(nil)
                 return
             }
+            self.imageCache.setObject(sourceImage, forKey: "np_art_\(urlString)" as NSString)
             let rendered = self.renderRoundedSquareCard(
                 source: sourceImage,
                 title: "",
