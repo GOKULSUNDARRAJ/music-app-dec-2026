@@ -1328,17 +1328,34 @@ class CarPlayAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandle
             ? withoutPrefix.substring(sepIdx + 1)
             : withoutPrefix;
         final songs = await _resolvePlaylistSongs(cid);
-        return songs.map((song) => MediaItem(
-          id: 'play_cat_${cid}__${song.songId}',
-          title: song.audioName ?? 'Unknown Title',
-          artist: song.displaySubtitle,
-          album: _cachedAutoCategories[cid]?.categoryName ?? song.categoryName ?? 'Playlist',
-          artUri: _safeArtUri(song.imageUrl ?? _cachedAutoCategories[cid]?.categoryImage),
-          playable: true,
-          extras: const {
-            _singleItemHint: 1,
-          },
-        )).toList();
+        if (songs.isEmpty) return [];
+        final playlistTitle = cid == '__liked__'
+            ? 'Your Likes'
+            : (_cachedAutoCategories[cid]?.categoryName ?? songs.first.categoryName ?? 'Playlist');
+        return [
+          MediaItem(
+            id: 'play_all_cat_$cid',
+            title: 'Play All',
+            artist: '${songs.length} ${songs.length == 1 ? 'Song' : 'Songs'} • $playlistTitle',
+            album: playlistTitle,
+            artUri: Uri.parse('android.resource://com.example.aruviflutter/drawable/ic_auto_play'),
+            playable: true,
+            extras: const {
+              _singleItemHint: 1,
+            },
+          ),
+          ...songs.map((song) => MediaItem(
+            id: 'play_cat_${cid}__${song.songId}',
+            title: song.audioName ?? 'Unknown Title',
+            artist: song.displaySubtitle,
+            album: playlistTitle,
+            artUri: _safeArtUri(song.imageUrl ?? _cachedAutoCategories[cid]?.categoryImage),
+            playable: true,
+            extras: const {
+              _singleItemHint: 1,
+            },
+          )),
+        ];
       }
       return [];
     } catch (e) {
@@ -1411,7 +1428,21 @@ class CarPlayAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandle
   @override
   Future<void> playFromMediaId(String mediaId, [Map<String, dynamic>? extras]) async {
     try {
-      if (mediaId.startsWith('play_cat_')) {
+      if (mediaId.startsWith('play_all_cat_')) {
+        final cid = mediaId.replaceFirst('play_all_cat_', '');
+        final songs = await _resolvePlaylistSongs(cid);
+        if (songs.isNotEmpty) {
+          await _player.setShuffleModeEnabled(false);
+          await _appAudioService.playSongs(
+            songs,
+            initialIndex: 0,
+            playlistName: cid == '__liked__'
+                ? 'Your Likes'
+                : (_cachedAutoCategories[cid]?.categoryName ?? 'Aruvi'),
+            playlistId: cid == '__liked__' ? null : cid,
+          );
+        }
+      } else if (mediaId.startsWith('play_cat_')) {
         final rest = mediaId.replaceFirst('play_cat_', '');
         final splitIdx = rest.indexOf('__');
         if (splitIdx > 0) {

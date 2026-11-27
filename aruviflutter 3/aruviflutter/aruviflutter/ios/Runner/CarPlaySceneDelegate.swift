@@ -1014,11 +1014,27 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
             if songs.isEmpty {
                 items = [CPListItem(text: "No songs in this playlist", detailText: nil, image: nil)]
             } else {
-                items = songs.map { sDict -> CPListItem in
+                let playIcon = UIImage(systemName: "play.circle.fill")?.withTintColor(
+                    UIColor(red: 0.90, green: 0.04, blue: 0.08, alpha: 1.0),
+                    renderingMode: .alwaysOriginal
+                )
+                let playAllItem = CPListItem(
+                    text: "Play All",
+                    detailText: "\(songs.count) \(songs.count == 1 ? "Song" : "Songs") • \(title)",
+                    image: playIcon
+                )
+                playAllItem.handler = { [weak self] _, completion in
+                    completion()
+                    if let self = self, let firstSong = songs.first {
+                        self.playSong(from: firstSong, playlistId: playlistId, playlistTitle: title)
+                    }
+                }
+                let songItems = songs.map { sDict -> CPListItem in
                     let it = self.makeSongListItem(from: sDict, playlistId: playlistId, playlistTitle: title)
                     trackedItems.append((songId: sDict["songId"] as? String ?? "", item: it))
                     return it
                 }
+                items = [playAllItem] + songItems
             }
 
             DispatchQueue.main.async {
