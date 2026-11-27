@@ -194,6 +194,7 @@ class _VoiceSearchSheetState extends State<VoiceSearchSheet> with SingleTickerPr
       } catch (_) {}
 
       debugPrint('[ARUVI_VOICE] Starting _speech.listen with ListenMode.dictation (locale: $targetLocaleId)...');
+      AudioService().markOwnSpeechListenStart();
       await _speech.listen(
         onResult: _onSpeechResult,
         listenOptions: stt.SpeechListenOptions(

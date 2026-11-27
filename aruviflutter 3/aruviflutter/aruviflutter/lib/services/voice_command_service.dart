@@ -151,14 +151,20 @@ class VoiceCommandService extends ChangeNotifier {
 
   /// Initialize speech engine and load user preference.
   Future<void> init() async {
+    AudioService().onExternalAudioFocusLost = _handleExternalAudioFocusLost;
     _speechAudioChannel.setMethodCallHandler((call) async {
       if (call.method == 'onEarPodStateChanged') {
         final connected = call.arguments == true;
         _handleEarPodStateChanged(connected);
       } else if (call.method == 'onIosAudioSessionRestored') {
-        if (Platform.isIOS && AudioService().isPlaying) {
+        if (Platform.isIOS && AudioService().isPlaying && !AudioService().lostFocusToExternalApp) {
           await AudioService().kickIosPlayerRateIfPlaying();
         }
+      } else if (call.method == 'onExternalAudioInterruptionBegan') {
+        await AudioService().handleExternalInterruptionBegan();
+      } else if (call.method == 'onExternalAudioInterruptionEnded') {
+        final shouldResume = (call.arguments is Map) && (call.arguments['shouldResume'] == true);
+        await AudioService().handleExternalInterruptionEnded(shouldResume: shouldResume);
       }
       return null;
     });
@@ -292,13 +298,44 @@ class VoiceCommandService extends ChangeNotifier {
       return;
     }
 
-    if (!inForeground && isEffectivelyAllowed) {
-      // Refresh native CPU & Wi-Fi wake locks and keep notification/system beep muted when screen locks
+    if (inForeground) {
+      AudioService().lostFocusToExternalApp = false;
+    }
+
+    if (!inForeground && isEffectivelyAllowed && AudioService().isPlaying && !AudioService().lostFocusToExternalApp) {
+      // Refresh native CPU & Wi-Fi wake locks and keep notification/system beep muted when screen locks while playing
       _muteBeep();
     }
-    // Keep ambient listening active even in background / lock screen on Android!
-    if (isEffectivelyAllowed && !_isPausedTemporarily && !_isExecuting && !_isListening && !_speech.isListening) {
+    // Keep ambient listening active in foreground or when Aruvi is actively playing in background (never over Spotify!)
+    if (isEffectivelyAllowed &&
+        !_isPausedTemporarily &&
+        !_isExecuting &&
+        !_isListening &&
+        !_speech.isListening &&
+        (inForeground || (AudioService().isPlaying && !AudioService().lostFocusToExternalApp))) {
       _scheduleRestart(delayMs: 250);
+    }
+  }
+
+  void _handleExternalAudioFocusLost() {
+    debugPrint('[ARUVI_VOICE] External audio app took focus -> stopping background mic listening');
+    _restartTimer?.cancel();
+    _partialPlayTimer?.cancel();
+    _pendingPartialAction = null;
+    _pendingPartialWords = null;
+    _isStartingListening = false;
+    if (_speech.isListening || _isListening) {
+      _isListening = false;
+      notifyListeners();
+      unawaited(() async {
+        try {
+          await _speech.stop();
+          await _speech.cancel();
+        } catch (_) {}
+        await _unmuteBeep();
+      }());
+    } else {
+      unawaited(_unmuteBeep());
     }
   }
 
@@ -347,6 +384,11 @@ class VoiceCommandService extends ChangeNotifier {
       return;
     }
 
+    if (Platform.isAndroid && !_isAppInForeground && (!AudioService().isPlaying || AudioService().lostFocusToExternalApp)) {
+      debugPrint('[ARUVI_VOICE] Skipping Android background ambient listening because Aruvi is paused or external app holds audio focus');
+      return;
+    }
+
     // If speech engine is already actively listening, don't interrupt it!
     if (_speech.isListening) {
       _isListening = true;
@@ -389,6 +431,7 @@ class VoiceCommandService extends ChangeNotifier {
 
       debugPrint('[ARUVI_VOICE] Starting hands-free ambient listening (locale: $_cachedLocaleId, isPlaying: ${AudioService().isPlaying})...');
       await _muteBeep();
+      AudioService().markOwnSpeechListenStart();
       await _speech.listen(
         onResult: (result) {
           debugPrint('[ARUVI_VOICE] Ambient heard: "${result.recognizedWords}" (final: ${result.finalResult})');
@@ -484,17 +527,21 @@ class VoiceCommandService extends ChangeNotifier {
       if (Platform.isIOS) {
         // SpeechToTextPlugin.stopCurrentListen() on iOS calls audioSession.setActive(false);
         // immediately reactivate AVAudioSession and kick AVQueuePlayer.rate if playing!
-        AudioService().ensureIosPlaybackActive(
-          forceKickRate: true,
-          voiceActive: isEffectivelyAllowed && _isAppInForeground && !_isPausedTemporarily,
-          inBackground: !_isAppInForeground,
-        );
+        if (!AudioService().lostFocusToExternalApp) {
+          AudioService().ensureIosPlaybackActive(
+            forceKickRate: true,
+            voiceActive: isEffectivelyAllowed && _isAppInForeground && !_isPausedTemporarily,
+            inBackground: !_isAppInForeground,
+          );
+        }
+      } else if (Platform.isAndroid && AudioService().isPlaying && !AudioService().lostFocusToExternalApp) {
+        unawaited(AudioService().reassertAndroidAudioFocusIfPlaying());
       }
       if ((status == 'done' || status == 'doneNoResult') &&
           isEffectivelyAllowed &&
           !_isPausedTemporarily &&
           !_isExecuting &&
-          (!Platform.isIOS || _isAppInForeground)) {
+          (_isAppInForeground || (Platform.isAndroid && AudioService().isPlaying && !AudioService().lostFocusToExternalApp))) {
         // If recognizer session ended while we were waiting for more words on a partial command, flush & execute it immediately!
         if (_partialPlayTimer != null && _partialPlayTimer!.isActive && _pendingPartialAction != null) {
           _partialPlayTimer?.cancel();

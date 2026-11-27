@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:speech_to_text/speech_to_text.dart' as stt;
+import 'services/audio_service.dart';
 import 'services/dj_api_service.dart';
 import 'widgets/dj_waveform_painter.dart';
 
@@ -241,6 +242,7 @@ class _DjChatAssistantTabState extends State<DjChatAssistantTab> {
     );
     if (available) {
       setState(() => _isListening = true);
+      AudioService().markOwnSpeechListenStart();
       await _speech.listen(
         onResult: (result) {
           if (!mounted) return;

@@ -996,7 +996,36 @@ class CarPlayAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandle
   Future<List<MediaItem>> getChildren(String parentMediaId, [Map<String, dynamic>? options]) async {
     try {
       _refreshCarSessionOnReentry();
-      if (parentMediaId == AudioService.browsableRootId) {
+      if (parentMediaId == AudioService.recentRootId) {
+        final current = _appAudioService.currentSong;
+        if (current != null && (current.songId ?? '').isNotEmpty) {
+          return [
+            MediaItem(
+              id: 'play_recent_${current.songId}',
+              title: current.audioName ?? 'Unknown Title',
+              artist: current.displaySubtitle,
+              artUri: _safeArtUri(current.imageUrl),
+              playable: true,
+            ),
+          ];
+        }
+        final recentSongs = await DatabaseService().getRecentlyPlayedSongs();
+        if (recentSongs.isNotEmpty) {
+          final s = recentSongs.first;
+          if ((s.songId ?? '').isNotEmpty) {
+            return [
+              MediaItem(
+                id: 'play_recent_${s.songId}',
+                title: s.audioName ?? 'Unknown Title',
+                artist: s.displaySubtitle,
+                artUri: _safeArtUri(s.imageUrl),
+                playable: true,
+              ),
+            ];
+          }
+        }
+        return [];
+      } else if (parentMediaId == AudioService.browsableRootId) {
         return [
           MediaItem(
             id: 'home',

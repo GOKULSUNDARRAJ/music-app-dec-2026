@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:audio_service/audio_service.dart';
 import 'services/carplay_audio_handler.dart';
@@ -12,8 +13,9 @@ final GlobalKey<NavigatorState> appNavigatorKey = GlobalKey<NavigatorState>();
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  await MobileAds.instance.initialize();
-  await Firebase.initializeApp();
+  try {
+    await Firebase.initializeApp();
+  } catch (_) {}
   await AudioService.init(
     builder: () => CarPlayAudioHandler(app_audio.AudioService()),
     config: const AudioServiceConfig(
@@ -27,6 +29,11 @@ Future<void> main() async {
       },
     ),
   );
+  unawaited(() async {
+    try {
+      await MobileAds.instance.initialize();
+    } catch (_) {}
+  }());
   DeepLinkService().init(appNavigatorKey);
   runApp(const MyApp());
 }

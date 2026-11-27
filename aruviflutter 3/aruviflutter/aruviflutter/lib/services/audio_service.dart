@@ -1,11 +1,13 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'package:video_player/video_player.dart';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:just_audio/just_audio.dart';
 import 'package:audio_service/audio_service.dart';
+import 'package:audio_session/audio_session.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:path_provider/path_provider.dart';
 import 'dart:io';
@@ -16,7 +18,7 @@ import '../models/ad_model.dart';
 import 'database_service.dart';
 import 'monetization_service.dart';
 
-class AudioService extends ChangeNotifier {
+class AudioService extends ChangeNotifier with WidgetsBindingObserver {
   static final AudioService _instance = AudioService._internal();
   factory AudioService() => _instance;
   AudioService._internal() {
@@ -27,6 +29,141 @@ class AudioService extends ChangeNotifier {
     handleInterruptions: false,
     handleAudioSessionActivation: false,
   );
+
+  bool _isAppInForeground = true;
+  int _lastOwnSpeechStartMs = 0;
+  bool _wasPausedByTransientInterruption = false;
+  bool lostFocusToExternalApp = false;
+  VoidCallback? onExternalAudioFocusLost;
+
+  void markOwnSpeechListenStart() {
+    _lastOwnSpeechStartMs = DateTime.now().millisecondsSinceEpoch;
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _isAppInForeground = (state == AppLifecycleState.resumed);
+    if (_isAppInForeground && isPlaying) {
+      lostFocusToExternalApp = false;
+    }
+  }
+
+  Future<void> _acquireAudioFocus() async {
+    if (kIsWeb) return;
+    _wasPausedByTransientInterruption = false;
+    lostFocusToExternalApp = false;
+    if (Platform.isAndroid) {
+      try {
+        final session = await AudioSession.instance;
+        await session.setActive(true);
+      } catch (e) {
+        debugPrint('[ARUVI_AUDIO] _acquireAudioFocus error: $e');
+      }
+    }
+  }
+
+  Future<void> reassertAndroidAudioFocusIfPlaying() async {
+    if (kIsWeb || !Platform.isAndroid) return;
+    if (lostFocusToExternalApp || !isPlaying) return;
+    try {
+      final session = await AudioSession.instance;
+      await session.setActive(true);
+    } catch (e) {
+      debugPrint('[ARUVI_AUDIO] reassertAndroidAudioFocusIfPlaying error: $e');
+    }
+  }
+
+  Future<void> handleExternalInterruptionBegan() async {
+    debugPrint('[ARUVI_AUDIO] External audio interruption BEGAN -> pausing Aruvi');
+    lostFocusToExternalApp = true;
+    _wasPausedByTransientInterruption = isPlaying || _player.playing;
+    onExternalAudioFocusLost?.call();
+    if (isPlaying || _player.playing || isBufferingOrLoading) {
+      await pause();
+    }
+  }
+
+  Future<void> handleExternalInterruptionEnded({required bool shouldResume}) async {
+    debugPrint('[ARUVI_AUDIO] External audio interruption ENDED (shouldResume: $shouldResume)');
+    if (shouldResume && _wasPausedByTransientInterruption) {
+      _wasPausedByTransientInterruption = false;
+      lostFocusToExternalApp = false;
+      await play();
+    } else {
+      _wasPausedByTransientInterruption = false;
+    }
+  }
+
+  Future<void> _initAudioSession() async {
+    if (kIsWeb) return;
+    try {
+      final session = await AudioSession.instance;
+      if (Platform.isAndroid) {
+        await session.configure(const AudioSessionConfiguration.music());
+      }
+      session.becomingNoisyEventStream.listen((_) {
+        if (isPlaying || _player.playing) {
+          debugPrint('[ARUVI_AUDIO] Audio becoming noisy (headset unplugged) -> pausing');
+          _wasPausedByTransientInterruption = false;
+          unawaited(pause());
+        }
+      });
+      session.interruptionEventStream.listen((event) {
+        final nowMs = DateTime.now().millisecondsSinceEpoch;
+        final isOwnRecentSpeechStart =
+            _isAppInForeground && (nowMs - _lastOwnSpeechStartMs) < 950;
+        debugPrint(
+          '[ARUVI_AUDIO] InterruptionEvent(begin=${event.begin}, type=${event.type}, inForeground=$_isAppInForeground, ownRecentSpeech=$isOwnRecentSpeechStart)',
+        );
+        if (event.begin) {
+          switch (event.type) {
+            case AudioInterruptionType.duck:
+              unawaited(duckVolume());
+              break;
+            case AudioInterruptionType.unknown:
+              // Permanent AudioFocus loss (Spotify, YouTube Music, Apple Music, etc. started playing)
+              lostFocusToExternalApp = true;
+              _wasPausedByTransientInterruption = false;
+              onExternalAudioFocusLost?.call();
+              if (isPlaying || _player.playing || isBufferingOrLoading) {
+                unawaited(pause());
+              }
+              break;
+            case AudioInterruptionType.pause:
+              // Ignore our own foreground SpeechRecognizer transient focus so hands-free music never pauses
+              if (isOwnRecentSpeechStart) {
+                break;
+              }
+              lostFocusToExternalApp = true;
+              onExternalAudioFocusLost?.call();
+              if (isPlaying || _player.playing) {
+                _wasPausedByTransientInterruption = true;
+                unawaited(pause());
+              }
+              break;
+          }
+        } else {
+          switch (event.type) {
+            case AudioInterruptionType.duck:
+              unawaited(unduckVolume());
+              break;
+            case AudioInterruptionType.pause:
+              if (_wasPausedByTransientInterruption) {
+                _wasPausedByTransientInterruption = false;
+                lostFocusToExternalApp = false;
+                unawaited(play());
+              }
+              break;
+            case AudioInterruptionType.unknown:
+              _wasPausedByTransientInterruption = false;
+              break;
+          }
+        }
+      });
+    } catch (e) {
+      debugPrint('[ARUVI_AUDIO] _initAudioSession error: $e');
+    }
+  }
   AudioPlayer get player => _player;
   VideoPlayerController? _adPlayer; // Secondary player for ads
   ConcatenatingAudioSource? _audioSource;
@@ -269,6 +406,10 @@ class AudioService extends ChangeNotifier {
   }
 
   void _init() {
+    try {
+      WidgetsBinding.instance.addObserver(this);
+    } catch (_) {}
+    unawaited(_initAudioSession());
     fetchAdSettings();
     MonetizationService().addListener(() {
       if (MonetizationService().isTransportRestricted && _loopMode != LoopMode.off) {
@@ -771,8 +912,9 @@ class AudioService extends ChangeNotifier {
       }
       
       if (!isAdPlaying && autoPlay) {
+        await _acquireAudioFocus();
         if (Platform.isIOS) {
-          await ensureIosPlaybackActive(forceKickRate: false);
+          await ensureIosPlaybackActive(forceKickRate: false, userInitiatedPlay: true);
         }
         unawaited(_player.play());
         if (Platform.isIOS) {
@@ -878,8 +1020,9 @@ class AudioService extends ChangeNotifier {
           await playSongs(_playlist, initialIndex: index);
           return;
         }
+        await _acquireAudioFocus();
         if (Platform.isIOS) {
-          await ensureIosPlaybackActive(forceKickRate: false);
+          await ensureIosPlaybackActive(forceKickRate: false, userInitiatedPlay: true);
         }
         unawaited(_player.play());
         if (Platform.isIOS) {
@@ -975,8 +1118,9 @@ class AudioService extends ChangeNotifier {
     _currentIndex = targetIndex;
     await _player.seek(position, index: targetIndex);
     if (autoPlay) {
+      await _acquireAudioFocus();
       if (Platform.isIOS) {
-        await ensureIosPlaybackActive(forceKickRate: false);
+        await ensureIosPlaybackActive(forceKickRate: false, userInitiatedPlay: true);
       }
       unawaited(_player.play());
       if (Platform.isIOS) {
@@ -994,8 +1138,11 @@ class AudioService extends ChangeNotifier {
     if (_playlist.isEmpty) return;
     final wasPlaying = _player.playing || autoPlay || _isPreparingSong;
     debugPrint('[ARUVI_AUDIO] skipToNext(autoPlay: $autoPlay) called: hasNext=${_player.hasNext}, isPreparing=$_isPreparingSong, wasPlaying=$wasPlaying, currentIndex=$_currentIndex, total=${_playlist.length}');
-    if (Platform.isIOS && wasPlaying) {
-      await ensureIosPlaybackActive(forceKickRate: false);
+    if (wasPlaying) {
+      await _acquireAudioFocus();
+      if (Platform.isIOS) {
+        await ensureIosPlaybackActive(forceKickRate: false, userInitiatedPlay: true);
+      }
     }
     if (!_isPreparingSong && _player.hasNext) {
       await _player.seekToNext();
@@ -1039,8 +1186,11 @@ class AudioService extends ChangeNotifier {
     if (_playlist.isEmpty) return;
     final wasPlaying = _player.playing || autoPlay || _isPreparingSong;
     debugPrint('[ARUVI_AUDIO] skipToPrevious(autoPlay: $autoPlay) called: hasPrevious=${_player.hasPrevious}, isPreparing=$_isPreparingSong, wasPlaying=$wasPlaying, currentIndex=$_currentIndex, pos=${_player.position.inSeconds}s');
-    if (Platform.isIOS && wasPlaying) {
-      await ensureIosPlaybackActive(forceKickRate: false);
+    if (wasPlaying) {
+      await _acquireAudioFocus();
+      if (Platform.isIOS) {
+        await ensureIosPlaybackActive(forceKickRate: false, userInitiatedPlay: true);
+      }
     }
     if (!_isPreparingSong && _player.position.inSeconds > 3) {
       await _player.seek(Duration.zero);
@@ -1095,12 +1245,14 @@ class AudioService extends ChangeNotifier {
     bool forceKickRate = true,
     bool? voiceActive,
     bool? inBackground,
+    bool userInitiatedPlay = false,
   }) async {
     if (!Platform.isIOS) return;
     try {
       await _speechAudioChannel.invokeMethod('ensureAudioSession', {
         if (voiceActive != null) 'voiceActive': voiceActive,
         if (inBackground != null) 'inBackground': inBackground,
+        if (userInitiatedPlay) 'userInitiatedPlay': true,
       });
     } catch (e) {
       debugPrint('[ARUVI_AUDIO] ensureIosPlaybackActive channel error: $e');
