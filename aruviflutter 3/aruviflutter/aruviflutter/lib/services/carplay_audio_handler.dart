@@ -678,6 +678,11 @@ class CarPlayAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandle
     });
 
     _appAudioService.songOrStateChanged.addListener(_onAppAudioServiceChanged);
+    _appAudioService.recentPlaylistsChanged.addListener(() {
+      notifyTreeChanged('recents');
+      notifyTreeChanged('home');
+      _notifyNativeCarPlay('reloadRecents');
+    });
     _onAppAudioServiceChanged();
   }
 

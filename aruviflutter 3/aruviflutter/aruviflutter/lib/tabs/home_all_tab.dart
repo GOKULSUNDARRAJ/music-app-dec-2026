@@ -37,12 +37,20 @@ class _HomeAllTabState extends State<HomeAllTab> {
     _fetchHomeData();
     _migrateLegacyListenTogetherRecents();
     PlaylistScreen.communityPlaylistsChanged.addListener(_onCommunityPlaylistsChanged);
+    AudioService().recentPlaylistsChanged.addListener(_onRecentPlaylistsChanged);
   }
 
   @override
   void dispose() {
     PlaylistScreen.communityPlaylistsChanged.removeListener(_onCommunityPlaylistsChanged);
+    AudioService().recentPlaylistsChanged.removeListener(_onRecentPlaylistsChanged);
     super.dispose();
+  }
+
+  void _onRecentPlaylistsChanged() {
+    if (mounted) {
+      _refreshLocalRecent();
+    }
   }
 
   void _onCommunityPlaylistsChanged() {

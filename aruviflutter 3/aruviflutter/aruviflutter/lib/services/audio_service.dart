@@ -15,6 +15,8 @@ import 'package:google_mobile_ads/google_mobile_ads.dart';
 import '../models/audio_model.dart';
 import '../models/artist_category.dart';
 import '../models/ad_model.dart';
+import '../models/home_response.dart';
+import '../models/playlist_section.dart';
 import 'database_service.dart';
 import 'monetization_service.dart';
 
@@ -172,9 +174,398 @@ class AudioService extends ChangeNotifier with WidgetsBindingObserver {
   /// (ignores high-frequency positionStream / bufferedPositionStream ticks).
   final ValueNotifier<int> songOrStateChanged = ValueNotifier<int>(0);
 
+  /// Notifies HomeAllTab, RecentlyPlayedPlaylistsScreen, CarPlay, and Android Auto whenever
+  /// a playlist is added to `offline_recent_playlists` (including auto-advance to next playlist).
+  final ValueNotifier<int> recentPlaylistsChanged = ValueNotifier<int>(0);
+
+  final Set<String> _sessionPlayedPlaylistIds = <String>{};
+  bool _isAdvancingToNextPlaylist = false;
+
   void _notifySongOrStateChanged() {
     songOrStateChanged.value++;
     notifyListeners();
+  }
+
+  Future<void> recordRecentPlaylist(ArtistCategory category) async {
+    final cid = category.categoryId?.trim() ?? '';
+    final cname = category.categoryName?.trim() ?? '';
+    if (cid.isEmpty || cname.isEmpty) return;
+    if (cid.startsWith('cpl_') || cid == '__liked__' || cid == 'liked_playlist') return;
+    if (category.adapterType >= 3 && category.adapterType <= 6) return;
+
+    // 1. Sync to backend `recordRecentPlay` for server-side catalog categories
+    if (!cid.startsWith('custom_') && !cid.startsWith('dj_') && !cid.startsWith('blend_')) {
+      unawaited(() async {
+        try {
+          final prefs = await SharedPreferences.getInstance();
+          final token = prefs.getString('access_token') ?? '';
+          if (token.isNotEmpty) {
+            final authHeader = token.startsWith('Bearer ') ? token : 'Bearer $token';
+            await http.post(
+              Uri.parse('http://aruvi.thirai.net/api/user/recordRecentPlay'),
+              headers: {
+                'Authorization': authHeader,
+                'Content-Type': 'application/json',
+              },
+              body: json.encode({'categoryId': cid}),
+            ).timeout(const Duration(seconds: 6));
+          }
+        } catch (e) {
+          debugPrint('[ARUVI_AUDIO] recordRecentPlay API error: $e');
+        }
+      }());
+    }
+
+    // 2. Prepend to local `offline_recent_playlists` & notify all Recent Playlists listeners
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final cachedListJson = prefs.getString('offline_recent_playlists');
+      List<ArtistCategory> recentList = [];
+      if (cachedListJson != null && cachedListJson.isNotEmpty) {
+        try {
+          final decoded = json.decode(cachedListJson) as List;
+          recentList = decoded.map((c) => ArtistCategory.fromJson(c)).toList();
+        } catch (_) {}
+      }
+
+      ArtistCategory? existing;
+      for (final item in recentList) {
+        if (item.categoryId == cid || item.categoryName == cname) {
+          existing = item;
+          break;
+        }
+      }
+
+      final resolvedImage = (category.categoryImage != null && category.categoryImage!.trim().isNotEmpty)
+          ? category.categoryImage
+          : (existing?.categoryImage ??
+              (category.songs.isNotEmpty ? category.songs.first.imageUrl : null));
+      final resolvedAdapterType = category.adapterType != 1
+          ? category.adapterType
+          : (existing?.adapterType ?? 1);
+      final resolvedSongs = category.songs.isNotEmpty
+          ? category.songs
+          : (existing?.songs ?? const <AudioModel>[]);
+
+      final updatedCategory = ArtistCategory(
+        categoryId: cid,
+        categoryName: cname,
+        categoryImage: resolvedImage,
+        adapterType: resolvedAdapterType,
+        songs: resolvedSongs,
+      );
+
+      recentList.removeWhere((c) => c.categoryId == cid || c.categoryName == cname);
+      recentList.insert(0, updatedCategory);
+      if (recentList.length > 50) {
+        recentList = recentList.sublist(0, 50);
+      }
+
+      await prefs.setString(
+        'offline_recent_playlists',
+        json.encode(recentList.map((c) => c.toJson()).toList()),
+      );
+      recentPlaylistsChanged.value++;
+    } catch (e) {
+      debugPrint('[ARUVI_AUDIO] Failed to save recent playlist locally: $e');
+    }
+  }
+
+  Future<void> _recordPlaylistFromPlaySongs({
+    required String playlistId,
+    required String? playlistName,
+    required List<AudioModel> songs,
+  }) async {
+    final cid = playlistId.trim();
+    if (cid.isEmpty || cid.startsWith('cpl_') || cid == '__liked__' || cid == 'liked_playlist') {
+      return;
+    }
+    String cleanTitle = (playlistName ?? '').trim();
+    if (cleanTitle.isEmpty && songs.isNotEmpty) {
+      cleanTitle = (songs.first.categoryName ?? '').trim();
+    }
+    const genericLabels = {
+      'Recently Played',
+      'Recently Uploaded',
+      'Recently Uploaded Songs',
+      'Search Results',
+      'Song',
+      'Aruvi',
+    };
+    if (cleanTitle.isEmpty || genericLabels.contains(cleanTitle)) return;
+
+    int adapterType = 1;
+    String? categoryImage = songs.isNotEmpty ? songs.first.imageUrl : null;
+    try {
+      final cachedHome = await DatabaseService().getApiCache('api/home');
+      if (cachedHome != null && cachedHome.isNotEmpty) {
+        final data = json.decode(cachedHome);
+        final home = HomeResponse.fromJson(data);
+        for (final sec in home.sections) {
+          for (final cat in sec.categories) {
+            if (cat.categoryId == cid || cat.categoryName == cleanTitle) {
+              adapterType = cat.adapterType;
+              if (cat.categoryImage != null && cat.categoryImage!.trim().isNotEmpty) {
+                categoryImage = cat.categoryImage;
+              }
+              break;
+            }
+          }
+        }
+      }
+    } catch (_) {}
+
+    await recordRecentPlaylist(
+      ArtistCategory(
+        categoryId: cid,
+        categoryName: cleanTitle,
+        categoryImage: categoryImage,
+        adapterType: adapterType,
+        songs: songs,
+      ),
+    );
+  }
+
+  Future<Map<String, ArtistCategory>> _loadCandidatePlaylistPool() async {
+    final Map<String, ArtistCategory> pool = {};
+
+    void absorbSections(List<PlaylistSection> sections) {
+      for (final section in sections) {
+        if (section.sectionTitle?.toLowerCase().contains('recently played') ?? false) {
+          continue;
+        }
+        for (final cat in section.categories) {
+          final cid = cat.categoryId?.trim() ?? '';
+          final cname = cat.categoryName?.trim() ?? '';
+          if (cid.isEmpty || cname.isEmpty) continue;
+          if (cid.startsWith('cpl_') || (cat.adapterType >= 3 && cat.adapterType <= 6)) continue;
+          pool[cid] = cat;
+        }
+      }
+    }
+
+    // 1. Fast local SQLite Home cache
+    try {
+      final cachedData = await DatabaseService().getApiCache('api/home');
+      if (cachedData != null && cachedData.isNotEmpty) {
+        final data = json.decode(cachedData);
+        final homeResponse = HomeResponse.fromJson(data);
+        absorbSections(homeResponse.sections);
+      }
+    } catch (_) {}
+
+    // 2. Network fallback if cache was empty
+    if (pool.isEmpty) {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        final token = prefs.getString('access_token') ?? '';
+        final headers = <String, String>{};
+        if (token.isNotEmpty) {
+          headers['Authorization'] = token.startsWith('Bearer ') ? token : 'Bearer $token';
+        }
+        final response = await http
+            .get(Uri.parse('http://aruvi.thirai.net/api/home'), headers: headers)
+            .timeout(const Duration(seconds: 7));
+        if (response.statusCode == 200) {
+          await DatabaseService().saveApiCache('api/home', response.body);
+          final data = json.decode(response.body);
+          final homeResponse = HomeResponse.fromJson(data);
+          absorbSections(homeResponse.sections);
+        }
+      } catch (e) {
+        debugPrint('[ARUVI_AUDIO] Network pool fetch failed: $e');
+      }
+    }
+
+    // 3. Also include offline recent playlists as fallback
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final cachedRecent = prefs.getString('offline_recent_playlists');
+      if (cachedRecent != null && cachedRecent.isNotEmpty) {
+        final decoded = json.decode(cachedRecent) as List;
+        for (final raw in decoded) {
+          final cat = ArtistCategory.fromJson(raw);
+          final cid = cat.categoryId?.trim() ?? '';
+          final cname = cat.categoryName?.trim() ?? '';
+          if (cid.isEmpty || cname.isEmpty) continue;
+          if (cid.startsWith('cpl_') || (cat.adapterType >= 3 && cat.adapterType <= 6)) continue;
+          pool.putIfAbsent(cid, () => cat);
+        }
+      }
+    } catch (_) {}
+
+    return pool;
+  }
+
+  /// Automatically jumps to another related playlist when the current playlist or queue finishes,
+  /// starts playback, and records the new playlist into Recent Playlists.
+  Future<bool> _jumpToNextPlaylist({bool fromCarPlay = false}) async {
+    if (_isAdvancingToNextPlaylist || _isListenTogetherMode) return false;
+    if (!MonetizationService().canPlay) return false;
+
+    _isAdvancingToNextPlaylist = true;
+    try {
+      final finishedPlaylistId = _currentPlaylistId?.trim() ?? '';
+      final finishedPlaylistName = _currentPlaylistName?.trim() ?? '';
+      final lastSong = currentSong ?? (_playlist.isNotEmpty ? _playlist.last : null);
+      final lastSongCatId = lastSong?.categoryId?.trim() ?? '';
+
+      if (finishedPlaylistId.isNotEmpty) {
+        _sessionPlayedPlaylistIds.add(finishedPlaylistId);
+      }
+      if (finishedPlaylistId.isEmpty && lastSongCatId.isNotEmpty) {
+        _sessionPlayedPlaylistIds.add(lastSongCatId);
+      }
+
+      final pool = await _loadCandidatePlaylistPool();
+      if (pool.isEmpty) return false;
+
+      bool isImmediateRepeat(ArtistCategory cat) {
+        final cid = cat.categoryId?.trim() ?? '';
+        final cname = cat.categoryName?.trim() ?? '';
+        if (finishedPlaylistId.isNotEmpty && cid == finishedPlaylistId) return true;
+        if (finishedPlaylistName.isNotEmpty &&
+            cname.toLowerCase() == finishedPlaylistName.toLowerCase()) {
+          return true;
+        }
+        if (finishedPlaylistId.isEmpty && lastSongCatId.isNotEmpty && cid == lastSongCatId) {
+          return true;
+        }
+        return false;
+      }
+
+      var candidates = pool.values
+          .where((cat) =>
+              !isImmediateRepeat(cat) &&
+              !_sessionPlayedPlaylistIds.contains(cat.categoryId?.trim() ?? ''))
+          .toList();
+
+      // If user has listened through every cached playlist in this session, reset session history
+      // (while still excluding the just-finished playlist so it never repeats back-to-back).
+      if (candidates.isEmpty) {
+        _sessionPlayedPlaylistIds.clear();
+        if (finishedPlaylistId.isNotEmpty) {
+          _sessionPlayedPlaylistIds.add(finishedPlaylistId);
+        }
+        candidates = pool.values.where((cat) => !isImmediateRepeat(cat)).toList();
+      }
+
+      if (candidates.isEmpty) return false;
+
+      // Score candidates by musical affinity (artist, music director, singer, title keywords)
+      const stopWords = {
+        'the', 'of', 'in', 'and', 'songs', 'playlist', 'hits', 'mix', 'top', 'best', 'new', 'a', 'an'
+      };
+      final Set<String> affinityTokens = {};
+      for (final raw in [
+        finishedPlaylistName,
+        lastSong?.musicDirector,
+        lastSong?.singerName,
+        lastSong?.actorName,
+        lastSong?.categoryName,
+      ]) {
+        if (raw == null || raw.trim().isEmpty) continue;
+        for (final w in raw.toLowerCase().split(RegExp(r'\W+'))) {
+          if (w.length > 2 && !stopWords.contains(w)) {
+            affinityTokens.add(w);
+          }
+        }
+      }
+      final String lastDirector = (lastSong?.musicDirector ?? '').trim().toLowerCase();
+      final String lastSinger = (lastSong?.singerName ?? '').trim().toLowerCase();
+
+      final scored = <MapEntry<ArtistCategory, double>>[];
+      for (int i = 0; i < candidates.length; i++) {
+        final cat = candidates[i];
+        double score = 0;
+        final catNameLower = (cat.categoryName ?? '').toLowerCase();
+        for (final tok in affinityTokens) {
+          if (catNameLower.contains(tok)) score += 3.0;
+        }
+        if (lastDirector.isNotEmpty && catNameLower.contains(lastDirector)) {
+          score += 4.0;
+        }
+        if (cat.songs.isNotEmpty) {
+          score += 1.0;
+          for (final s in cat.songs.take(5)) {
+            final dir = (s.musicDirector ?? '').trim().toLowerCase();
+            final sng = (s.singerName ?? '').trim().toLowerCase();
+            if (lastDirector.isNotEmpty && dir == lastDirector) {
+              score += 2.5;
+              break;
+            }
+            if (lastSinger.isNotEmpty && sng.isNotEmpty && sng == lastSinger) {
+              score += 1.5;
+              break;
+            }
+          }
+        }
+        // Small deterministic tie-breaker so order stays varied
+        score += ((i * 7 + DateTime.now().second) % 11) / 100.0;
+        scored.add(MapEntry(cat, score));
+      }
+      scored.sort((a, b) => b.value.compareTo(a.value));
+
+      for (final entry in scored.take(8)) {
+        final chosen = entry.key;
+        final nextId = chosen.categoryId?.trim() ?? '';
+        final nextTitle = chosen.categoryName?.trim() ?? 'Playlist';
+        if (nextId.isEmpty) continue;
+
+        List<AudioModel> nextSongs = List<AudioModel>.from(chosen.songs);
+        final numericId = nextId.replaceAll(RegExp(r'[^0-9]'), '');
+        if (!nextId.startsWith('custom_') &&
+            !nextId.startsWith('dj_') &&
+            numericId.isNotEmpty) {
+          try {
+            final fetched = await DatabaseService()
+                .getCategorySongs(numericId)
+                .timeout(const Duration(seconds: 5));
+            if (fetched.isNotEmpty) {
+              nextSongs = fetched;
+            }
+          } catch (_) {}
+        } else if ((nextId.startsWith('custom_') || nextId.startsWith('dj_')) &&
+            nextSongs.isEmpty) {
+          try {
+            nextSongs = await DatabaseService().getCustomPlaylistSongs(nextId);
+          } catch (_) {}
+        }
+
+        if (nextSongs.isEmpty) continue;
+
+        _sessionPlayedPlaylistIds.add(nextId);
+        debugPrint(
+          '[ARUVI_AUDIO] Finished "$finishedPlaylistName" -> Auto-jumping to playlist "$nextTitle" ($nextId, ${nextSongs.length} songs)',
+        );
+
+        await recordRecentPlaylist(
+          ArtistCategory(
+            categoryId: nextId,
+            categoryName: nextTitle,
+            categoryImage: chosen.categoryImage ?? nextSongs.first.imageUrl,
+            adapterType: chosen.adapterType,
+            songs: nextSongs,
+          ),
+        );
+
+        await playSongs(
+          nextSongs,
+          initialIndex: 0,
+          playlistName: nextTitle,
+          playlistId: nextId,
+          autoPlay: true,
+          fromCarPlay: fromCarPlay,
+        );
+        return true;
+      }
+      return false;
+    } catch (e) {
+      debugPrint('[ARUVI_AUDIO] _jumpToNextPlaylist error: $e');
+      return false;
+    } finally {
+      _isAdvancingToNextPlaylist = false;
+    }
   }
   
   List<AudioModel> _playlist = [];
@@ -445,6 +836,8 @@ class AudioService extends ChangeNotifier with WidgetsBindingObserver {
         }
         if (_isClipModeActive && _currentIndex < _playlist.length - 1) {
           _player.seekToNext();
+        } else if (!_isListenTogetherMode && _loopMode == LoopMode.off && !isAdPlaying && !_player.hasNext) {
+          unawaited(_jumpToNextPlaylist());
         }
       }
       _notifySongOrStateChanged();
@@ -821,6 +1214,16 @@ class AudioService extends ChangeNotifier with WidgetsBindingObserver {
     _currentPlaylistName = playlistName;
     _currentPlaylistId = playlistId;
     _isClipModeActive = false; // Reset clip mode when playing new playlist/song
+    if (!fromListenTogetherSync && playlistId != null && playlistId.trim().isNotEmpty) {
+      _sessionPlayedPlaylistIds.add(playlistId.trim());
+      unawaited(
+        _recordPlaylistFromPlaySongs(
+          playlistId: playlistId,
+          playlistName: playlistName,
+          songs: songs,
+        ),
+      );
+    }
     _notifySongOrStateChanged();
 
     final monetization = MonetizationService();
@@ -1150,32 +1553,51 @@ class AudioService extends ChangeNotifier with WidgetsBindingObserver {
         unawaited(_player.play());
         if (Platform.isIOS) _scheduleIosPlaybackKick();
       }
-    } else if (_playlist.length > 1) {
-      final nextIndex = (_currentIndex + 1) % _playlist.length;
+    } else if (_isPreparingSong && _playlist.length > 1 && _currentIndex < _playlist.length - 1) {
+      final nextIndex = _currentIndex + 1;
       _currentIndex = nextIndex;
-      if (!_isPreparingSong && _audioSource != null) {
-        await _player.seek(Duration.zero, index: nextIndex);
+      unawaited(playSongs(
+        _playlist,
+        initialIndex: nextIndex,
+        playlistName: _currentPlaylistName,
+        playlistId: _currentPlaylistId,
+        autoPlay: wasPlaying,
+        skipPreRollAd: true,
+        fromCarPlay: Platform.isIOS,
+      ));
+      return;
+    } else {
+      if (!_isListenTogetherMode && _loopMode == LoopMode.off) {
+        final jumped = await _jumpToNextPlaylist(fromCarPlay: Platform.isIOS);
+        if (jumped) return;
+      }
+      if (_playlist.length > 1) {
+        final nextIndex = (_currentIndex + 1) % _playlist.length;
+        _currentIndex = nextIndex;
+        if (!_isPreparingSong && _audioSource != null) {
+          await _player.seek(Duration.zero, index: nextIndex);
+          if (wasPlaying) {
+            unawaited(_player.play());
+            if (Platform.isIOS) _scheduleIosPlaybackKick();
+          }
+        } else {
+          unawaited(playSongs(
+            _playlist,
+            initialIndex: nextIndex,
+            playlistName: _currentPlaylistName,
+            playlistId: _currentPlaylistId,
+            autoPlay: wasPlaying,
+            skipPreRollAd: true,
+            fromCarPlay: Platform.isIOS,
+          ));
+          return;
+        }
+      } else {
+        await _player.seek(Duration.zero, index: 0);
         if (wasPlaying) {
           unawaited(_player.play());
           if (Platform.isIOS) _scheduleIosPlaybackKick();
         }
-      } else {
-        unawaited(playSongs(
-          _playlist,
-          initialIndex: nextIndex,
-          playlistName: _currentPlaylistName,
-          playlistId: _currentPlaylistId,
-          autoPlay: wasPlaying,
-          skipPreRollAd: true,
-          fromCarPlay: Platform.isIOS,
-        ));
-        return;
-      }
-    } else {
-      await _player.seek(Duration.zero, index: 0);
-      if (wasPlaying) {
-        unawaited(_player.play());
-        if (Platform.isIOS) _scheduleIosPlaybackKick();
       }
     }
     _notifySongOrStateChanged();

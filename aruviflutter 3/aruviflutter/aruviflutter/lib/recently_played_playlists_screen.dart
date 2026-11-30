@@ -23,9 +23,22 @@ class _RecentlyPlayedPlaylistsScreenState extends State<RecentlyPlayedPlaylistsS
   void initState() {
     super.initState();
     _loadPlaylists();
+    AudioService().recentPlaylistsChanged.addListener(_onRecentPlaylistsChanged);
     ListenTogetherRoomScreen.migrateLegacyRecents().then((changed) {
       if (changed && mounted) _loadPlaylists();
     });
+  }
+
+  @override
+  void dispose() {
+    AudioService().recentPlaylistsChanged.removeListener(_onRecentPlaylistsChanged);
+    super.dispose();
+  }
+
+  void _onRecentPlaylistsChanged() {
+    if (mounted) {
+      _loadPlaylists();
+    }
   }
 
   Future<void> _loadPlaylists() async {

@@ -1433,6 +1433,7 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
       }
 
       await prefs.setString('offline_recent_playlists', json.encode(recentList.map((c) => c.toJson()).toList()));
+      AudioService().recentPlaylistsChanged.value++;
     } catch (e) {
       debugPrint('Failed to save recent play locally: $e');
     }
