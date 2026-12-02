@@ -130,13 +130,13 @@ class MonetizationService extends ChangeNotifier {
 
   bool get canDownload {
     if (_activeMode == 'FREE') return true;
-    return isActiveSubscriber;
+    return isActivePaidSubscriber;
   }
 
   bool get showAds {
-    if (_activeMode == 'FREE' || isActiveSubscriber) return false;
-    if (_activeMode == 'SUBSCRIPTION') return false;
-    return _advertisementsEnabled;
+    if (_activeMode != 'ADVERTISEMENT') return false;
+    if (isActivePaidSubscriber) return false;
+    return true;
   }
 
   String get permissionMessage => _permissionMessage;
@@ -379,8 +379,20 @@ class MonetizationService extends ChangeNotifier {
         }
         if (data['subscription_status'] != null) {
           _subscriptionStatus = data['subscription_status'].toString();
-          _isActiveSubscriber = _subscriptionStatus == 'active';
+          _isActiveSubscriber = data['isActiveSubscriber'] != null
+              ? data['isActiveSubscriber'] == true
+              : _subscriptionStatus == 'active';
           _isExpiredSubscriber = _subscriptionStatus == 'expired' || _subscriptionStatus == 'cancelled';
+        }
+        if (data['isFreeTrial'] != null) {
+          _isFreeTrial = data['isFreeTrial'] == true;
+        }
+        if (data['showAds'] != null) {
+          _showAds = data['showAds'] == true;
+          if (_showAds) _advertisementsEnabled = true;
+        }
+        if (data['canDownload'] != null) {
+          _canDownload = data['canDownload'] == true;
         }
         if (data['message'] != null) {
           _permissionMessage = data['message'].toString();

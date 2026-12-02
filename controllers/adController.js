@@ -1,17 +1,37 @@
-const { Advertisement } = require('../models');
+const { Advertisement, AppSetting } = require('../models');
 const { Op } = require('sequelize');
+const monetizationService = require('../services/monetizationService');
 
 exports.getRandomAd = async (req, res, next) => {
   try {
+    const evaluation = await monetizationService.evaluateUserPermissions(req.userId || null);
+    const shouldShowAds = evaluation.permissions.showAds;
+
+    if (!shouldShowAds) {
+      return res.status(200).json({
+        status: true,
+        googleAdsEnabled: false,
+        hasAd: false,
+        ad: null,
+        active_monetization_mode: evaluation.active_monetization_mode,
+        subscription_status: evaluation.subscription_status
+      });
+    }
+
     const activeAds = await Advertisement.findAll({
       where: { active: true }
     });
 
+    const googleAdsEnabled = Boolean(evaluation.permissions.showAds);
+
     if (!activeAds || activeAds.length === 0) {
       return res.status(200).json({
         status: true,
+        googleAdsEnabled,
         hasAd: false,
-        ad: null
+        ad: null,
+        active_monetization_mode: evaluation.active_monetization_mode,
+        subscription_status: evaluation.subscription_status
       });
     }
 
@@ -21,7 +41,10 @@ exports.getRandomAd = async (req, res, next) => {
 
     return res.status(200).json({
       status: true,
+      googleAdsEnabled,
       hasAd: true,
+      active_monetization_mode: evaluation.active_monetization_mode,
+      subscription_status: evaluation.subscription_status,
       response: {
         id: randomAd.id,
         adTitle: randomAd.adTitle,
@@ -30,6 +53,44 @@ exports.getRandomAd = async (req, res, next) => {
         imageUrl: randomAd.imageUrl,
         redirectUrl: randomAd.redirectUrl
       }
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+exports.getAdSettings = async (req, res, next) => {
+  try {
+    const evaluation = await monetizationService.evaluateUserPermissions(req.userId || null);
+    const googleAdsEnabled = Boolean(evaluation.permissions.showAds);
+
+    return res.status(200).json({
+      status: true,
+      googleAdsEnabled,
+      advertisements_enabled: evaluation.advertisements_enabled,
+      active_monetization_mode: evaluation.active_monetization_mode,
+      subscription_status: evaluation.subscription_status,
+      permissions: evaluation.permissions
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+exports.updateAdSettings = async (req, res, next) => {
+  try {
+    const { googleAdsEnabled } = req.body;
+    const boolVal = (googleAdsEnabled === true || googleAdsEnabled === 'true' || googleAdsEnabled === 1 || googleAdsEnabled === '1');
+
+    await monetizationService.updateMonetizationSettings({
+      advertisements_enabled: boolVal
+    });
+
+    return res.status(200).json({
+      status: true,
+      message: `Advertisements ${boolVal ? 'enabled' : 'disabled'} successfully`,
+      googleAdsEnabled: boolVal,
+      advertisements_enabled: boolVal
     });
   } catch (error) {
     return next(error);
@@ -47,7 +108,12 @@ exports.getAds = async (req, res, next) => {
   }
 };
 
-const ffmpeg = require('fluent-ffmpeg');
+let ffmpeg = null;
+try {
+  ffmpeg = require('fluent-ffmpeg');
+} catch (e) {
+  // fluent-ffmpeg is optional
+}
 const fs = require('fs');
 const path = require('path');
 
@@ -61,8 +127,8 @@ exports.createAd = async (req, res, next) => {
       if (req.files.media && req.files.media.length > 0) {
         const file = req.files.media[0];
         
-        // If it's a local video upload (not Firebase) we can compress it
-        if (file.mimetype && file.mimetype.startsWith('video/') && file.path && !file.publicUrl) {
+        // If it's a local video upload (not Firebase) we can compress it if ffmpeg is available
+        if (ffmpeg && file.mimetype && file.mimetype.startsWith('video/') && file.path && !file.publicUrl) {
           const inputPath = file.path;
           const outputFilename = `compressed_${file.filename}`;
           const outputPath = path.join(path.dirname(inputPath), outputFilename);

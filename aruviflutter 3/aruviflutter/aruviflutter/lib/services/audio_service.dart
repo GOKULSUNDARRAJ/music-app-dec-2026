@@ -606,6 +606,92 @@ class AudioService extends ChangeNotifier with WidgetsBindingObserver {
   InterstitialAd? _googleInterstitialAd;
   bool _isGoogleAdLoading = false;
   bool isGoogleAdsEnabled = true;
+  Completer<InterstitialAd?>? _googleAdLoadCompleter;
+  Future<void>? _mobileAdsInitFuture;
+
+  String get _googleInterstitialAdUnitId => Platform.isIOS
+      ? 'ca-app-pub-3940256099942544/4411468910'
+      : 'ca-app-pub-3940256099942544/1033173712';
+
+  Future<void> _ensureMobileAdsInitialized() {
+    _mobileAdsInitFuture ??=
+        MobileAds.instance.initialize().then((_) {}).catchError((_) {});
+    return _mobileAdsInitFuture!;
+  }
+
+  Future<InterstitialAd?> _preloadGoogleInterstitialAd({
+    Duration? waitTimeout,
+  }) async {
+    if (!MonetizationService().showAds) {
+      isGoogleAdsEnabled = false;
+      if (_googleInterstitialAd != null) {
+        _googleInterstitialAd?.dispose();
+        _googleInterstitialAd = null;
+      }
+      return null;
+    }
+
+    isGoogleAdsEnabled = true;
+    if (_googleInterstitialAd != null) {
+      return _googleInterstitialAd;
+    }
+
+    if (_isGoogleAdLoading && _googleAdLoadCompleter != null) {
+      if (waitTimeout != null) {
+        return _googleAdLoadCompleter!.future.timeout(
+          waitTimeout,
+          onTimeout: () => _googleInterstitialAd,
+        );
+      }
+      return _googleAdLoadCompleter!.future;
+    }
+
+    _isGoogleAdLoading = true;
+    final completer = Completer<InterstitialAd?>();
+    _googleAdLoadCompleter = completer;
+
+    await _ensureMobileAdsInitialized();
+    if (!MonetizationService().showAds) {
+      _isGoogleAdLoading = false;
+      _googleAdLoadCompleter = null;
+      if (!completer.isCompleted) completer.complete(null);
+      return null;
+    }
+
+    InterstitialAd.load(
+      adUnitId: _googleInterstitialAdUnitId,
+      request: const AdRequest(),
+      adLoadCallback: InterstitialAdLoadCallback(
+        onAdLoaded: (ad) {
+          _isGoogleAdLoading = false;
+          _googleAdLoadCompleter = null;
+          if (!MonetizationService().showAds) {
+            ad.dispose();
+            _googleInterstitialAd = null;
+            if (!completer.isCompleted) completer.complete(null);
+          } else {
+            _googleInterstitialAd = ad;
+            debugPrint('Google Interstitial Ad pre-loaded successfully.');
+            if (!completer.isCompleted) completer.complete(ad);
+          }
+        },
+        onAdFailedToLoad: (LoadAdError error) {
+          debugPrint('Google Interstitial Ad failed to load: $error');
+          _isGoogleAdLoading = false;
+          _googleAdLoadCompleter = null;
+          if (!completer.isCompleted) completer.complete(null);
+        },
+      ),
+    );
+
+    if (waitTimeout != null) {
+      return completer.future.timeout(
+        waitTimeout,
+        onTimeout: () => _googleInterstitialAd,
+      );
+    }
+    return completer.future;
+  }
 
   /// Invoked when playback is blocked by Monetization Mode (e.g. Subscription Mode + Free/Expired user)
   void Function(String reason)? onPlaybackBlocked;
@@ -620,33 +706,17 @@ class AudioService extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> fetchAdSettings() async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final token = prefs.getString('access_token') ?? '';
-      final headers = <String, String>{};
-      if (token.isNotEmpty) {
-        headers['Authorization'] = token.startsWith('Bearer ') ? token : 'Bearer $token';
+    final bool shouldShow = MonetizationService().showAds;
+    if (isGoogleAdsEnabled != shouldShow) {
+      isGoogleAdsEnabled = shouldShow;
+      if (!isGoogleAdsEnabled && _googleInterstitialAd != null) {
+        _googleInterstitialAd?.dispose();
+        _googleInterstitialAd = null;
       }
-      final response = await http.get(
-        Uri.parse('http://aruvi.thirai.net/api/ad/settings'),
-        headers: headers,
-      ).timeout(const Duration(seconds: 5));
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-        if (data is Map && data.containsKey('googleAdsEnabled')) {
-          final bool newStatus = (data['googleAdsEnabled'] == true) && MonetizationService().showAds;
-          if (isGoogleAdsEnabled != newStatus) {
-            isGoogleAdsEnabled = newStatus;
-            if (!isGoogleAdsEnabled && _googleInterstitialAd != null) {
-              _googleInterstitialAd?.dispose();
-              _googleInterstitialAd = null;
-            }
-            _notifySongOrStateChanged();
-          }
-        }
-      }
-    } catch (e) {
-      debugPrint('Error fetching ad settings: $e');
+      _notifySongOrStateChanged();
+    }
+    if (shouldShow && _googleInterstitialAd == null && !_isGoogleAdLoading) {
+      unawaited(_preloadGoogleInterstitialAd());
     }
   }
 
@@ -808,6 +878,7 @@ class AudioService extends ChangeNotifier with WidgetsBindingObserver {
         _player.setLoopMode(_loopMode);
         _notifySongOrStateChanged();
       }
+      fetchAdSettings();
     });
     SharedPreferences.getInstance().then((prefs) {
       final savedClipDuration = prefs.getInt('clip_duration_seconds');
@@ -1309,8 +1380,8 @@ class AudioService extends ChangeNotifier with WidgetsBindingObserver {
       await _player.setAudioSource(_audioSource!, initialIndex: initialIndex, initialPosition: initialPosition);
       _saveState(); // Save after setting new playlist
       
-      // Explicitly check for ad when a new playlist/song is selected (skipped during live Listen Together sync)
-      if (!skipPreRollAd) {
+      // Explicitly check for ad when a new playlist/song is selected (skipped during live Listen Together sync or CarPlay/Android Auto)
+      if (!skipPreRollAd && !fromCarPlay) {
         await _checkForAd();
       }
       
@@ -1812,7 +1883,7 @@ class AudioService extends ChangeNotifier with WidgetsBindingObserver {
     _notifySongOrStateChanged();
   }
 
-  void _closeAd() {
+  Future<void> _closeAd() async {
     if (!isAdPlaying) return;
     isAdPlaying = false;
     _currentAd = null;
@@ -1820,11 +1891,19 @@ class AudioService extends ChangeNotifier with WidgetsBindingObserver {
     _adPlayer?.dispose();
     _adPlayer = null;
     _notifySongOrStateChanged();
-    _player.play();
+    await _acquireAudioFocus();
+    if (Platform.isIOS) {
+      await ensureIosPlaybackActive(forceKickRate: false, userInitiatedPlay: true);
+    }
+    unawaited(_player.play());
+    if (Platform.isIOS) {
+      _scheduleIosPlaybackKick();
+    }
   }
 
   Future<void> _prefetchAd() async {
     if (!MonetizationService().showAds) {
+      isGoogleAdsEnabled = false;
       if (_googleInterstitialAd != null) {
         _googleInterstitialAd?.dispose();
         _googleInterstitialAd = null;
@@ -1837,48 +1916,14 @@ class AudioService extends ChangeNotifier with WidgetsBindingObserver {
       }
       return;
     }
+
+    isGoogleAdsEnabled = true;
+    if (_googleInterstitialAd == null && !_isGoogleAdLoading) {
+      unawaited(_preloadGoogleInterstitialAd());
+    }
+
     if (_isAdPrefetching || _adPrefetchedAndReady) return;
     _isAdPrefetching = true;
-
-    // Refresh Google Ads setting
-    await fetchAdSettings();
-    if (!MonetizationService().showAds) {
-      _isAdPrefetching = false;
-      return;
-    }
-    
-    // 1. Try to prefetch Google Interstitial Ad only if enabled
-    if (isGoogleAdsEnabled) {
-      if (_googleInterstitialAd == null && !_isGoogleAdLoading) {
-        _isGoogleAdLoading = true;
-        InterstitialAd.load(
-          // Using Google's Official Test Ad ID to guarantee it loads!
-          adUnitId: 'ca-app-pub-3940256099942544/1033173712', 
-          request: const AdRequest(),
-          adLoadCallback: InterstitialAdLoadCallback(
-            onAdLoaded: (ad) {
-              if (!isGoogleAdsEnabled) {
-                ad.dispose();
-                _googleInterstitialAd = null;
-              } else {
-                _googleInterstitialAd = ad;
-              }
-              _isGoogleAdLoading = false;
-              debugPrint('Google Interstitial Ad pre-loaded successfully.');
-            },
-            onAdFailedToLoad: (LoadAdError error) {
-              debugPrint('Google Interstitial Ad failed to load: $error');
-              _isGoogleAdLoading = false;
-            },
-          ),
-        );
-      }
-    } else {
-      if (_googleInterstitialAd != null) {
-        _googleInterstitialAd?.dispose();
-        _googleInterstitialAd = null;
-      }
-    }
 
     // 2. Prefetch custom backend ad as fallback
     try {
@@ -1953,33 +1998,39 @@ class AudioService extends ChangeNotifier with WidgetsBindingObserver {
     }
 
     try {
+      isGoogleAdsEnabled = monetization.showAds;
+      if (isGoogleAdsEnabled && _googleInterstitialAd == null) {
+        await _preloadGoogleInterstitialAd(
+          waitTimeout: const Duration(milliseconds: 3500),
+        );
+      }
+
       // 1. Check if Google Ad is ready (and Google Ads are enabled)
       if (isGoogleAdsEnabled && _googleInterstitialAd != null) {
+        final adToShow = _googleInterstitialAd!;
+        _googleInterstitialAd = null;
         await _player.pause();
         adErrorMessage = null;
         isAdPlaying = true;
         _notifySongOrStateChanged();
         
-        _googleInterstitialAd!.fullScreenContentCallback = FullScreenContentCallback(
+        adToShow.fullScreenContentCallback = FullScreenContentCallback(
           onAdDismissedFullScreenContent: (InterstitialAd ad) {
             ad.dispose();
-            _googleInterstitialAd = null;
-            _closeAd();
+            unawaited(_closeAd());
           },
           onAdFailedToShowFullScreenContent: (InterstitialAd ad, AdError error) {
             debugPrint('Google Ad failed to show: $error');
             ad.dispose();
-            _googleInterstitialAd = null;
-            _closeAd();
+            unawaited(_closeAd());
           },
         );
         
-        await _googleInterstitialAd!.show();
+        await adToShow.show();
         _isCheckingForAd = false;
         
         // Pre-load the next ad in the background
-        _googleInterstitialAd = null;
-        _prefetchAd();
+        unawaited(_prefetchAd());
         return;
       } else if (!isGoogleAdsEnabled && _googleInterstitialAd != null) {
         _googleInterstitialAd?.dispose();
