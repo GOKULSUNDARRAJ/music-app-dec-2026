@@ -660,59 +660,84 @@ class _PremiumScreenState extends State<PremiumScreen> {
 
                       const SizedBox(height: 20),
 
-                      // Primary White Pill CTA Button (Automatic Stripe Checkout)
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 20),
-                        child: SizedBox(
-                          width: double.infinity,
-                          child: ElevatedButton.icon(
-                            onPressed: (_isSubmitting || (isActive && !isFreeTrial))
-                                ? null
-                                : () => _startStripeCheckout(primaryPlan),
-                            icon: Icon(
-                              (isActive && !isFreeTrial)
-                                  ? Icons.verified_rounded
-                                  : Icons.credit_card_rounded,
-                              color: (isActive && !isFreeTrial)
-                                  ? const Color(0xFF1ED760)
-                                  : Colors.black,
-                              size: 20,
-                            ),
-                            label: Padding(
-                              padding: const EdgeInsets.only(left: 4),
-                              child: Text(
-                                _isSubmitting
-                                    ? 'Opening Stripe Checkout...'
-                                    : ((isActive && !isFreeTrial)
-                                        ? '$activePackageType Active (${_monetization.subscriptionExpiryDate != null ? "Until ${_monetization.subscriptionExpiryDate!.toLocal().toString().substring(0, 10)}" : activeAmountPaid})'
-                                        : 'Subscribe with Stripe • $headlinePriceStr ($currCode)'),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  color: (isActive && !isFreeTrial)
+                      // Primary White Pill CTA Button (Automatic Stripe Checkout — disabled for ALL users in All Free Mode)
+                      Builder(
+                        builder: (context) {
+                          final bool isPurchaseDisabledByMode =
+                              isFreeMode || !_monetization.subscriptionEnabled || !_monetization.stripeEnabled;
+                          final bool isTopButtonDisabled =
+                              _isSubmitting || isPurchaseDisabledByMode || (isActive && !isFreeTrial);
+                          final bool showGreenActiveStyle =
+                              !isFreeMode && (isActive && !isFreeTrial);
+
+                          return Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 20),
+                            child: SizedBox(
+                              width: double.infinity,
+                              child: ElevatedButton.icon(
+                                onPressed: isTopButtonDisabled
+                                    ? null
+                                    : () => _startStripeCheckout(primaryPlan),
+                                icon: Icon(
+                                  isFreeMode
+                                      ? Icons.lock_outline_rounded
+                                      : (showGreenActiveStyle
+                                          ? Icons.verified_rounded
+                                          : (isPurchaseDisabledByMode
+                                              ? Icons.lock_outline_rounded
+                                              : Icons.credit_card_rounded)),
+                                  color: showGreenActiveStyle
                                       ? const Color(0xFF1ED760)
-                                      : Colors.black,
-                                  fontSize: 14,
-                                  fontWeight: FontWeight.w800,
+                                      : (isTopButtonDisabled ? Colors.white54 : Colors.black),
+                                  size: 20,
+                                ),
+                                label: Padding(
+                                  padding: const EdgeInsets.only(left: 4),
+                                  child: Text(
+                                    _isSubmitting
+                                        ? 'Opening Stripe Checkout...'
+                                        : (isFreeMode
+                                            ? 'All Free Mode Active • Plans Disabled'
+                                            : (showGreenActiveStyle
+                                                ? '$activePackageType Active (${_monetization.subscriptionExpiryDate != null ? "Until ${_monetization.subscriptionExpiryDate!.toLocal().toString().substring(0, 10)}" : activeAmountPaid})'
+                                                : (isPurchaseDisabledByMode
+                                                    ? 'Plan Purchases Currently Disabled'
+                                                    : 'Subscribe with Stripe • $headlinePriceStr ($currCode)'))),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: showGreenActiveStyle
+                                          ? const Color(0xFF1ED760)
+                                          : (isTopButtonDisabled ? Colors.white54 : Colors.black),
+                                      fontSize: 14,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                ),
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: Colors.white,
+                                  foregroundColor: Colors.black,
+                                  disabledBackgroundColor: showGreenActiveStyle
+                                      ? const Color(0xFF1C2B22)
+                                      : const Color(0xFF282B33),
+                                  disabledForegroundColor: showGreenActiveStyle
+                                      ? const Color(0xFF1ED760)
+                                      : Colors.white54,
+                                  padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(30),
+                                    side: showGreenActiveStyle
+                                        ? const BorderSide(color: Color(0xFF1ED760), width: 1.5)
+                                        : (isTopButtonDisabled
+                                            ? const BorderSide(color: Colors.white24, width: 1.0)
+                                            : BorderSide.none),
+                                  ),
+                                  elevation: 0,
                                 ),
                               ),
                             ),
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: Colors.white,
-                              foregroundColor: Colors.black,
-                              disabledBackgroundColor: const Color(0xFF1C2B22),
-                              disabledForegroundColor: const Color(0xFF1ED760),
-                              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(30),
-                                side: (isActive && !isFreeTrial)
-                                    ? const BorderSide(color: Color(0xFF1ED760), width: 1.5)
-                                    : BorderSide.none,
-                              ),
-                              elevation: 0,
-                            ),
-                          ),
-                        ),
+                          );
+                        },
                       ),
 
                       const SizedBox(height: 12),
@@ -836,9 +861,13 @@ class _PremiumScreenState extends State<PremiumScreen> {
           ];
 
     final bool isYearly = cycle.toLowerCase() == 'yearly';
+    final bool isFreeMode = _monetization.isFreeMode;
+    final bool isPurchaseDisabledByMode =
+        isFreeMode || !_monetization.subscriptionEnabled || !_monetization.stripeEnabled;
     final bool isPaidActive = _monetization.isActiveSubscriber && !_monetization.isFreeTrial;
     final String activeCycle = (_monetization.currentSubscription?['billingCycle'] ?? 'monthly').toString().toLowerCase();
-    final bool isThisPlanActive = isPaidActive && (activeCycle == cycle.toLowerCase());
+    final bool isThisPlanActive = !isFreeMode && isPaidActive && (activeCycle == cycle.toLowerCase());
+    final bool isPlanButtonDisabled = _isSubmitting || isPurchaseDisabledByMode || isPaidActive;
     final DateTime? expDate = _monetization.subscriptionExpiryDate?.toLocal();
     final String expDateStr = expDate != null
         ? '${expDate.day.toString().padLeft(2, '0')}/${expDate.month.toString().padLeft(2, '0')}/${expDate.year}'
@@ -943,36 +972,44 @@ class _PremiumScreenState extends State<PremiumScreen> {
             SizedBox(
               width: double.infinity,
               child: ElevatedButton.icon(
-                onPressed: (_isSubmitting || isPaidActive)
+                onPressed: isPlanButtonDisabled
                     ? null
                     : () => _startStripeCheckout(plan),
                 icon: Icon(
-                  isThisPlanActive
-                      ? Icons.verified_rounded
-                      : (isPaidActive ? Icons.lock_outline_rounded : Icons.credit_card_rounded),
+                  isFreeMode
+                      ? Icons.lock_outline_rounded
+                      : (isThisPlanActive
+                          ? Icons.verified_rounded
+                          : (isPlanButtonDisabled
+                              ? Icons.lock_outline_rounded
+                              : Icons.credit_card_rounded)),
                   color: isThisPlanActive
                       ? const Color(0xFF1ED760)
-                      : (isPaidActive ? Colors.white54 : Colors.black),
+                      : (isPlanButtonDisabled ? Colors.white54 : Colors.black),
                   size: 19,
                 ),
                 label: Padding(
                   padding: const EdgeInsets.only(left: 4),
                   child: Text(
-                    isThisPlanActive
-                        ? (expDateStr.isNotEmpty
-                            ? 'Active Until $expDateStr (Enabled)'
-                            : 'Active Plan (Disabled Until Expiry)')
-                        : (isPaidActive
+                    isFreeMode
+                        ? 'Disabled in All Free Mode'
+                        : (isThisPlanActive
                             ? (expDateStr.isNotEmpty
-                                ? 'Available After $expDateStr'
-                                : 'Disabled Until Current Plan Expires')
-                            : 'Pay $price with Stripe • $name'),
+                                ? 'Active Until $expDateStr (Enabled)'
+                                : 'Active Plan (Disabled Until Expiry)')
+                            : (isPaidActive
+                                ? (expDateStr.isNotEmpty
+                                    ? 'Available After $expDateStr'
+                                    : 'Disabled Until Current Plan Expires')
+                                : (isPurchaseDisabledByMode
+                                    ? 'Plan Purchases Disabled'
+                                    : 'Pay $price with Stripe • $name'))),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       color: isThisPlanActive
                           ? const Color(0xFF1ED760)
-                          : (isPaidActive ? Colors.white54 : Colors.black),
+                          : (isPlanButtonDisabled ? Colors.white54 : Colors.black),
                       fontWeight: FontWeight.w800,
                       fontSize: 13.5,
                     ),
@@ -992,7 +1029,7 @@ class _PremiumScreenState extends State<PremiumScreen> {
                     borderRadius: BorderRadius.circular(30),
                     side: isThisPlanActive
                         ? const BorderSide(color: Color(0xFF1ED760), width: 1.4)
-                        : (isPaidActive
+                        : (isPlanButtonDisabled
                             ? const BorderSide(color: Colors.white24, width: 1.0)
                             : BorderSide.none),
                   ),
