@@ -660,11 +660,10 @@ class _PremiumScreenState extends State<PremiumScreen> {
 
                       const SizedBox(height: 20),
 
-                      // Primary White Pill CTA Button (Automatic Stripe Checkout — disabled for ALL users in All Free Mode)
+                      // Primary White Pill CTA Button (Automatic Stripe Checkout — disabled ONLY in All Free Mode or active paid sub)
                       Builder(
                         builder: (context) {
-                          final bool isPurchaseDisabledByMode =
-                              isFreeMode || !_monetization.subscriptionEnabled || !_monetization.stripeEnabled;
+                          final bool isPurchaseDisabledByMode = isFreeMode;
                           final bool isTopButtonDisabled =
                               _isSubmitting || isPurchaseDisabledByMode || (isActive && !isFreeTrial);
                           final bool showGreenActiveStyle =
@@ -683,9 +682,7 @@ class _PremiumScreenState extends State<PremiumScreen> {
                                       ? Icons.lock_outline_rounded
                                       : (showGreenActiveStyle
                                           ? Icons.verified_rounded
-                                          : (isPurchaseDisabledByMode
-                                              ? Icons.lock_outline_rounded
-                                              : Icons.credit_card_rounded)),
+                                          : Icons.credit_card_rounded),
                                   color: showGreenActiveStyle
                                       ? const Color(0xFF1ED760)
                                       : (isTopButtonDisabled ? Colors.white54 : Colors.black),
@@ -700,9 +697,7 @@ class _PremiumScreenState extends State<PremiumScreen> {
                                             ? 'All Free Mode Active • Plans Disabled'
                                             : (showGreenActiveStyle
                                                 ? '$activePackageType Active (${_monetization.subscriptionExpiryDate != null ? "Until ${_monetization.subscriptionExpiryDate!.toLocal().toString().substring(0, 10)}" : activeAmountPaid})'
-                                                : (isPurchaseDisabledByMode
-                                                    ? 'Plan Purchases Currently Disabled'
-                                                    : 'Subscribe with Stripe • $headlinePriceStr ($currCode)'))),
+                                                : 'Subscribe with Stripe • $headlinePriceStr ($currCode)')),
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
@@ -862,8 +857,7 @@ class _PremiumScreenState extends State<PremiumScreen> {
 
     final bool isYearly = cycle.toLowerCase() == 'yearly';
     final bool isFreeMode = _monetization.isFreeMode;
-    final bool isPurchaseDisabledByMode =
-        isFreeMode || !_monetization.subscriptionEnabled || !_monetization.stripeEnabled;
+    final bool isPurchaseDisabledByMode = isFreeMode;
     final bool isPaidActive = _monetization.isActiveSubscriber && !_monetization.isFreeTrial;
     final String activeCycle = (_monetization.currentSubscription?['billingCycle'] ?? 'monthly').toString().toLowerCase();
     final bool isThisPlanActive = !isFreeMode && isPaidActive && (activeCycle == cycle.toLowerCase());

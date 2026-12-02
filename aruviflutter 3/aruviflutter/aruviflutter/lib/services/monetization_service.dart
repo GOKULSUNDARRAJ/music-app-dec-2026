@@ -77,12 +77,12 @@ class MonetizationService extends ChangeNotifier {
   bool get isTransportRestricted =>
       (isAdvertisementMode || isSubscriptionMode) && !isActivePaidSubscriber;
   bool get advertisementsEnabled => !isFreeMode && _advertisementsEnabled;
-  bool get subscriptionEnabled => !isFreeMode && _subscriptionEnabled;
+  bool get subscriptionEnabled => !isFreeMode;
   double get subscriptionPrice => _subscriptionPrice;
   double get yearlySubscriptionPrice => _yearlySubscriptionPrice;
   double get basePriceGbp => _basePriceGbp;
   double get baseYearlyPriceGbp => _baseYearlyPriceGbp;
-  bool get stripeEnabled => !isFreeMode && _stripeEnabled;
+  bool get stripeEnabled => !isFreeMode;
   String get stripePublishableKey => _stripePublishableKey;
   String get stripeMode => _stripeMode;
   String get stripeCurrency => _stripeCurrency;
