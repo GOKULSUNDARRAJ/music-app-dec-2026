@@ -668,7 +668,7 @@ exports.adminGetMonetizationOverview = async (req, res, next) => {
         isPremium: isPaidActive,
         isFreeTrial,
         freeTrialDaysRemaining,
-        currentUserMode: isFreeTrial ? `30-Day Trial (${freeTrialDaysRemaining}d left)` : currentUserMode,
+        currentUserMode: isFreeTrial ? `3-Month Trial (${freeTrialDaysRemaining}d left)` : currentUserMode,
         latestPaymentProvider: latestSub ? latestSub.paymentProvider : null,
         latestPlanName: latestSub ? latestSub.planName : null,
         latestBillingCycle: latestSub ? latestSub.billingCycle : null,
@@ -978,7 +978,7 @@ exports.adminManageUserSubscription = async (req, res, next) => {
       const evaluation = await monetizationService.evaluateUserPermissions(userId);
       return res.status(200).json({
         status: true,
-        message: `Granted 1-Month Free Trial (30 days) to ${user.userName || user.userEmail || `User #${userId}`}. After 1 month, the active Admin mode will apply.`,
+        message: `Granted 3-Month Free Trial (90 days) to ${user.userName || user.userEmail || `User #${userId}`}. After 3 months, the active Admin mode will apply.`,
         subscription: trialSub,
         ...evaluation
       });
@@ -1001,7 +1001,7 @@ exports.adminManageUserSubscription = async (req, res, next) => {
         paymentProvider: 'admin_free_override',
         orderId: `FREE.${Date.now()}-${userId}`,
         verificationStatus: 'failed',
-        notes: 'Set to Free User by Admin (1-month trial ended)'
+        notes: 'Set to Free User by Admin (3-month trial ended)'
       });
       user.subscription_status = 'free';
       user.subscription_expiry_date = null;
@@ -1032,7 +1032,7 @@ exports.adminManageUserSubscription = async (req, res, next) => {
       });
       if (activeOrVerified.length > 0) {
         const hasPaidSub = activeOrVerified.some(
-          s => s.paymentProvider !== 'free_trial' && s.planCode !== 'aruvi_free_trial_1m'
+          s => s.paymentProvider !== 'free_trial' && s.planCode !== 'aruvi_free_trial_3m' && s.planCode !== 'aruvi_free_trial_1m'
         );
         for (const s of activeOrVerified) {
           if (s.status === 'active') {
@@ -1042,7 +1042,7 @@ exports.adminManageUserSubscription = async (req, res, next) => {
             if (action === 'cancel') s.cancelledAt = now;
             await s.save();
           }
-          if (hasPaidSub && (s.paymentProvider === 'free_trial' || s.planCode === 'aruvi_free_trial_1m')) {
+          if (hasPaidSub && (s.paymentProvider === 'free_trial' || s.planCode === 'aruvi_free_trial_3m' || s.planCode === 'aruvi_free_trial_1m')) {
             s.status = 'cancelled';
             s.expiryDate = pastDate;
             s.autoRenew = false;

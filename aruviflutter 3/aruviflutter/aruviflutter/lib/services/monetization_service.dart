@@ -130,6 +130,7 @@ class MonetizationService extends ChangeNotifier {
 
   bool get canDownload {
     if (_activeMode == 'FREE') return true;
+    if (_activeMode == 'SUBSCRIPTION' && isActiveSubscriber) return true;
     return isActivePaidSubscriber;
   }
 

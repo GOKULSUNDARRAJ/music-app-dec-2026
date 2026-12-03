@@ -621,7 +621,7 @@ export default function MonetizationSettings({ onDataChange }) {
           </button>
         </div>
 
-        {/* Card 4: 1-Month Free Trial (On Login) Enable / Disable */}
+        {/* Card 4: 3-Month Free Trial (On Login) Enable / Disable */}
         <div style={{
           background: '#fff',
           borderRadius: '16px',
@@ -636,7 +636,7 @@ export default function MonetizationSettings({ onDataChange }) {
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
                 <h3 style={{ margin: 0, fontSize: '18px', fontWeight: 800, color: '#0f172a' }}>
-                  1-Month Free Trial
+                  3-Month Free Trial
                 </h3>
               </div>
               <span style={{
@@ -651,8 +651,8 @@ export default function MonetizationSettings({ onDataChange }) {
               </span>
             </div>
             <ul style={{ margin: '0 0 18px 0', paddingLeft: '20px', color: '#334155', fontSize: '13.5px', lineHeight: 1.7 }}>
-              <li><strong>When Enabled:</strong> All users get <strong>1 Month (30 Days) Free</strong> on login (ad-free playback + downloads).</li>
-              <li><strong>After 1 Month:</strong> Automatically switches to <strong>whichever Mode is selected by Admin</strong> (Mode 1, 2, or 3).</li>
+              <li><strong>When Enabled:</strong> All users get <strong>3 Months (90 Days) Free</strong> on login (ad-free playback + downloads).</li>
+              <li><strong>After 3 Months:</strong> Automatically switches to <strong>whichever Mode is selected by Admin</strong> (Mode 1, 2, or 3).</li>
               <li><strong>When Disabled:</strong> Free trial is turned off immediately and all free users follow the selected Mode.</li>
             </ul>
           </div>
@@ -796,9 +796,9 @@ export default function MonetizationSettings({ onDataChange }) {
               border: '1px solid #bfdbfe'
             }}>
               <div>
-                <div style={{ fontWeight: 700, fontSize: '14px', color: '#1e3a8a' }}>1-Month Free Trial on Login (30 Days)</div>
+                <div style={{ fontWeight: 700, fontSize: '14px', color: '#1e3a8a' }}>3-Month Free Trial on Login (90 Days)</div>
                 <div style={{ fontSize: '12px', color: '#3b82f6' }}>
-                  All users get 1 month free on login; after 1 month, the Admin&apos;s selected mode applies automatically
+                  All users get 3 months free on login; after 3 months, the Admin&apos;s selected mode applies automatically
                 </div>
               </div>
               <button
@@ -815,7 +815,7 @@ export default function MonetizationSettings({ onDataChange }) {
                   color: '#fff'
                 }}
               >
-                {(data?.free_trial_enabled !== false) ? 'ENABLED (30 DAYS)' : 'DISABLED'}
+                {(data?.free_trial_enabled !== false) ? 'ENABLED (90 DAYS)' : 'DISABLED'}
               </button>
             </div>
 
@@ -871,13 +871,13 @@ export default function MonetizationSettings({ onDataChange }) {
             </thead>
             <tbody>
               <tr style={{ borderBottom: '1px solid #f1f5f9', background: '#f8fafc' }}>
-                <td style={{ padding: '8px 10px', fontWeight: 700, color: '#2563eb' }}>1st Month Login Trial</td>
+                <td style={{ padding: '8px 10px', fontWeight: 700, color: '#2563eb' }}>3-Month Login Trial</td>
                 <td style={{ padding: '8px 10px', color: '#059669', fontWeight: 700 }}>Play without Ads + Download</td>
                 <td style={{ padding: '8px 10px', color: '#059669', fontWeight: 700 }}>Play without Ads + Download</td>
                 <td style={{ padding: '8px 10px', color: '#059669', fontWeight: 700 }}>Play without Ads + Download</td>
               </tr>
               <tr style={{ borderBottom: '1px solid #f1f5f9' }}>
-                <td style={{ padding: '8px 10px', fontWeight: 700 }}>Free User (After 1M)</td>
+                <td style={{ padding: '8px 10px', fontWeight: 700 }}>Free User (After 3M)</td>
                 <td style={{ padding: '8px 10px' }}>Play {data?.advertisements_enabled ? 'with Ads' : '(Ads Off)'}, No Download</td>
                 <td style={{ padding: '8px 10px', color: '#dc2626', fontWeight: 700 }}>No Access</td>
                 <td style={{ padding: '8px 10px', color: '#059669', fontWeight: 700 }}>Play without Ads + Download</td>
@@ -889,7 +889,7 @@ export default function MonetizationSettings({ onDataChange }) {
                 <td style={{ padding: '8px 10px', color: '#059669', fontWeight: 700 }}>Play without Ads + Download</td>
               </tr>
               <tr>
-                <td style={{ padding: '8px 10px', fontWeight: 700, color: '#d97706' }}>Expired (After 1M / Sub)</td>
+                <td style={{ padding: '8px 10px', fontWeight: 700, color: '#d97706' }}>Expired (After 3M / Sub)</td>
                 <td style={{ padding: '8px 10px' }}>Play {data?.advertisements_enabled ? 'with Ads' : '(Ads Off)'}, No Download</td>
                 <td style={{ padding: '8px 10px', color: '#dc2626', fontWeight: 700 }}>No Access</td>
                 <td style={{ padding: '8px 10px', color: '#059669', fontWeight: 700 }}>Play without Ads + Download</td>
@@ -994,10 +994,10 @@ export default function MonetizationSettings({ onDataChange }) {
                   const isExpired = status === 'expired' || status === 'cancelled';
                   const provider = u.latestPaymentProvider || '';
                   const isUserTrial = Boolean(u.isFreeTrial) || (isActive && provider === 'free_trial');
-                  const trialDaysLeft = u.freeTrialDaysRemaining || 30;
+                  const trialDaysLeft = u.freeTrialDaysRemaining || 90;
                   const cycle = String(u.latestBillingCycle || '').toLowerCase();
                   const packageLabel = isUserTrial
-                    ? '30-Day Trial Package'
+                    ? '3-Month Trial Package'
                     : (cycle === 'yearly'
                       ? 'Yearly Package (Premium Yearly)'
                       : (cycle === 'monthly' ? 'Monthly Package (Premium Monthly)' : (u.latestPlanName || '—')));
@@ -1040,7 +1040,7 @@ export default function MonetizationSettings({ onDataChange }) {
                               Free User • Expires in {trialDaysLeft} Days
                             </div>
                             <div style={{ fontWeight: 700, color: '#2563eb', fontSize: '12px', marginTop: '2px' }}>
-                              30-Day Login Free Trial (£0)
+                              90-Day Login Free Trial (£0)
                             </div>
                           </div>
                         ) : (isActive || isExpired) && u.latestPlanName ? (
@@ -1072,7 +1072,7 @@ export default function MonetizationSettings({ onDataChange }) {
                             fontWeight: 800,
                             fontSize: '11.5px'
                           }}>
-                            30-Day Trial ({trialDaysLeft} Days Left)
+                            3-Month Trial ({trialDaysLeft} Days Left)
                           </span>
                         ) : isActive ? (
                           <span style={{
@@ -1137,7 +1137,7 @@ export default function MonetizationSettings({ onDataChange }) {
                             background: '#dbeafe',
                             color: '#1d4ed8'
                           }}>
-                            Auto 1-Month Login Trial ({trialDaysLeft}d left)
+                            Auto 3-Month Login Trial ({trialDaysLeft}d left)
                           </span>
                         ) : isActive ? (
                           <span style={{

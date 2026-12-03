@@ -386,7 +386,34 @@ async function ensureMonetizationInitialized() {
 
     const existingFreeTrialDays = await AppSetting.findOne({ where: { key: 'free_trial_days' } });
     if (!existingFreeTrialDays) {
-      await AppSetting.create({ key: 'free_trial_days', value: '30' });
+      await AppSetting.create({ key: 'free_trial_days', value: '90' });
+    } else if (existingFreeTrialDays.value === '30') {
+      existingFreeTrialDays.value = '90';
+      await existingFreeTrialDays.save();
+    }
+
+    // Upgrade any legacy 1-Month (30-day) Free Trial records to 3-Month (90-day) Free Trial from their original startDate
+    const legacyTrialSubs = await UserSubscription.findAll({
+      where: {
+        [Op.or]: [
+          { planCode: 'aruvi_free_trial_1m' },
+          { paymentProvider: 'free_trial', planName: '1-Month Free Trial' }
+        ]
+      }
+    });
+    const nowInit = new Date();
+    for (const sub of legacyTrialSubs) {
+      const baseStart = sub.startDate ? new Date(sub.startDate) : nowInit;
+      const newExpiry = new Date(baseStart.getTime() + 90 * 24 * 60 * 60 * 1000);
+      sub.planCode = 'aruvi_free_trial_3m';
+      sub.productId = 'aruvi_free_trial_3m';
+      sub.planName = '3-Month Free Trial';
+      sub.expiryDate = newExpiry;
+      sub.notes = '3-Month Free Trial (90 days) granted on login — transitions to Admin mode after expiry';
+      if (sub.status === 'expired' && newExpiry > nowInit) {
+        sub.status = 'active';
+      }
+      await sub.save();
     }
 
     const existingStripeEnabled = await AppSetting.findOne({ where: { key: 'stripe_enabled' } });
@@ -558,8 +585,8 @@ async function getMonetizationSettings({ includeInactivePlans = false, forceRefr
 
   const rawFreeTrialEnabled = await getSettingValue('free_trial_enabled', 'true');
   const freeTrialEnabled = (rawFreeTrialEnabled === 'true' || rawFreeTrialEnabled === true || rawFreeTrialEnabled === '1' || rawFreeTrialEnabled === 1);
-  const rawFreeTrialDays = await getSettingValue('free_trial_days', '30');
-  const freeTrialDays = Number(rawFreeTrialDays) || 30;
+  const rawFreeTrialDays = await getSettingValue('free_trial_days', '90');
+  const freeTrialDays = Number(rawFreeTrialDays) || 90;
 
   const defaultSk = process.env.STRIPE_SECRET_KEY || 'sk_test_51UadgT2SU8B152iJTumydyPMuEKVU214OBlDBNG3ETyKj5kM10pT760gac3lsQv5yqG844lyv6WycOPi7rlqQk4B00qP9zbrgs';
   const rawStripeEnabled = await getSettingValue('stripe_enabled', 'true');
@@ -779,9 +806,9 @@ async function updateMonetizationSettings({
 }
 
 /**
- * Automatically grants a 1-Month (30-day) Free Trial to a user on login/registration
+ * Automatically grants a 3-Month (90-day) Free Trial to a user on login/registration
  * if free_trial_enabled is true and the user has never received a trial or subscription before.
- * Once the 1-month trial expires, the user automatically transitions to whichever mode
+ * Once the 3-month trial expires, the user automatically transitions to whichever mode
  * the Admin has selected (Advertisement Mode, Subscription Mode, or All Free Mode).
  */
 async function ensureUserLoginFreeTrial(userId, { forceGrant = false } = {}) {
@@ -800,7 +827,7 @@ async function ensureUserLoginFreeTrial(userId, { forceGrant = false } = {}) {
       if (user.subscription_status && user.subscription_status !== 'free') return null;
     }
 
-    const trialDays = Number(settings.free_trial_days) || 30;
+    const trialDays = Number(settings.free_trial_days) || 90;
     const now = new Date();
     const expiryDate = new Date(now.getTime() + trialDays * 24 * 60 * 60 * 1000);
 
@@ -814,8 +841,8 @@ async function ensureUserLoginFreeTrial(userId, { forceGrant = false } = {}) {
     const trialSub = await UserSubscription.create({
       userId,
       planId: null,
-      planCode: 'aruvi_free_trial_1m',
-      planName: '1-Month Free Trial',
+      planCode: 'aruvi_free_trial_3m',
+      planName: '3-Month Free Trial',
       billingCycle: 'monthly',
       price: 0,
       currency: 'INR',
@@ -824,11 +851,11 @@ async function ensureUserLoginFreeTrial(userId, { forceGrant = false } = {}) {
       expiryDate,
       autoRenew: false,
       paymentProvider: 'free_trial',
-      productId: 'aruvi_free_trial_1m',
+      productId: 'aruvi_free_trial_3m',
       purchaseToken: `free_trial_${userId}_${Date.now()}`,
       orderId: `TRIAL.${Date.now()}-${userId}`,
       verificationStatus: 'verified',
-      notes: `1-Month Free Trial (${trialDays} days) granted on login — transitions to Admin mode after expiry`
+      notes: `3-Month Free Trial (${trialDays} days) granted on login — transitions to Admin mode after expiry`
     });
 
     user.subscription_status = 'free';
@@ -1002,7 +1029,11 @@ async function getUserSubscriptionState(userId) {
   }
 
   const isActive = (effectiveStatus === 'active' && !isExpiredTime);
-  const isTrialRecord = (latestSub.paymentProvider === 'free_trial' || latestSub.planCode === 'aruvi_free_trial_1m');
+  const isTrialRecord = (
+    latestSub.paymentProvider === 'free_trial' ||
+    latestSub.planCode === 'aruvi_free_trial_3m' ||
+    latestSub.planCode === 'aruvi_free_trial_1m'
+  );
   const daysRemaining = isActive
     ? Math.max(0, Math.ceil((new Date(latestSub.expiryDate).getTime() - now.getTime()) / (1000 * 60 * 60 * 24)))
     : 0;
@@ -1125,7 +1156,7 @@ async function evaluateUserPermissions(userId, options = {}) {
     showAds = false;
     code = 'ALL_FREE_MODE';
     message = isFreeTrial
-      ? `1-Month Free Trial (${freeTrialDaysRemaining} days left) + All Free Mode active: Enjoy unlimited ad-free music and offline downloads.`
+      ? `3-Month Free Trial (${freeTrialDaysRemaining} days left) + All Free Mode active: Enjoy unlimited ad-free music and offline downloads.`
       : 'All Free Mode is active: Enjoy unlimited ad-free music and offline downloads.';
   } else if (mode === MODE_ADVERTISEMENT) {
     if (isPaidActiveSub) {
@@ -1155,7 +1186,7 @@ async function evaluateUserPermissions(userId, options = {}) {
       showAds = false;
       code = isFreeTrial ? 'FREE_TRIAL_ACTIVE' : 'ALLOWED';
       message = isFreeTrial
-        ? `1-Month Free Trial Active (${freeTrialDaysRemaining} days remaining): Full access to playback and offline downloads! After 1 month, ${postTrialModeLabel} will apply.`
+        ? `3-Month Free Trial Active (${freeTrialDaysRemaining} days remaining): Full access to playback and offline downloads! After 3 months, ${postTrialModeLabel} will apply.`
         : 'Active Premium Subscriber: Full access to playback and offline downloads.';
     } else if (isExpiredSub) {
       canPlay = false;
@@ -1163,7 +1194,7 @@ async function evaluateUserPermissions(userId, options = {}) {
       showAds = false;
       code = 'SUBSCRIPTION_EXPIRED_BLOCKED';
       message = subState.wasFreeTrial
-        ? 'Your 1-Month Free Trial has ended and Subscription Mode is active. Please subscribe to continue playing and downloading songs.'
+        ? 'Your 3-Month Free Trial has ended and Subscription Mode is active. Please subscribe to continue playing and downloading songs.'
         : 'Your subscription has expired. Please renew your subscription to play or download songs.';
     } else {
       canPlay = false;

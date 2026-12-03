@@ -374,11 +374,11 @@ class _PremiumScreenState extends State<PremiumScreen> {
         final Map<String, dynamic>? activeSub = _monetization.currentSubscription;
         final String activeCycle = (activeSub?['billingCycle'] ?? 'monthly').toString().toLowerCase();
         final String activePlanName = isFreeTrial
-            ? '30-Day Free Trial'
+            ? '3-Month Free Trial'
             : (activeSub?['planName']?.toString() ??
                 (activeCycle == 'yearly' ? 'Premium Yearly' : 'Premium Monthly'));
         final String activePackageType = isFreeTrial
-            ? '30-Day Trial Package'
+            ? '3-Month Trial Package'
             : (activeCycle == 'yearly' ? 'Yearly Package' : 'Monthly Package');
         final String activeSubCurrency = (activeSub?['currency'] ?? currCode).toString().toUpperCase();
         final double activeSubPrice = double.tryParse((activeSub?['price'] ?? 0).toString()) ?? 0;
@@ -390,7 +390,7 @@ class _PremiumScreenState extends State<PremiumScreen> {
             ? 'SUB MODE'
             : (isFreeMode ? 'ALL FREE MODE' : 'AD MODE');
         final String modeLabel = isFreeTrial
-            ? '30-DAY TRIAL (${freeTrialDaysLeft}D LEFT)'
+            ? '3-MONTH TRIAL (${freeTrialDaysLeft}D LEFT)'
             : (isActive
                 ? 'SUB MODE (ACTIVE)'
                 : adminModeLabel);
@@ -606,7 +606,7 @@ class _PremiumScreenState extends State<PremiumScreen> {
                                 const SizedBox(height: 14),
                                 Text(
                                   isFreeTrial
-                                      ? '1-Month Free Trial Active ($freeTrialDaysLeft days left) with Aruvi.'
+                                      ? '3-Month Free Trial Active ($freeTrialDaysLeft days left) with Aruvi.'
                                       : (isActive
                                           ? 'Active: $activePlanName ($activePackageType)'
                                           : (isFreeMode
@@ -638,7 +638,7 @@ class _PremiumScreenState extends State<PremiumScreen> {
                                       Flexible(
                                         child: Text(
                                           isFreeTrial
-                                              ? 'Mode: 30-Day Trial • Package: Free Trial • Transitions to $adminModeLabel'
+                                              ? 'Mode: 3-Month Trial • Package: Free Trial • Transitions to $adminModeLabel'
                                               : (isActive
                                                   ? 'Mode: Sub Mode • Package: $activePackageType • Amount: $activeAmountPaid'
                                                   : 'Mode: $adminModeLabel • Monthly: $headlinePriceStr • Yearly: $yearlyPriceStr ($currCode)'),
