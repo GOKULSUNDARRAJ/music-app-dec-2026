@@ -69,7 +69,7 @@ class VoiceCommandService extends ChangeNotifier {
   factory VoiceCommandService() => _instance;
   VoiceCommandService._internal();
 
-  static const String _prefKey = 'voice_commands_enabled';
+  static const String _prefKey = 'voice_commands_user_enabled';
   static const String _prefModeKey = 'voice_listening_mode';
   static const MethodChannel _speechAudioChannel = MethodChannel('com.saalai.salaimusicapp/speech_audio');
 
@@ -171,13 +171,13 @@ class VoiceCommandService extends ChangeNotifier {
 
     try {
       final prefs = await SharedPreferences.getInstance();
-      _isEnabled = prefs.getBool(_prefKey) ?? true;
+      _isEnabled = prefs.getBool(_prefKey) ?? false;
       final savedMode = prefs.getString(_prefModeKey) ?? 'always';
       _listeningMode = savedMode == 'earpod_only'
           ? VoiceListeningMode.earpodOnly
           : VoiceListeningMode.always;
     } catch (_) {
-      _isEnabled = true;
+      _isEnabled = false;
       _listeningMode = VoiceListeningMode.always;
     }
 
