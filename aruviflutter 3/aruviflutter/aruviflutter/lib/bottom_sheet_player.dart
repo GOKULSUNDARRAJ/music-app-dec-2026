@@ -36,6 +36,8 @@ class _BottomSheetPlayerState extends State<BottomSheetPlayer> {
   Color _dominantColor = const Color(0xFF1E1E1E);
   bool _showLyrics = false;
   double? _draggingSliderVal;
+  int _seekCommitId = 0;
+  String? _lastSongIdForScrub;
   String? _lastImageUrl;
   Future<Map<String, String>?>? _connectedDeviceFuture;
 
@@ -117,9 +119,22 @@ class _BottomSheetPlayerState extends State<BottomSheetPlayer> {
               (inLiveSession && !lt.canControlPlayback);
           final song = audioService.currentSong ?? widget.currentSong;
           _syncSongPaletteIfNeeded(song);
+          if (_lastSongIdForScrub != song.songId) {
+            _lastSongIdForScrub = song.songId;
+            _draggingSliderVal = null;
+          }
 
           final duration = audioService.duration;
           final position = audioService.position;
+          final Duration effectivePosition =
+              (_draggingSliderVal != null && duration.inMilliseconds > 0)
+                  ? Duration(
+                      milliseconds:
+                          (_draggingSliderVal!.clamp(0.0, 1.0) *
+                                  duration.inMilliseconds)
+                              .round(),
+                    )
+                  : position;
 
           // Reset lyrics view when song changes
           final hasLyrics = song.lyrics != null && song.lyrics!.trim().isNotEmpty;
@@ -270,7 +285,7 @@ class _BottomSheetPlayerState extends State<BottomSheetPlayer> {
                           ? LyricsView(
                               key: ValueKey('lyrics_${song.songId}'),
                               lyrics: song.lyrics!,
-                              position: position,
+                              position: effectivePosition,
                               duration: duration,
                             )
                           : _buildAlbumArtSection(song, audioService),
@@ -427,9 +442,9 @@ class _BottomSheetPlayerState extends State<BottomSheetPlayer> {
                   children: [
                     SliderTheme(
                       data: SliderThemeData(
-                        trackHeight: 2.0,
-                        thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6.0),
-                        overlayShape: const RoundSliderOverlayShape(overlayRadius: 14.0),
+                        trackHeight: 3.5,
+                        thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7.0),
+                        overlayShape: const RoundSliderOverlayShape(overlayRadius: 20.0),
                         activeTrackColor: const Color(0xFFEB1C24),
                         inactiveTrackColor: const Color(0xFF1E1E1E),
                         secondaryActiveTrackColor: audioService.isClipModeActive
@@ -441,27 +456,35 @@ class _BottomSheetPlayerState extends State<BottomSheetPlayer> {
                       child: Slider(
                         value: (_draggingSliderVal ?? sliderVal).clamp(0.0, 1.0),
                         secondaryTrackValue: secondaryVal,
+                        onChangeStart: (value) {
+                          if (audioService.isAdPlaying) return;
+                          if (inLiveSession && !lt.canControlPlayback) return;
+                          _seekCommitId++;
+                          setState(() => _draggingSliderVal = value);
+                        },
                         onChanged: (value) {
-                          if (audioService.isAdPlaying) return; // Disable seeking for ads
-                          if (inLiveSession) {
-                            if (!lt.canControlPlayback) return;
-                            setState(() => _draggingSliderVal = value);
+                          if (audioService.isAdPlaying) return;
+                          if (inLiveSession && !lt.canControlPlayback) return;
+                          setState(() => _draggingSliderVal = value);
+                        },
+                        onChangeEnd: (value) async {
+                          if (audioService.isAdPlaying) return;
+                          if (inLiveSession && !lt.canControlPlayback) {
+                            if (mounted) setState(() => _draggingSliderVal = null);
                             return;
                           }
+                          final int commitId = ++_seekCommitId;
+                          setState(() => _draggingSliderVal = value);
                           final newPosition = Duration(
-                            milliseconds: (value * duration.inMilliseconds).round(),
+                            milliseconds: (value.clamp(0.0, 1.0) * duration.inMilliseconds).round(),
                           );
-                          audioService.seek(newPosition);
-                        },
-                        onChangeEnd: (value) {
-                          if (!inLiveSession) return;
-                          setState(() => _draggingSliderVal = null);
-                          if (!lt.canControlPlayback) return;
-                          final newPosition = Duration(
-                            milliseconds: (value * duration.inMilliseconds).round(),
-                          );
-                          audioService.seek(newPosition);
-                          lt.sendSeek(newPosition);
+                          await audioService.seek(newPosition);
+                          if (inLiveSession) {
+                            lt.sendSeek(newPosition);
+                          }
+                          if (mounted && _seekCommitId == commitId) {
+                            setState(() => _draggingSliderVal = null);
+                          }
                         },
                       ),
                     ),
@@ -474,7 +497,7 @@ class _BottomSheetPlayerState extends State<BottomSheetPlayer> {
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Text(_formatDuration(position),
+                      Text(_formatDuration(effectivePosition),
                           style: const TextStyle(color: Colors.white70, fontSize: 12)),
                       Text(_formatDuration(duration),
                           style: const TextStyle(color: Colors.white70, fontSize: 12)),

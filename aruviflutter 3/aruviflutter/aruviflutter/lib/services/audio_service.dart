@@ -819,7 +819,24 @@ class AudioService extends ChangeNotifier with WidgetsBindingObserver {
     }
     return false;
   }
-  Duration get position => isAdPlaying ? (_adPlayer?.value.position ?? Duration.zero) : _player.position;
+  Duration? _pendingSeekPosition;
+  DateTime? _pendingSeekUntil;
+
+  Duration get position {
+    if (isAdPlaying) {
+      return _adPlayer?.value.position ?? Duration.zero;
+    }
+    if (_pendingSeekPosition != null && _pendingSeekUntil != null) {
+      if (DateTime.now().isBefore(_pendingSeekUntil!) &&
+          (_player.position - _pendingSeekPosition!).abs() >
+              const Duration(milliseconds: 850)) {
+        return _pendingSeekPosition!;
+      }
+      _pendingSeekPosition = null;
+      _pendingSeekUntil = null;
+    }
+    return _player.position;
+  }
   Duration get duration => isAdPlaying ? (_adPlayer?.value.duration ?? Duration.zero) : (_player.duration ?? Duration.zero);
   
   String? adErrorMessage; // Add error message to display in UI
@@ -962,6 +979,8 @@ class AudioService extends ChangeNotifier with WidgetsBindingObserver {
 
     _player.currentIndexStream.listen((index) {
       if (index != null && index != _currentIndex) {
+        _pendingSeekPosition = null;
+        _pendingSeekUntil = null;
         if (_currentIndex != -1 && _currentIndex < _playlist.length) {
           if (!_isListenTogetherMode) {
             _checkForAd();
@@ -1575,7 +1594,11 @@ class AudioService extends ChangeNotifier with WidgetsBindingObserver {
     if (isAdPlaying) {
       await _adPlayer?.seekTo(position);
     } else {
+      _pendingSeekPosition = position;
+      _pendingSeekUntil = DateTime.now().add(const Duration(milliseconds: 1200));
+      notifyListeners();
       await _player.seek(position);
+      notifyListeners();
     }
   }
 
