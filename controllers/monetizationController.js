@@ -720,9 +720,16 @@ exports.adminUpdateMonetizationMode = async (req, res, next) => {
       free_trial_enabled,
       free_trial_days,
       stripe_enabled,
+      stripe_environment,
       stripe_publishable_key,
       stripe_secret_key,
       stripe_webhook_secret,
+      stripe_test_publishable_key,
+      stripe_test_secret_key,
+      stripe_test_webhook_secret,
+      stripe_live_publishable_key,
+      stripe_live_secret_key,
+      stripe_live_webhook_secret,
       stripe_currency,
       support_phone,
       support_email,
@@ -740,9 +747,16 @@ exports.adminUpdateMonetizationMode = async (req, res, next) => {
       free_trial_enabled,
       free_trial_days,
       stripe_enabled,
+      stripe_environment,
       stripe_publishable_key,
       stripe_secret_key,
       stripe_webhook_secret,
+      stripe_test_publishable_key,
+      stripe_test_secret_key,
+      stripe_test_webhook_secret,
+      stripe_live_publishable_key,
+      stripe_live_secret_key,
+      stripe_live_webhook_secret,
       stripe_currency,
       support_phone,
       support_email,
@@ -1642,8 +1656,43 @@ exports.verifyStripeSession = async (req, res, next) => {
   }
 };
 
+function verifyStripeWebhookSignature(rawBody, signatureHeader, webhookSecret) {
+  if (!webhookSecret || !signatureHeader || !rawBody) return true;
+  const crypto = require('crypto');
+  const parts = String(signatureHeader).split(',');
+  let timestamp = '';
+  const signatures = [];
+  for (const p of parts) {
+    const [k, v] = p.trim().split('=');
+    if (k === 't') timestamp = v;
+    if (k === 'v1' && v) signatures.push(v);
+  }
+  if (!timestamp || signatures.length === 0) return false;
+  const signedPayload = `${timestamp}.${rawBody}`;
+  const expected = crypto
+    .createHmac('sha256', webhookSecret)
+    .update(signedPayload, 'utf8')
+    .digest('hex');
+  return signatures.some(sig => {
+    try {
+      return crypto.timingSafeEqual(Buffer.from(sig, 'hex'), Buffer.from(expected, 'hex'));
+    } catch (_) {
+      return false;
+    }
+  });
+}
+
 exports.handleStripeWebhook = async (req, res) => {
   try {
+    const stripeSecrets = await monetizationService.getStripeSecrets();
+    const sigHeader = req.headers['stripe-signature'];
+    if (stripeSecrets.webhookSecret && sigHeader && req.rawBody) {
+      const valid = verifyStripeWebhookSignature(req.rawBody, sigHeader, stripeSecrets.webhookSecret);
+      if (!valid) {
+        return res.status(400).json({ received: false, error: 'Invalid Stripe webhook signature' });
+      }
+    }
+
     const event = req.body || {};
     if (event.type === 'checkout.session.completed' && event.data?.object?.id) {
       const sessionObj = event.data.object;
@@ -1655,6 +1704,694 @@ exports.handleStripeWebhook = async (req, res) => {
   } catch (err) {
     console.error('[Stripe Webhook] Error:', err.message);
     return res.status(400).json({ received: false, error: err.message });
+  }
+};
+
+// ─── 5. Admin Payment Gateway (RevenueCat + Stripe UK) Endpoints ──────────────
+
+async function upsertRevenueCatSubscription({
+  userId,
+  productIdentifier = '',
+  billingCycleHint = '',
+  expiresAtMs = null,
+  purchasedAtMs = null,
+  transactionId = '',
+  originalTransactionId = '',
+  store = 'app_store',
+  currency = 'GBP',
+  price = null,
+  status = 'active',
+  autoRenew = true,
+  notes = ''
+}) {
+  const numericUserId = Number(userId);
+  if (!numericUserId || Number.isNaN(numericUserId)) return null;
+
+  const user = await User.findByPk(numericUserId);
+  if (!user) return null;
+
+  const settings = await monetizationService.getMonetizationSettings();
+  const lowerProd = String(productIdentifier || '').toLowerCase();
+  const resolvedCycle =
+    billingCycleHint === 'yearly' || lowerProd.includes('year') || lowerProd.includes('annual')
+      ? 'yearly'
+      : 'monthly';
+
+  const plan = await SubscriptionPlan.findOne({ where: { billingCycle: resolvedCycle } });
+  const durationDays = Number(plan?.durationDays || (resolvedCycle === 'yearly' ? 365 : 30));
+  const now = new Date();
+  const startDate = purchasedAtMs ? new Date(Number(purchasedAtMs)) : now;
+  const expiryDate = expiresAtMs
+    ? new Date(Number(expiresAtMs))
+    : new Date(startDate.getTime() + durationDays * 24 * 60 * 60 * 1000);
+
+  const ukPricing = monetizationService.getCountryPricingFor(currency || 'GBP', settings.country_package_prices);
+  const resolvedCurrency = String(currency || ukPricing.currency || 'GBP').toUpperCase();
+  const resolvedPrice =
+    price !== null && price !== undefined && !Number.isNaN(Number(price)) && Number(price) > 0
+      ? Number(price)
+      : (resolvedCycle === 'yearly' ? ukPricing.yearlyPrice : ukPricing.monthlyPrice);
+
+  const refOrderId = String(transactionId || originalTransactionId || `rc_${numericUserId}_${Date.now()}`).trim();
+  const providerTag = store && String(store).toLowerCase().includes('stripe')
+    ? 'revenuecat_stripe'
+    : 'revenuecat';
+
+  if (status === 'active' && expiryDate > now) {
+    await UserSubscription.update(
+      { status: 'expired', autoRenew: false },
+      {
+        where: {
+          userId: numericUserId,
+          status: { [Op.in]: ['active', 'pending'] },
+          orderId: { [Op.ne]: refOrderId }
+        }
+      }
+    );
+  }
+
+  let sub = await UserSubscription.findOne({
+    where: {
+      userId: numericUserId,
+      [Op.or]: [
+        { orderId: refOrderId },
+        ...(originalTransactionId ? [{ purchaseToken: String(originalTransactionId) }] : [])
+      ]
+    },
+    order: [['id', 'DESC']]
+  });
+
+  const planName = plan?.name || (resolvedCycle === 'yearly' ? 'Premium Yearly (UK)' : 'Premium Monthly (UK)');
+  const planCode = productIdentifier || plan?.planCode || `aruvi_uk_${resolvedCycle}`;
+
+  if (sub) {
+    sub.planId = plan ? plan.id : sub.planId;
+    sub.planCode = planCode;
+    sub.planName = planName;
+    sub.billingCycle = resolvedCycle;
+    sub.price = resolvedPrice;
+    sub.currency = resolvedCurrency;
+    sub.status = status;
+    sub.startDate = startDate;
+    sub.expiryDate = expiryDate;
+    sub.autoRenew = Boolean(autoRenew);
+    sub.paymentProvider = providerTag;
+    sub.productId = planCode;
+    sub.purchaseToken = String(originalTransactionId || transactionId || sub.purchaseToken || refOrderId);
+    sub.orderId = refOrderId;
+    sub.verificationStatus = 'verified';
+    sub.notes = notes || `Synced via RevenueCat (${store || 'UK Store'})`;
+    await sub.save();
+  } else {
+    sub = await UserSubscription.create({
+      userId: numericUserId,
+      planId: plan ? plan.id : null,
+      planCode,
+      planName,
+      billingCycle: resolvedCycle,
+      price: resolvedPrice,
+      currency: resolvedCurrency,
+      status,
+      startDate,
+      expiryDate,
+      autoRenew: Boolean(autoRenew),
+      paymentProvider: providerTag,
+      productId: planCode,
+      purchaseToken: String(originalTransactionId || transactionId || refOrderId),
+      orderId: refOrderId,
+      verificationStatus: 'verified',
+      notes: notes || `Activated via RevenueCat (${store || 'UK Store'})`
+    });
+  }
+
+  await User.update(
+    {
+      subscription_status: status === 'active' && expiryDate > now ? 'active' : status,
+      subscription_expiry_date: expiryDate,
+      subscription_plan_id: sub.planId || null
+    },
+    { where: { id: numericUserId } }
+  );
+
+  return sub;
+}
+
+exports.verifyRevenueCatEntitlement = async (req, res, next) => {
+  try {
+    const userId = req.userId;
+    if (!userId) {
+      return res.status(401).json({ status: false, message: 'Authentication required.' });
+    }
+
+    const {
+      appUserId,
+      productIdentifier = '',
+      billingCycle = 'monthly',
+      entitlementId: clientEntitlementId = '',
+      expiresDate = null,
+      purchaseDate = null,
+      transactionId = '',
+      originalTransactionId = '',
+      store = 'app_store',
+      currency = 'GBP',
+      price = null,
+      entitlementActive = false
+    } = req.body || {};
+
+    const rcSecrets = await monetizationService.getRevenueCatSecrets();
+    const targetAppUserId = String(appUserId || userId).trim();
+    const expectedEntitlement = String(clientEntitlementId || rcSecrets.entitlementId || 'premium').trim();
+
+    let resolvedProduct = String(productIdentifier || '').trim();
+    let resolvedExpiresMs = expiresDate ? new Date(expiresDate).getTime() : null;
+    let resolvedPurchaseMs = purchaseDate ? new Date(purchaseDate).getTime() : null;
+    let resolvedStore = String(store || 'app_store').trim();
+    let resolvedTxId = String(transactionId || '').trim();
+    let resolvedOrigTxId = String(originalTransactionId || '').trim();
+    let isVerifiedActive = false;
+
+    // Server-to-server verification with RevenueCat REST API when Secret API Key is configured
+    if (rcSecrets.secretApiKey) {
+      const rcRes = await fetch(
+        `https://api.revenuecat.com/v1/subscribers/${encodeURIComponent(targetAppUserId)}`,
+        {
+          method: 'GET',
+          headers: {
+            'Authorization': `Bearer ${rcSecrets.secretApiKey}`,
+            'Accept': 'application/json'
+          }
+        }
+      );
+      const rcData = await rcRes.json();
+      if (!rcRes.ok) {
+        return res.status(400).json({
+          status: false,
+          verified: false,
+          message: rcData?.message || 'RevenueCat subscriber verification failed.'
+        });
+      }
+
+      const entitlements = rcData?.subscriber?.entitlements || {};
+      const subscriptions = rcData?.subscriber?.subscriptions || {};
+      const matchedEnt =
+        entitlements[expectedEntitlement] ||
+        Object.values(entitlements)[0] ||
+        null;
+
+      if (matchedEnt) {
+        const expMs = matchedEnt.expires_date ? new Date(matchedEnt.expires_date).getTime() : null;
+        if (!expMs || expMs > Date.now()) {
+          isVerifiedActive = true;
+          resolvedProduct = matchedEnt.product_identifier || resolvedProduct;
+          resolvedExpiresMs = expMs || resolvedExpiresMs;
+          if (matchedEnt.purchase_date) {
+            resolvedPurchaseMs = new Date(matchedEnt.purchase_date).getTime();
+          }
+          const subDetail = subscriptions[resolvedProduct] || {};
+          if (subDetail.store) resolvedStore = subDetail.store;
+          if (subDetail.original_purchase_date && !resolvedOrigTxId) {
+            resolvedOrigTxId = `rc_${targetAppUserId}_${new Date(subDetail.original_purchase_date).getTime()}`;
+          }
+        }
+      }
+    } else if (entitlementActive === true) {
+      // Fallback if SDK verified on device before Admin sets optional V1 Secret Key
+      isVerifiedActive = true;
+    }
+
+    if (!isVerifiedActive) {
+      const evaluation = await monetizationService.evaluateUserPermissions(userId);
+      return res.status(400).json({
+        status: false,
+        verified: false,
+        message: 'No active RevenueCat Premium entitlement found for this account.',
+        ...evaluation
+      });
+    }
+
+    const activated = await upsertRevenueCatSubscription({
+      userId,
+      productIdentifier: resolvedProduct,
+      billingCycleHint: billingCycle,
+      expiresAtMs: resolvedExpiresMs,
+      purchasedAtMs: resolvedPurchaseMs,
+      transactionId: resolvedTxId,
+      originalTransactionId: resolvedOrigTxId,
+      store: resolvedStore,
+      currency: currency || 'GBP',
+      price,
+      status: 'active',
+      autoRenew: true,
+      notes: `Verified via RevenueCat (${resolvedStore})`
+    });
+
+    const evaluation = await monetizationService.evaluateUserPermissions(userId);
+    return res.status(200).json({
+      status: true,
+      verified: true,
+      message: `${activated?.planName || 'Aruvi Premium'} activated via RevenueCat!`,
+      subscription: activated,
+      ...evaluation
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+exports.handleRevenueCatWebhook = async (req, res) => {
+  try {
+    const rcSecrets = await monetizationService.getRevenueCatSecrets();
+    if (rcSecrets.webhookAuthHeader) {
+      const incomingAuth = String(req.headers['authorization'] || '').trim();
+      const expectedRaw = rcSecrets.webhookAuthHeader.trim();
+      const expectedBearer = expectedRaw.startsWith('Bearer ') ? expectedRaw : `Bearer ${expectedRaw}`;
+      if (incomingAuth !== expectedRaw && incomingAuth !== expectedBearer) {
+        return res.status(401).json({ received: false, error: 'Unauthorized RevenueCat webhook' });
+      }
+    }
+
+    const event = req.body?.event || req.body || {};
+    const eventType = String(event.type || '').toUpperCase();
+    const rawAppUserId = String(event.app_user_id || event.original_app_user_id || '').trim();
+    const numericUserId = parseInt(rawAppUserId.replace(/^aruvi_user_/i, ''), 10);
+
+    if (!numericUserId || Number.isNaN(numericUserId)) {
+      return res.status(200).json({ received: true, ignored: 'non_numeric_app_user_id' });
+    }
+
+    const productId = String(event.product_id || '').trim();
+    const expiresAtMs = event.expiration_at_ms ? Number(event.expiration_at_ms) : null;
+    const purchasedAtMs = event.purchased_at_ms ? Number(event.purchased_at_ms) : null;
+    const txId = String(event.transaction_id || '').trim();
+    const origTxId = String(event.original_transaction_id || '').trim();
+    const store = String(event.store || 'APP_STORE').toLowerCase();
+    const currency = String(event.currency || 'GBP').toUpperCase();
+    const price = event.price_in_purchased_currency ?? event.price ?? null;
+
+    if (['INITIAL_PURCHASE', 'RENEWAL', 'UNCANCELLATION', 'NON_RENEWING_PURCHASE', 'PRODUCT_CHANGE'].includes(eventType)) {
+      await upsertRevenueCatSubscription({
+        userId: numericUserId,
+        productIdentifier: productId,
+        expiresAtMs,
+        purchasedAtMs,
+        transactionId: txId,
+        originalTransactionId: origTxId,
+        store,
+        currency,
+        price,
+        status: 'active',
+        autoRenew: true,
+        notes: `RevenueCat Webhook: ${eventType} (${store})`
+      });
+    } else if (eventType === 'CANCELLATION') {
+      const stillValid = expiresAtMs && expiresAtMs > Date.now();
+      await upsertRevenueCatSubscription({
+        userId: numericUserId,
+        productIdentifier: productId,
+        expiresAtMs,
+        purchasedAtMs,
+        transactionId: txId,
+        originalTransactionId: origTxId,
+        store,
+        currency,
+        price,
+        status: stillValid ? 'active' : 'cancelled',
+        autoRenew: false,
+        notes: `RevenueCat Webhook: CANCELLATION (${stillValid ? 'active until period end' : 'ended'})`
+      });
+    } else if (eventType === 'EXPIRATION') {
+      await upsertRevenueCatSubscription({
+        userId: numericUserId,
+        productIdentifier: productId,
+        expiresAtMs: expiresAtMs || (Date.now() - 1000),
+        purchasedAtMs,
+        transactionId: txId,
+        originalTransactionId: origTxId,
+        store,
+        currency,
+        price,
+        status: 'expired',
+        autoRenew: false,
+        notes: `RevenueCat Webhook: EXPIRATION (${store})`
+      });
+    }
+
+    return res.status(200).json({ received: true, eventType });
+  } catch (err) {
+    console.error('[RevenueCat Webhook] Error:', err.message);
+    return res.status(400).json({ received: false, error: err.message });
+  }
+};
+
+exports.adminGetPaymentGatewaySettings = async (req, res, next) => {
+  try {
+    const settings = await monetizationService.getMonetizationSettings({
+      includeInactivePlans: true,
+      forceRefresh: true
+    });
+    const baseUrl = getPublicBaseUrl(req);
+
+    const gatewayTransactions = await UserSubscription.findAll({
+      where: {
+        paymentProvider: {
+          [Op.in]: ['stripe', 'revenuecat', 'revenuecat_stripe', 'google_play', 'apple_iap']
+        }
+      },
+      include: [
+        {
+          model: User,
+          as: 'user',
+          attributes: ['id', 'userName', 'userEmail', 'userMobile']
+        }
+      ],
+      order: [['id', 'DESC']],
+      limit: 120
+    });
+
+    const stripeTx = gatewayTransactions.filter(t => String(t.paymentProvider || '').includes('stripe'));
+    const rcTx = gatewayTransactions.filter(t => String(t.paymentProvider || '').startsWith('revenuecat'));
+    const verifiedTx = gatewayTransactions.filter(
+      t => t.verificationStatus === 'verified' && ['active', 'expired', 'cancelled'].includes(t.status)
+    );
+    const pendingTx = gatewayTransactions.filter(t => t.status === 'pending');
+
+    return res.status(200).json({
+      status: true,
+      active_monetization_mode: settings.active_monetization_mode,
+      payment_routing_mode: settings.payment_routing_mode || 'hybrid',
+      stripe_enabled: settings.stripe_enabled,
+      stripe_environment: settings.stripe_environment,
+      stripe_mode: settings.stripe_mode,
+      stripe_configured: settings.stripe_configured,
+      stripe_currency: settings.stripe_currency || 'GBP',
+      stripe_publishable_key: settings.stripe_publishable_key || '',
+      stripe_secret_key: settings.stripe_secret_key || '',
+      stripe_webhook_secret: settings.stripe_webhook_secret || '',
+      stripe_test_publishable_key: settings.stripe_test_publishable_key || '',
+      stripe_test_secret_key: settings.stripe_test_secret_key || '',
+      stripe_test_webhook_secret: settings.stripe_test_webhook_secret || '',
+      stripe_live_publishable_key: settings.stripe_live_publishable_key || '',
+      stripe_live_secret_key: settings.stripe_live_secret_key || '',
+      stripe_live_webhook_secret: settings.stripe_live_webhook_secret || '',
+      revenuecat_enabled: settings.revenuecat_enabled,
+      revenuecat_configured: settings.revenuecat_configured,
+      revenuecat_ios_api_key: settings.revenuecat_ios_api_key || '',
+      revenuecat_android_api_key: settings.revenuecat_android_api_key || '',
+      revenuecat_stripe_public_key: settings.revenuecat_stripe_public_key || '',
+      revenuecat_secret_api_key: settings.revenuecat_secret_api_key || '',
+      revenuecat_webhook_auth_header: settings.revenuecat_webhook_auth_header || '',
+      revenuecat_entitlement_id: settings.revenuecat_entitlement_id || 'premium',
+      revenuecat_offering_id: settings.revenuecat_offering_id || 'default',
+      revenuecat_monthly_product_id: settings.revenuecat_monthly_product_id || 'aruvi_uk_monthly',
+      revenuecat_yearly_product_id: settings.revenuecat_yearly_product_id || 'aruvi_uk_yearly',
+      webhook_url: `${baseUrl}/api/monetization/stripe/webhook`,
+      revenuecat_webhook_url: `${baseUrl}/api/monetization/revenuecat/webhook`,
+      checkout_return_url: `${baseUrl}/api/monetization/stripe/checkout-return`,
+      stats: {
+        totalStripeTransactions: stripeTx.length,
+        totalRevenueCatTransactions: rcTx.length,
+        verifiedStripePayments: verifiedTx.length,
+        pendingStripeSessions: pendingTx.length
+      },
+      transactions: gatewayTransactions
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+exports.adminUpdatePaymentGatewaySettings = async (req, res) => {
+  try {
+    const {
+      payment_routing_mode,
+      stripe_enabled,
+      stripe_environment,
+      stripe_currency,
+      stripe_publishable_key,
+      stripe_secret_key,
+      stripe_webhook_secret,
+      stripe_test_publishable_key,
+      stripe_test_secret_key,
+      stripe_test_webhook_secret,
+      stripe_live_publishable_key,
+      stripe_live_secret_key,
+      stripe_live_webhook_secret,
+      revenuecat_enabled,
+      revenuecat_ios_api_key,
+      revenuecat_android_api_key,
+      revenuecat_stripe_public_key,
+      revenuecat_secret_api_key,
+      revenuecat_webhook_auth_header,
+      revenuecat_entitlement_id,
+      revenuecat_offering_id,
+      revenuecat_monthly_product_id,
+      revenuecat_yearly_product_id
+    } = req.body || {};
+
+    const checkNotPublishableInSecret = (val, label) => {
+      if (val && String(val).trim().startsWith('pk_')) {
+        throw new Error(`${label} cannot be a Publishable Key (pk_...). Please enter a Secret Key (sk_...).`);
+      }
+    };
+    const checkNotSecretInPublishable = (val, label) => {
+      if (val && (String(val).trim().startsWith('sk_') || String(val).trim().startsWith('rk_'))) {
+        throw new Error(`${label} cannot be a Secret Key (sk_...). Please enter a Publishable Key (pk_...).`);
+      }
+    };
+
+    checkNotPublishableInSecret(stripe_secret_key, 'Stripe Secret Key');
+    checkNotPublishableInSecret(stripe_test_secret_key, 'Test Secret Key');
+    checkNotPublishableInSecret(stripe_live_secret_key, 'Live Secret Key');
+    checkNotSecretInPublishable(stripe_publishable_key, 'Stripe Publishable Key');
+    checkNotSecretInPublishable(stripe_test_publishable_key, 'Test Publishable Key');
+    checkNotSecretInPublishable(stripe_live_publishable_key, 'Live Publishable Key');
+
+    if (revenuecat_ios_api_key && String(revenuecat_ios_api_key).trim().startsWith('sk_')) {
+      throw new Error('RevenueCat iOS Public SDK Key must be a public Apple key (appl_...), not a Secret Key (sk_...).');
+    }
+    if (revenuecat_android_api_key && String(revenuecat_android_api_key).trim().startsWith('sk_')) {
+      throw new Error('RevenueCat Android Public SDK Key must be a public Google key (goog_...), not a Secret Key (sk_...).');
+    }
+
+    if (String(stripe_environment || '').trim().toLowerCase() === 'live') {
+      const candidateLiveSk = stripe_live_secret_key !== undefined
+        ? String(stripe_live_secret_key).trim()
+        : String(stripe_secret_key || '').trim();
+      if (stripe_live_secret_key !== undefined && !candidateLiveSk) {
+        throw new Error('Live Secret Key (sk_live_...) is required to activate Stripe Live Mode.');
+      }
+    }
+
+    const updated = await monetizationService.updateMonetizationSettings({
+      payment_routing_mode,
+      stripe_enabled,
+      stripe_environment,
+      stripe_currency,
+      stripe_publishable_key,
+      stripe_secret_key,
+      stripe_webhook_secret,
+      stripe_test_publishable_key,
+      stripe_test_secret_key,
+      stripe_test_webhook_secret,
+      stripe_live_publishable_key,
+      stripe_live_secret_key,
+      stripe_live_webhook_secret,
+      revenuecat_enabled,
+      revenuecat_ios_api_key,
+      revenuecat_android_api_key,
+      revenuecat_stripe_public_key,
+      revenuecat_secret_api_key,
+      revenuecat_webhook_auth_header,
+      revenuecat_entitlement_id,
+      revenuecat_offering_id,
+      revenuecat_monthly_product_id,
+      revenuecat_yearly_product_id
+    });
+
+    const routeLabel =
+      updated.payment_routing_mode === 'revenuecat'
+        ? 'RevenueCat IAP Only'
+        : updated.payment_routing_mode === 'stripe'
+          ? 'Stripe UK Only'
+          : 'RevenueCat + Stripe UK Hybrid';
+
+    return res.status(200).json({
+      status: true,
+      message: `UK Payment Gateway updated (${routeLabel}).`,
+      ...updated
+    });
+  } catch (error) {
+    return res.status(400).json({
+      status: false,
+      message: error.message || 'Failed to update Payment Gateway settings.'
+    });
+  }
+};
+
+exports.adminTestRevenueCatConnection = async (req, res) => {
+  try {
+    const { secretApiKey, iosApiKey, androidApiKey } = req.body || {};
+    const saved = await monetizationService.getRevenueCatSecrets();
+    const keyToTest = String(
+      secretApiKey || iosApiKey || androidApiKey || saved.secretApiKey || saved.iosApiKey || saved.androidApiKey || ''
+    ).trim();
+
+    if (!keyToTest) {
+      return res.status(400).json({
+        status: false,
+        connected: false,
+        message: 'Enter a RevenueCat Secret REST API Key (sk_...) or Public SDK Key (appl_... / goog_...) to test.'
+      });
+    }
+
+    const rcRes = await fetch('https://api.revenuecat.com/v1/subscribers/aruvi_uk_healthcheck', {
+      method: 'GET',
+      headers: {
+        'Authorization': `Bearer ${keyToTest}`,
+        'Accept': 'application/json'
+      }
+    });
+    const rcData = await rcRes.json().catch(() => ({}));
+
+    if (!rcRes.ok) {
+      return res.status(400).json({
+        status: false,
+        connected: false,
+        message: rcData?.message || `RevenueCat rejected this API key (HTTP ${rcRes.status}).`
+      });
+    }
+
+    const keyType = keyToTest.startsWith('sk_')
+      ? 'SECRET REST KEY (sk_)'
+      : keyToTest.startsWith('appl_')
+        ? 'APPLE APP STORE SDK KEY (appl_)'
+        : keyToTest.startsWith('goog_')
+          ? 'GOOGLE PLAY SDK KEY (goog_)'
+          : 'REVENUECAT API KEY';
+
+    return res.status(200).json({
+      status: true,
+      connected: true,
+      keyType,
+      subscriberAppUserId: rcData?.subscriber?.original_app_user_id || 'aruvi_uk_healthcheck',
+      message: `Connected to RevenueCat successfully (${keyType} verified).`
+    });
+  } catch (error) {
+    return res.status(500).json({
+      status: false,
+      connected: false,
+      message: error.message || 'Network error while contacting RevenueCat API.'
+    });
+  }
+};
+
+exports.adminTestStripeConnection = async (req, res) => {
+  try {
+    const { secretKey: bodySecretKey, environment } = req.body || {};
+    const saved = await monetizationService.getMonetizationSettings({
+      includeInactivePlans: true,
+      forceRefresh: true
+    });
+
+    let keyToTest = bodySecretKey !== undefined ? String(bodySecretKey).trim() : '';
+    if (!keyToTest) {
+      const targetEnv = String(environment || saved.stripe_environment || 'test').toLowerCase();
+      if (targetEnv === 'live') {
+        keyToTest = saved.stripe_live_secret_key || '';
+      } else if (targetEnv === 'test') {
+        keyToTest = saved.stripe_test_secret_key || '';
+      } else {
+        return res.status(200).json({
+          status: true,
+          connected: true,
+          keyMode: 'SANDBOX',
+          message: 'Built-in Sandbox Checkout is active (no external Stripe API key required).'
+        });
+      }
+    }
+
+    if (!keyToTest) {
+      return res.status(400).json({
+        status: false,
+        connected: false,
+        message: 'No Stripe Secret Key provided to test. Enter an sk_test_... or sk_live_... key first.'
+      });
+    }
+
+    if (keyToTest.startsWith('pk_')) {
+      return res.status(400).json({
+        status: false,
+        connected: false,
+        message: 'That is a Publishable Key (pk_...). Please enter a Stripe Secret Key (sk_test_... or sk_live_...).'
+      });
+    }
+
+    const acctRes = await fetch('https://api.stripe.com/v1/account', {
+      method: 'GET',
+      headers: {
+        'Authorization': `Bearer ${keyToTest}`
+      }
+    });
+    const acctData = await acctRes.json();
+
+    if (!acctRes.ok) {
+      const balRes = await fetch('https://api.stripe.com/v1/balance', {
+        method: 'GET',
+        headers: {
+          'Authorization': `Bearer ${keyToTest}`
+        }
+      });
+      const balData = await balRes.json();
+      if (!balRes.ok) {
+        return res.status(400).json({
+          status: false,
+          connected: false,
+          message: acctData?.error?.message || balData?.error?.message || 'Stripe rejected this Secret Key.'
+        });
+      }
+      const keyMode = (keyToTest.startsWith('sk_live_') || keyToTest.startsWith('rk_live_') || balData.livemode)
+        ? 'LIVE'
+        : 'TEST';
+      return res.status(200).json({
+        status: true,
+        connected: true,
+        keyMode,
+        accountId: 'Restricted Key Verified',
+        country: 'GB',
+        defaultCurrency: (balData.available?.[0]?.currency || saved.stripe_currency || 'gbp').toUpperCase(),
+        chargesEnabled: true,
+        message: `Connected to Stripe (${keyMode} key verified).`
+      });
+    }
+
+    const keyMode = (keyToTest.startsWith('sk_live_') || keyToTest.startsWith('rk_live_'))
+      ? 'LIVE'
+      : 'TEST';
+    const businessName =
+      acctData.business_profile?.name ||
+      acctData.settings?.dashboard?.display_name ||
+      acctData.email ||
+      acctData.id;
+
+    return res.status(200).json({
+      status: true,
+      connected: true,
+      keyMode,
+      accountId: acctData.id,
+      businessName,
+      email: acctData.email || '',
+      country: acctData.country || '',
+      defaultCurrency: String(acctData.default_currency || saved.stripe_currency || 'gbp').toUpperCase(),
+      chargesEnabled: Boolean(acctData.charges_enabled),
+      payoutsEnabled: Boolean(acctData.payouts_enabled),
+      message: `Connected to Stripe (${keyMode} MODE) — Account ${businessName} (${acctData.id})`
+    });
+  } catch (error) {
+    return res.status(500).json({
+      status: false,
+      connected: false,
+      message: error.message || 'Network error while contacting Stripe API.'
+    });
   }
 };
 

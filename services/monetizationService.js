@@ -591,15 +591,83 @@ async function getMonetizationSettings({ includeInactivePlans = false, forceRefr
   const defaultSk = process.env.STRIPE_SECRET_KEY || 'sk_test_51UadgT2SU8B152iJTumydyPMuEKVU214OBlDBNG3ETyKj5kM10pT760gac3lsQv5yqG844lyv6WycOPi7rlqQk4B00qP9zbrgs';
   const rawStripeEnabled = await getSettingValue('stripe_enabled', 'true');
   const stripeEnabled = (rawStripeEnabled === 'true' || rawStripeEnabled === true || rawStripeEnabled === '1' || rawStripeEnabled === 1);
-  const stripePublishableKey = (await getSettingValue('stripe_publishable_key', process.env.STRIPE_PUBLISHABLE_KEY || '')).trim();
-  const rawStripeSecretKey = (await getSettingValue('stripe_secret_key', defaultSk)).trim();
-  const stripeSecretKey = rawStripeSecretKey || defaultSk;
-  const stripeWebhookSecret = (await getSettingValue('stripe_webhook_secret', process.env.STRIPE_WEBHOOK_SECRET || '')).trim();
-  const stripeCurrency = (await getSettingValue('stripe_currency', 'GBP')).trim().toUpperCase() || 'GBP';
-  const stripeConfigured = Boolean(stripeSecretKey && stripeSecretKey.startsWith('sk_'));
-  const stripeMode = stripeSecretKey.startsWith('sk_live_')
+
+  const legacyPublishableKey = (await getSettingValue('stripe_publishable_key', process.env.STRIPE_PUBLISHABLE_KEY || '')).trim();
+  const rawLegacySecretKey = (await getSettingValue('stripe_secret_key', defaultSk)).trim();
+  const legacySecretKey = rawLegacySecretKey || defaultSk;
+  const legacyWebhookSecret = (await getSettingValue('stripe_webhook_secret', process.env.STRIPE_WEBHOOK_SECRET || '')).trim();
+
+  const stripeTestPublishableKey = (await getSettingValue(
+    'stripe_test_publishable_key',
+    legacyPublishableKey.startsWith('pk_test_') ? legacyPublishableKey : ''
+  )).trim();
+  const stripeTestSecretKey = (await getSettingValue(
+    'stripe_test_secret_key',
+    legacySecretKey.startsWith('sk_test_') || legacySecretKey.startsWith('rk_test_') ? legacySecretKey : defaultSk
+  )).trim();
+  const stripeTestWebhookSecret = (await getSettingValue(
+    'stripe_test_webhook_secret',
+    !legacySecretKey.startsWith('sk_live_') ? legacyWebhookSecret : ''
+  )).trim();
+
+  const stripeLivePublishableKey = (await getSettingValue(
+    'stripe_live_publishable_key',
+    legacyPublishableKey.startsWith('pk_live_') ? legacyPublishableKey : ''
+  )).trim();
+  const stripeLiveSecretKey = (await getSettingValue(
+    'stripe_live_secret_key',
+    legacySecretKey.startsWith('sk_live_') || legacySecretKey.startsWith('rk_live_') ? legacySecretKey : ''
+  )).trim();
+  const stripeLiveWebhookSecret = (await getSettingValue(
+    'stripe_live_webhook_secret',
+    legacySecretKey.startsWith('sk_live_') ? legacyWebhookSecret : ''
+  )).trim();
+
+  const inferredEnv = legacySecretKey.startsWith('sk_live_') || legacySecretKey.startsWith('rk_live_')
     ? 'live'
-    : (stripeSecretKey.startsWith('sk_test_') ? 'test' : 'sandbox');
+    : ((legacySecretKey.startsWith('sk_test_') || legacySecretKey.startsWith('rk_test_')) ? 'test' : 'sandbox');
+  const rawStripeEnv = (await getSettingValue('stripe_environment', inferredEnv)).trim().toLowerCase();
+  const stripeEnvironment = ['test', 'live', 'sandbox'].includes(rawStripeEnv) ? rawStripeEnv : inferredEnv;
+
+  let stripePublishableKey = '';
+  let stripeSecretKey = '';
+  let stripeWebhookSecret = '';
+  if (stripeEnvironment === 'live') {
+    stripePublishableKey = stripeLivePublishableKey;
+    stripeSecretKey = stripeLiveSecretKey;
+    stripeWebhookSecret = stripeLiveWebhookSecret;
+  } else if (stripeEnvironment === 'test') {
+    stripePublishableKey = stripeTestPublishableKey;
+    stripeSecretKey = stripeTestSecretKey;
+    stripeWebhookSecret = stripeTestWebhookSecret;
+  }
+
+  const stripeCurrency = (await getSettingValue('stripe_currency', 'GBP')).trim().toUpperCase() || 'GBP';
+  const stripeConfigured = stripeEnvironment !== 'sandbox' && Boolean(
+    stripeSecretKey && (stripeSecretKey.startsWith('sk_') || stripeSecretKey.startsWith('rk_'))
+  );
+  const stripeMode = stripeEnvironment === 'sandbox'
+    ? 'sandbox'
+    : ((stripeSecretKey.startsWith('sk_live_') || stripeSecretKey.startsWith('rk_live_'))
+        ? 'live'
+        : ((stripeSecretKey.startsWith('sk_test_') || stripeSecretKey.startsWith('rk_test_')) ? 'test' : 'sandbox'));
+
+  // RevenueCat + Stripe Hybrid UK Configuration
+  const rawRoutingMode = (await getSettingValue('payment_routing_mode', 'hybrid')).trim().toLowerCase();
+  const paymentRoutingMode = ['hybrid', 'revenuecat', 'stripe'].includes(rawRoutingMode) ? rawRoutingMode : 'hybrid';
+
+  const rawRcEnabled = await getSettingValue('revenuecat_enabled', 'true');
+  const revenuecatEnabled = (rawRcEnabled === 'true' || rawRcEnabled === true || rawRcEnabled === '1' || rawRcEnabled === 1);
+  const revenuecatIosApiKey = (await getSettingValue('revenuecat_ios_api_key', process.env.REVENUECAT_IOS_API_KEY || '')).trim();
+  const revenuecatAndroidApiKey = (await getSettingValue('revenuecat_android_api_key', process.env.REVENUECAT_ANDROID_API_KEY || '')).trim();
+  const revenuecatStripePublicKey = (await getSettingValue('revenuecat_stripe_public_key', process.env.REVENUECAT_STRIPE_PUBLIC_KEY || '')).trim();
+  const revenuecatSecretApiKey = (await getSettingValue('revenuecat_secret_api_key', process.env.REVENUECAT_SECRET_API_KEY || '')).trim();
+  const revenuecatWebhookAuthHeader = (await getSettingValue('revenuecat_webhook_auth_header', process.env.REVENUECAT_WEBHOOK_SECRET || '')).trim();
+  const revenuecatEntitlementId = (await getSettingValue('revenuecat_entitlement_id', 'premium')).trim() || 'premium';
+  const revenuecatOfferingId = (await getSettingValue('revenuecat_offering_id', 'default')).trim() || 'default';
+  const revenuecatMonthlyProductId = (await getSettingValue('revenuecat_monthly_product_id', 'aruvi_uk_monthly')).trim() || 'aruvi_uk_monthly';
+  const revenuecatYearlyProductId = (await getSettingValue('revenuecat_yearly_product_id', 'aruvi_uk_yearly')).trim() || 'aruvi_uk_yearly';
+  const revenuecatConfigured = Boolean(revenuecatIosApiKey || revenuecatAndroidApiKey || revenuecatSecretApiKey);
 
   const whereClause = includeInactivePlans ? {} : { isActive: true };
   const plans = await SubscriptionPlan.findAll({
@@ -635,8 +703,12 @@ async function getMonetizationSettings({ includeInactivePlans = false, forceRefr
     freeTrialEnabled,
     free_trial_days: freeTrialDays,
     freeTrialDays,
+    payment_routing_mode: paymentRoutingMode,
+    paymentRoutingMode,
     stripe_enabled: stripeEnabled,
     stripeEnabled,
+    stripe_environment: stripeEnvironment,
+    stripeEnvironment,
     stripe_publishable_key: stripePublishableKey,
     stripePublishableKey,
     stripe_currency: stripeCurrency,
@@ -645,9 +717,28 @@ async function getMonetizationSettings({ includeInactivePlans = false, forceRefr
     stripeConfigured,
     stripe_mode: stripeMode,
     stripeMode,
+    revenuecat_enabled: revenuecatEnabled,
+    revenuecatEnabled,
+    revenuecat_configured: revenuecatConfigured,
+    revenuecatConfigured,
+    revenuecat_ios_api_key: revenuecatIosApiKey,
+    revenuecat_android_api_key: revenuecatAndroidApiKey,
+    revenuecat_stripe_public_key: revenuecatStripePublicKey,
+    revenuecat_entitlement_id: revenuecatEntitlementId,
+    revenuecat_offering_id: revenuecatOfferingId,
+    revenuecat_monthly_product_id: revenuecatMonthlyProductId,
+    revenuecat_yearly_product_id: revenuecatYearlyProductId,
     ...(includeInactivePlans ? {
       stripe_secret_key: stripeSecretKey,
-      stripe_webhook_secret: stripeWebhookSecret
+      stripe_webhook_secret: stripeWebhookSecret,
+      stripe_test_publishable_key: stripeTestPublishableKey,
+      stripe_test_secret_key: stripeTestSecretKey,
+      stripe_test_webhook_secret: stripeTestWebhookSecret,
+      stripe_live_publishable_key: stripeLivePublishableKey,
+      stripe_live_secret_key: stripeLiveSecretKey,
+      stripe_live_webhook_secret: stripeLiveWebhookSecret,
+      revenuecat_secret_api_key: revenuecatSecretApiKey,
+      revenuecat_webhook_auth_header: revenuecatWebhookAuthHeader
     } : {}),
     support_phone: supportPhone,
     support_email: supportEmail,
@@ -669,22 +760,85 @@ async function getMonetizationSettings({ includeInactivePlans = false, forceRefr
   return result;
 }
 
+async function getRevenueCatSecrets() {
+  const rcEnabledRaw = await getSettingValue('revenuecat_enabled', 'true');
+  const revenuecatEnabled = (rcEnabledRaw === 'true' || rcEnabledRaw === true || rcEnabledRaw === '1' || rcEnabledRaw === 1);
+  const rawRoutingMode = (await getSettingValue('payment_routing_mode', 'hybrid')).trim().toLowerCase();
+  const paymentRoutingMode = ['hybrid', 'revenuecat', 'stripe'].includes(rawRoutingMode) ? rawRoutingMode : 'hybrid';
+  const iosApiKey = (await getSettingValue('revenuecat_ios_api_key', process.env.REVENUECAT_IOS_API_KEY || '')).trim();
+  const androidApiKey = (await getSettingValue('revenuecat_android_api_key', process.env.REVENUECAT_ANDROID_API_KEY || '')).trim();
+  const stripePublicKey = (await getSettingValue('revenuecat_stripe_public_key', process.env.REVENUECAT_STRIPE_PUBLIC_KEY || '')).trim();
+  const secretApiKey = (await getSettingValue('revenuecat_secret_api_key', process.env.REVENUECAT_SECRET_API_KEY || '')).trim();
+  const webhookAuthHeader = (await getSettingValue('revenuecat_webhook_auth_header', process.env.REVENUECAT_WEBHOOK_SECRET || '')).trim();
+  const entitlementId = (await getSettingValue('revenuecat_entitlement_id', 'premium')).trim() || 'premium';
+  const offeringId = (await getSettingValue('revenuecat_offering_id', 'default')).trim() || 'default';
+  const monthlyProductId = (await getSettingValue('revenuecat_monthly_product_id', 'aruvi_uk_monthly')).trim() || 'aruvi_uk_monthly';
+  const yearlyProductId = (await getSettingValue('revenuecat_yearly_product_id', 'aruvi_uk_yearly')).trim() || 'aruvi_uk_yearly';
+
+  return {
+    revenuecatEnabled,
+    paymentRoutingMode,
+    iosApiKey,
+    androidApiKey,
+    stripePublicKey,
+    secretApiKey,
+    webhookAuthHeader,
+    entitlementId,
+    offeringId,
+    monthlyProductId,
+    yearlyProductId,
+    isConfigured: Boolean(iosApiKey || androidApiKey || secretApiKey)
+  };
+}
+
 async function getStripeSecrets() {
   const defaultSk = process.env.STRIPE_SECRET_KEY || 'sk_test_51UadgT2SU8B152iJTumydyPMuEKVU214OBlDBNG3ETyKj5kM10pT760gac3lsQv5yqG844lyv6WycOPi7rlqQk4B00qP9zbrgs';
   const stripeEnabledRaw = await getSettingValue('stripe_enabled', 'true');
   const stripeEnabled = (stripeEnabledRaw === 'true' || stripeEnabledRaw === true || stripeEnabledRaw === '1' || stripeEnabledRaw === 1);
-  const publishableKey = (await getSettingValue('stripe_publishable_key', process.env.STRIPE_PUBLISHABLE_KEY || '')).trim();
-  const rawSecretKey = (await getSettingValue('stripe_secret_key', defaultSk)).trim();
-  const secretKey = rawSecretKey || defaultSk;
-  const webhookSecret = (await getSettingValue('stripe_webhook_secret', process.env.STRIPE_WEBHOOK_SECRET || '')).trim();
+
+  const legacyPublishableKey = (await getSettingValue('stripe_publishable_key', process.env.STRIPE_PUBLISHABLE_KEY || '')).trim();
+  const rawLegacySecretKey = (await getSettingValue('stripe_secret_key', defaultSk)).trim();
+  const legacySecretKey = rawLegacySecretKey || defaultSk;
+  const legacyWebhookSecret = (await getSettingValue('stripe_webhook_secret', process.env.STRIPE_WEBHOOK_SECRET || '')).trim();
+
+  const testPub = (await getSettingValue('stripe_test_publishable_key', legacyPublishableKey.startsWith('pk_test_') ? legacyPublishableKey : '')).trim();
+  const testSec = (await getSettingValue('stripe_test_secret_key', (legacySecretKey.startsWith('sk_test_') || legacySecretKey.startsWith('rk_test_')) ? legacySecretKey : defaultSk)).trim();
+  const testWh = (await getSettingValue('stripe_test_webhook_secret', !legacySecretKey.startsWith('sk_live_') ? legacyWebhookSecret : '')).trim();
+
+  const livePub = (await getSettingValue('stripe_live_publishable_key', legacyPublishableKey.startsWith('pk_live_') ? legacyPublishableKey : '')).trim();
+  const liveSec = (await getSettingValue('stripe_live_secret_key', (legacySecretKey.startsWith('sk_live_') || legacySecretKey.startsWith('rk_live_')) ? legacySecretKey : '')).trim();
+  const liveWh = (await getSettingValue('stripe_live_webhook_secret', legacySecretKey.startsWith('sk_live_') ? legacyWebhookSecret : '')).trim();
+
+  const inferredEnv = (legacySecretKey.startsWith('sk_live_') || legacySecretKey.startsWith('rk_live_'))
+    ? 'live'
+    : ((legacySecretKey.startsWith('sk_test_') || legacySecretKey.startsWith('rk_test_')) ? 'test' : 'sandbox');
+  const rawEnv = (await getSettingValue('stripe_environment', inferredEnv)).trim().toLowerCase();
+  const environment = ['test', 'live', 'sandbox'].includes(rawEnv) ? rawEnv : inferredEnv;
+
+  let publishableKey = '';
+  let secretKey = '';
+  let webhookSecret = '';
+  if (environment === 'live') {
+    publishableKey = livePub;
+    secretKey = liveSec;
+    webhookSecret = liveWh;
+  } else if (environment === 'test') {
+    publishableKey = testPub;
+    secretKey = testSec;
+    webhookSecret = testWh;
+  }
+
   const currency = (await getSettingValue('stripe_currency', 'GBP')).trim().toUpperCase() || 'GBP';
+  const isLiveKey = environment !== 'sandbox' && Boolean(secretKey && (secretKey.startsWith('sk_') || secretKey.startsWith('rk_')));
+
   return {
     stripeEnabled,
+    environment,
     publishableKey,
     secretKey,
     webhookSecret,
     currency,
-    isLiveKey: secretKey.startsWith('sk_')
+    isLiveKey
   };
 }
 
@@ -697,11 +851,29 @@ async function updateMonetizationSettings({
   country_package_prices,
   free_trial_enabled,
   free_trial_days,
+  payment_routing_mode,
   stripe_enabled,
+  stripe_environment,
   stripe_publishable_key,
   stripe_secret_key,
   stripe_webhook_secret,
+  stripe_test_publishable_key,
+  stripe_test_secret_key,
+  stripe_test_webhook_secret,
+  stripe_live_publishable_key,
+  stripe_live_secret_key,
+  stripe_live_webhook_secret,
   stripe_currency,
+  revenuecat_enabled,
+  revenuecat_ios_api_key,
+  revenuecat_android_api_key,
+  revenuecat_stripe_public_key,
+  revenuecat_secret_api_key,
+  revenuecat_webhook_auth_header,
+  revenuecat_entitlement_id,
+  revenuecat_offering_id,
+  revenuecat_monthly_product_id,
+  revenuecat_yearly_product_id,
   support_phone,
   support_email,
   support_whatsapp,
@@ -785,15 +957,131 @@ async function updateMonetizationSettings({
     await setSettingValue('free_trial_days', String(Number(free_trial_days)));
   }
 
+  if (payment_routing_mode !== undefined) {
+    const normRoute = String(payment_routing_mode).trim().toLowerCase();
+    if (['hybrid', 'revenuecat', 'stripe'].includes(normRoute)) {
+      await setSettingValue('payment_routing_mode', normRoute);
+    }
+  }
+
   if (stripe_enabled !== undefined) {
     const boolStripe = (stripe_enabled === true || stripe_enabled === 'true' || stripe_enabled === 1 || stripe_enabled === '1');
     await setSettingValue('stripe_enabled', String(boolStripe));
   }
-  if (stripe_publishable_key !== undefined) await setSettingValue('stripe_publishable_key', String(stripe_publishable_key).trim());
-  if (stripe_secret_key !== undefined) await setSettingValue('stripe_secret_key', String(stripe_secret_key).trim());
-  if (stripe_webhook_secret !== undefined) await setSettingValue('stripe_webhook_secret', String(stripe_webhook_secret).trim());
+
+  if (stripe_test_publishable_key !== undefined) {
+    await setSettingValue('stripe_test_publishable_key', String(stripe_test_publishable_key).trim());
+  }
+  if (stripe_test_secret_key !== undefined) {
+    await setSettingValue('stripe_test_secret_key', String(stripe_test_secret_key).trim());
+  }
+  if (stripe_test_webhook_secret !== undefined) {
+    await setSettingValue('stripe_test_webhook_secret', String(stripe_test_webhook_secret).trim());
+  }
+  if (stripe_live_publishable_key !== undefined) {
+    await setSettingValue('stripe_live_publishable_key', String(stripe_live_publishable_key).trim());
+  }
+  if (stripe_live_secret_key !== undefined) {
+    await setSettingValue('stripe_live_secret_key', String(stripe_live_secret_key).trim());
+  }
+  if (stripe_live_webhook_secret !== undefined) {
+    await setSettingValue('stripe_live_webhook_secret', String(stripe_live_webhook_secret).trim());
+  }
+
+  if (stripe_publishable_key !== undefined) {
+    const cleanPk = String(stripe_publishable_key).trim();
+    await setSettingValue('stripe_publishable_key', cleanPk);
+    if (cleanPk.startsWith('pk_live_') && stripe_live_publishable_key === undefined) {
+      await setSettingValue('stripe_live_publishable_key', cleanPk);
+    } else if (cleanPk.startsWith('pk_test_') && stripe_test_publishable_key === undefined) {
+      await setSettingValue('stripe_test_publishable_key', cleanPk);
+    }
+  }
+
+  if (stripe_secret_key !== undefined) {
+    const cleanSk = String(stripe_secret_key).trim();
+    await setSettingValue('stripe_secret_key', cleanSk);
+    if ((cleanSk.startsWith('sk_live_') || cleanSk.startsWith('rk_live_')) && stripe_live_secret_key === undefined) {
+      await setSettingValue('stripe_live_secret_key', cleanSk);
+      if (stripe_environment === undefined) await setSettingValue('stripe_environment', 'live');
+    } else if ((cleanSk.startsWith('sk_test_') || cleanSk.startsWith('rk_test_')) && stripe_test_secret_key === undefined) {
+      await setSettingValue('stripe_test_secret_key', cleanSk);
+      if (stripe_environment === undefined) await setSettingValue('stripe_environment', 'test');
+    }
+  }
+
+  if (stripe_webhook_secret !== undefined) {
+    await setSettingValue('stripe_webhook_secret', String(stripe_webhook_secret).trim());
+  }
+
+  if (stripe_environment !== undefined) {
+    const normEnv = String(stripe_environment).trim().toLowerCase();
+    if (['test', 'live', 'sandbox'].includes(normEnv)) {
+      await setSettingValue('stripe_environment', normEnv);
+      if (normEnv === 'live') {
+        const lp = stripe_live_publishable_key !== undefined
+          ? String(stripe_live_publishable_key).trim()
+          : (await getSettingValue('stripe_live_publishable_key', '')).trim();
+        const ls = stripe_live_secret_key !== undefined
+          ? String(stripe_live_secret_key).trim()
+          : (await getSettingValue('stripe_live_secret_key', '')).trim();
+        const lw = stripe_live_webhook_secret !== undefined
+          ? String(stripe_live_webhook_secret).trim()
+          : (await getSettingValue('stripe_live_webhook_secret', '')).trim();
+        await setSettingValue('stripe_publishable_key', lp);
+        await setSettingValue('stripe_secret_key', ls);
+        await setSettingValue('stripe_webhook_secret', lw);
+      } else if (normEnv === 'test') {
+        const tp = stripe_test_publishable_key !== undefined
+          ? String(stripe_test_publishable_key).trim()
+          : (await getSettingValue('stripe_test_publishable_key', '')).trim();
+        const ts = stripe_test_secret_key !== undefined
+          ? String(stripe_test_secret_key).trim()
+          : (await getSettingValue('stripe_test_secret_key', '')).trim();
+        const tw = stripe_test_webhook_secret !== undefined
+          ? String(stripe_test_webhook_secret).trim()
+          : (await getSettingValue('stripe_test_webhook_secret', '')).trim();
+        await setSettingValue('stripe_publishable_key', tp);
+        await setSettingValue('stripe_secret_key', ts);
+        await setSettingValue('stripe_webhook_secret', tw);
+      }
+    }
+  }
+
   if (stripe_currency !== undefined && String(stripe_currency).trim()) {
     await setSettingValue('stripe_currency', String(stripe_currency).trim().toUpperCase());
+  }
+
+  if (revenuecat_enabled !== undefined) {
+    const boolRc = (revenuecat_enabled === true || revenuecat_enabled === 'true' || revenuecat_enabled === 1 || revenuecat_enabled === '1');
+    await setSettingValue('revenuecat_enabled', String(boolRc));
+  }
+  if (revenuecat_ios_api_key !== undefined) {
+    await setSettingValue('revenuecat_ios_api_key', String(revenuecat_ios_api_key).trim());
+  }
+  if (revenuecat_android_api_key !== undefined) {
+    await setSettingValue('revenuecat_android_api_key', String(revenuecat_android_api_key).trim());
+  }
+  if (revenuecat_stripe_public_key !== undefined) {
+    await setSettingValue('revenuecat_stripe_public_key', String(revenuecat_stripe_public_key).trim());
+  }
+  if (revenuecat_secret_api_key !== undefined) {
+    await setSettingValue('revenuecat_secret_api_key', String(revenuecat_secret_api_key).trim());
+  }
+  if (revenuecat_webhook_auth_header !== undefined) {
+    await setSettingValue('revenuecat_webhook_auth_header', String(revenuecat_webhook_auth_header).trim());
+  }
+  if (revenuecat_entitlement_id !== undefined && String(revenuecat_entitlement_id).trim()) {
+    await setSettingValue('revenuecat_entitlement_id', String(revenuecat_entitlement_id).trim());
+  }
+  if (revenuecat_offering_id !== undefined && String(revenuecat_offering_id).trim()) {
+    await setSettingValue('revenuecat_offering_id', String(revenuecat_offering_id).trim());
+  }
+  if (revenuecat_monthly_product_id !== undefined && String(revenuecat_monthly_product_id).trim()) {
+    await setSettingValue('revenuecat_monthly_product_id', String(revenuecat_monthly_product_id).trim());
+  }
+  if (revenuecat_yearly_product_id !== undefined && String(revenuecat_yearly_product_id).trim()) {
+    await setSettingValue('revenuecat_yearly_product_id', String(revenuecat_yearly_product_id).trim());
   }
 
   if (support_phone !== undefined) await setSettingValue('support_phone', String(support_phone));
@@ -1233,11 +1521,21 @@ async function evaluateUserPermissions(userId, options = {}) {
     country_package_prices: settings.country_package_prices,
     free_trial_enabled: settings.free_trial_enabled,
     free_trial_days: settings.free_trial_days,
-    stripe_enabled: mode === MODE_FREE ? false : true,
+    payment_routing_mode: settings.payment_routing_mode,
+    stripe_enabled: mode === MODE_FREE ? false : Boolean(settings.stripe_enabled),
     stripe_publishable_key: settings.stripe_publishable_key,
     stripe_currency: activeCurrency,
     stripe_configured: settings.stripe_configured,
     stripe_mode: settings.stripe_mode,
+    revenuecat_enabled: mode === MODE_FREE ? false : Boolean(settings.revenuecat_enabled),
+    revenuecat_configured: settings.revenuecat_configured,
+    revenuecat_ios_api_key: settings.revenuecat_ios_api_key,
+    revenuecat_android_api_key: settings.revenuecat_android_api_key,
+    revenuecat_stripe_public_key: settings.revenuecat_stripe_public_key,
+    revenuecat_entitlement_id: settings.revenuecat_entitlement_id,
+    revenuecat_offering_id: settings.revenuecat_offering_id,
+    revenuecat_monthly_product_id: settings.revenuecat_monthly_product_id,
+    revenuecat_yearly_product_id: settings.revenuecat_yearly_product_id,
     support_phone: settings.support_phone,
     support_email: settings.support_email,
     support_whatsapp: settings.support_whatsapp,
@@ -1280,6 +1578,7 @@ module.exports = {
   invalidateMonetizationCache,
   getMonetizationSettings,
   getStripeSecrets,
+  getRevenueCatSecrets,
   updateMonetizationSettings,
   ensureUserLoginFreeTrial,
   expireOverdueSubscriptions,

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import api from './api';
 
-export default function MonetizationSettings({ onDataChange }) {
+export default function MonetizationSettings({ onDataChange, onOpenPaymentGateway }) {
   const [data, setData] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
@@ -839,23 +839,43 @@ export default function MonetizationSettings({ onDataChange }) {
                     : 'Allow users to pay & activate Premium instantly via Stripe Checkout in the mobile app'}
                 </div>
               </div>
-              <button
-                type="button"
-                disabled={isFreeMode || isSaving}
-                onClick={() => handleToggleSetting('stripe_enabled', !(data?.stripe_enabled !== false))}
-                style={{
-                  padding: '8px 16px',
-                  borderRadius: '999px',
-                  border: 'none',
-                  fontWeight: 800,
-                  fontSize: '12px',
-                  cursor: isFreeMode ? 'not-allowed' : 'pointer',
-                  background: (!isFreeMode && data?.stripe_enabled !== false) ? '#635bff' : '#94a3b8',
-                  color: '#fff'
-                }}
-              >
-                {isFreeMode ? 'DISABLED (FREE MODE)' : ((data?.stripe_enabled !== false) ? 'STRIPE ENABLED' : 'DISABLED')}
-              </button>
+              <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+                {onOpenPaymentGateway && (
+                  <button
+                    type="button"
+                    onClick={onOpenPaymentGateway}
+                    style={{
+                      padding: '8px 14px',
+                      borderRadius: '999px',
+                      border: '1px solid #635bff',
+                      background: '#fff',
+                      color: '#4f46e5',
+                      fontWeight: 800,
+                      fontSize: '12px',
+                      cursor: 'pointer'
+                    }}
+                  >
+                    Configure API Keys →
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={isFreeMode || isSaving}
+                  onClick={() => handleToggleSetting('stripe_enabled', !(data?.stripe_enabled !== false))}
+                  style={{
+                    padding: '8px 16px',
+                    borderRadius: '999px',
+                    border: 'none',
+                    fontWeight: 800,
+                    fontSize: '12px',
+                    cursor: isFreeMode ? 'not-allowed' : 'pointer',
+                    background: (!isFreeMode && data?.stripe_enabled !== false) ? '#635bff' : '#94a3b8',
+                    color: '#fff'
+                  }}
+                >
+                  {isFreeMode ? 'DISABLED (FREE MODE)' : ((data?.stripe_enabled !== false) ? 'STRIPE ENABLED' : 'DISABLED')}
+                </button>
+              </div>
             </div>
           </div>
 

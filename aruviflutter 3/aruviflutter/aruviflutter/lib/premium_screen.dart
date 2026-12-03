@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'services/monetization_service.dart';
+import 'services/revenuecat_service.dart';
 import 'stripe_checkout_screen.dart';
 
 /// Renders the Aruvi round wave logo (`assets/images/aruvi_round_logo.png`) in White
@@ -53,11 +54,99 @@ class PremiumScreen extends StatefulWidget {
 class _PremiumScreenState extends State<PremiumScreen> {
   final MonetizationService _monetization = MonetizationService();
   bool _isSubmitting = false;
+  bool _isRestoring = false;
 
   @override
   void initState() {
     super.initState();
     _monetization.fetchConfig(showLoader: true);
+  }
+
+  Future<void> _startHybridPurchase(
+    Map<String, dynamic> plan, {
+    bool forceStripe = false,
+  }) async {
+    if (_isSubmitting || _isRestoring) return;
+
+    final String planName = (plan['name'] ?? 'Premium Monthly').toString();
+    final String billingCycle = (plan['billingCycle'] ?? 'monthly').toString();
+
+    if (!forceStripe && _monetization.shouldTryRevenueCatFirst) {
+      setState(() => _isSubmitting = true);
+      final rcResult = await RevenueCatService().purchasePlan(
+        billingCycle: billingCycle,
+        monetization: _monetization,
+      );
+      if (!mounted) return;
+      setState(() => _isSubmitting = false);
+
+      if (rcResult.success) {
+        await _monetization.fetchConfig(showLoader: true);
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('🎉 $planName activated! Enjoy ad-free music & downloads.'),
+            backgroundColor: const Color(0xFF1ED760),
+            behavior: SnackBarBehavior.floating,
+            duration: const Duration(seconds: 4),
+          ),
+        );
+        return;
+      }
+
+      if (rcResult.cancelled) {
+        return;
+      }
+
+      // In Hybrid (RevenueCat + Stripe UK) mode, seamlessly fall back to Stripe UK Checkout
+      // if store offerings/products are not yet published.
+      if (rcResult.fallbackToStripe &&
+          _monetization.paymentRoutingMode == 'hybrid' &&
+          _monetization.stripeEnabled) {
+        await _startStripeCheckout(plan);
+        return;
+      }
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(rcResult.message),
+          backgroundColor: Colors.redAccent,
+        ),
+      );
+      return;
+    }
+
+    if (!forceStripe && _monetization.paymentRoutingMode == 'revenuecat') {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'In-App Purchase keys are not configured yet in Admin Portal → Payment Gateway.',
+          ),
+          backgroundColor: Colors.orange,
+        ),
+      );
+      return;
+    }
+
+    await _startStripeCheckout(plan);
+  }
+
+  Future<void> _handleRestorePurchases() async {
+    if (_isSubmitting || _isRestoring) return;
+    setState(() => _isRestoring = true);
+    final res = await RevenueCatService().restorePurchases(_monetization);
+    if (!mounted) return;
+    setState(() => _isRestoring = false);
+
+    ScaffoldMessenger.of(context)
+      ..clearSnackBars()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(res.message),
+          backgroundColor: res.ok ? const Color(0xFF1ED760) : const Color(0xFF334155),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
   }
 
   Future<void> _startStripeCheckout(Map<String, dynamic> plan) async {
@@ -660,76 +749,101 @@ class _PremiumScreenState extends State<PremiumScreen> {
 
                       const SizedBox(height: 20),
 
-                      // Primary White Pill CTA Button (Automatic Stripe Checkout — disabled ONLY in All Free Mode or active paid sub)
+                      // Primary White Pill CTA Button (RevenueCat + Stripe UK Hybrid)
                       Builder(
                         builder: (context) {
                           final bool isPurchaseDisabledByMode = isFreeMode;
                           final bool isTopButtonDisabled =
-                              _isSubmitting || isPurchaseDisabledByMode || (isActive && !isFreeTrial);
+                              _isSubmitting || _isRestoring || isPurchaseDisabledByMode || (isActive && !isFreeTrial);
                           final bool showGreenActiveStyle =
                               !isFreeMode && (isActive && !isFreeTrial);
+                          final bool useRcPrimary = _monetization.shouldTryRevenueCatFirst;
 
                           return Padding(
                             padding: const EdgeInsets.symmetric(horizontal: 20),
-                            child: SizedBox(
-                              width: double.infinity,
-                              child: ElevatedButton.icon(
-                                onPressed: isTopButtonDisabled
-                                    ? null
-                                    : () => _startStripeCheckout(primaryPlan),
-                                icon: Icon(
-                                  isFreeMode
-                                      ? Icons.lock_outline_rounded
-                                      : (showGreenActiveStyle
-                                          ? Icons.verified_rounded
-                                          : Icons.credit_card_rounded),
-                                  color: showGreenActiveStyle
-                                      ? const Color(0xFF1ED760)
-                                      : (isTopButtonDisabled ? Colors.white54 : Colors.black),
-                                  size: 20,
-                                ),
-                                label: Padding(
-                                  padding: const EdgeInsets.only(left: 4),
-                                  child: Text(
-                                    _isSubmitting
-                                        ? 'Opening Stripe Checkout...'
-                                        : (isFreeMode
-                                            ? 'All Free Mode Active • Plans Disabled'
-                                            : (showGreenActiveStyle
-                                                ? '$activePackageType Active (${_monetization.subscriptionExpiryDate != null ? "Until ${_monetization.subscriptionExpiryDate!.toLocal().toString().substring(0, 10)}" : activeAmountPaid})'
-                                                : 'Subscribe with Stripe • $headlinePriceStr ($currCode)')),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
+                            child: Column(
+                              children: [
+                                SizedBox(
+                                  width: double.infinity,
+                                  child: ElevatedButton.icon(
+                                    onPressed: isTopButtonDisabled
+                                        ? null
+                                        : () => _startHybridPurchase(primaryPlan),
+                                    icon: Icon(
+                                      isFreeMode
+                                          ? Icons.lock_outline_rounded
+                                          : (showGreenActiveStyle
+                                              ? Icons.verified_rounded
+                                              : (useRcPrimary
+                                                  ? Icons.workspace_premium_rounded
+                                                  : Icons.credit_card_rounded)),
                                       color: showGreenActiveStyle
                                           ? const Color(0xFF1ED760)
                                           : (isTopButtonDisabled ? Colors.white54 : Colors.black),
-                                      fontSize: 14,
-                                      fontWeight: FontWeight.w800,
+                                      size: 20,
+                                    ),
+                                    label: Padding(
+                                      padding: const EdgeInsets.only(left: 4),
+                                      child: Text(
+                                        _isSubmitting
+                                            ? (useRcPrimary ? 'Processing Purchase...' : 'Opening Stripe Checkout...')
+                                            : (isFreeMode
+                                                ? 'All Free Mode Active • Plans Disabled'
+                                                : (showGreenActiveStyle
+                                                    ? '$activePackageType Active (${_monetization.subscriptionExpiryDate != null ? "Until ${_monetization.subscriptionExpiryDate!.toLocal().toString().substring(0, 10)}" : activeAmountPaid})'
+                                                    : (useRcPrimary
+                                                        ? 'Subscribe Now • $headlinePriceStr ($currCode)'
+                                                        : 'Subscribe with Stripe • $headlinePriceStr ($currCode)'))),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          color: showGreenActiveStyle
+                                              ? const Color(0xFF1ED760)
+                                              : (isTopButtonDisabled ? Colors.white54 : Colors.black),
+                                          fontSize: 14,
+                                          fontWeight: FontWeight.w800,
+                                        ),
+                                      ),
+                                    ),
+                                    style: ElevatedButton.styleFrom(
+                                      backgroundColor: Colors.white,
+                                      foregroundColor: Colors.black,
+                                      disabledBackgroundColor: showGreenActiveStyle
+                                          ? const Color(0xFF1C2B22)
+                                          : const Color(0xFF282B33),
+                                      disabledForegroundColor: showGreenActiveStyle
+                                          ? const Color(0xFF1ED760)
+                                          : Colors.white54,
+                                      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(30),
+                                        side: showGreenActiveStyle
+                                            ? const BorderSide(color: Color(0xFF1ED760), width: 1.5)
+                                            : (isTopButtonDisabled
+                                                ? const BorderSide(color: Colors.white24, width: 1.0)
+                                                : BorderSide.none),
+                                      ),
+                                      elevation: 0,
                                     ),
                                   ),
                                 ),
-                                style: ElevatedButton.styleFrom(
-                                  backgroundColor: Colors.white,
-                                  foregroundColor: Colors.black,
-                                  disabledBackgroundColor: showGreenActiveStyle
-                                      ? const Color(0xFF1C2B22)
-                                      : const Color(0xFF282B33),
-                                  disabledForegroundColor: showGreenActiveStyle
-                                      ? const Color(0xFF1ED760)
-                                      : Colors.white54,
-                                  padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
-                                  shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(30),
-                                    side: showGreenActiveStyle
-                                        ? const BorderSide(color: Color(0xFF1ED760), width: 1.5)
-                                        : (isTopButtonDisabled
-                                            ? const BorderSide(color: Colors.white24, width: 1.0)
-                                            : BorderSide.none),
+                                if (!isFreeMode)
+                                  Align(
+                                    alignment: Alignment.centerRight,
+                                    child: TextButton.icon(
+                                      onPressed: (_isSubmitting || _isRestoring) ? null : _handleRestorePurchases,
+                                      icon: const Icon(Icons.restore_rounded, color: Colors.white70, size: 16),
+                                      label: Text(
+                                        _isRestoring ? 'Restoring...' : 'Restore Purchases',
+                                        style: const TextStyle(
+                                          color: Colors.white70,
+                                          fontSize: 12.5,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ),
                                   ),
-                                  elevation: 0,
-                                ),
-                              ),
+                              ],
                             ),
                           );
                         },
@@ -968,7 +1082,7 @@ class _PremiumScreenState extends State<PremiumScreen> {
               child: ElevatedButton.icon(
                 onPressed: isPlanButtonDisabled
                     ? null
-                    : () => _startStripeCheckout(plan),
+                    : () => _startHybridPurchase(plan),
                 icon: Icon(
                   isFreeMode
                       ? Icons.lock_outline_rounded
@@ -976,7 +1090,9 @@ class _PremiumScreenState extends State<PremiumScreen> {
                           ? Icons.verified_rounded
                           : (isPlanButtonDisabled
                               ? Icons.lock_outline_rounded
-                              : Icons.credit_card_rounded)),
+                              : (_monetization.shouldTryRevenueCatFirst
+                                  ? Icons.workspace_premium_rounded
+                                  : Icons.credit_card_rounded))),
                   color: isThisPlanActive
                       ? const Color(0xFF1ED760)
                       : (isPlanButtonDisabled ? Colors.white54 : Colors.black),
@@ -997,7 +1113,9 @@ class _PremiumScreenState extends State<PremiumScreen> {
                                     : 'Disabled Until Current Plan Expires')
                                 : (isPurchaseDisabledByMode
                                     ? 'Plan Purchases Disabled'
-                                    : 'Pay $price with Stripe • $name'))),
+                                    : (_monetization.shouldTryRevenueCatFirst
+                                        ? 'Subscribe $price • $name'
+                                        : 'Pay $price with Stripe • $name')))),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
@@ -1030,6 +1148,26 @@ class _PremiumScreenState extends State<PremiumScreen> {
                 ),
               ),
             ),
+            if (!isPlanButtonDisabled &&
+                _monetization.paymentRoutingMode == 'hybrid' &&
+                _monetization.shouldTryRevenueCatFirst &&
+                _monetization.stripeEnabled) ...[
+              const SizedBox(height: 8),
+              Center(
+                child: TextButton.icon(
+                  onPressed: () => _startHybridPurchase(plan, forceStripe: true),
+                  icon: const Icon(Icons.credit_card_rounded, color: Colors.white70, size: 15),
+                  label: Text(
+                    'Or pay $price via Stripe UK Checkout',
+                    style: const TextStyle(
+                      color: Colors.white70,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ),
+            ],
           ],
         ),
       ),

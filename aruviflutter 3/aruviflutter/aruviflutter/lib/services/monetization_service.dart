@@ -1,9 +1,11 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:url_launcher/url_launcher.dart';
+import 'revenuecat_service.dart';
 
 class MonetizationService extends ChangeNotifier {
   static final MonetizationService _instance = MonetizationService._internal();
@@ -19,13 +21,24 @@ class MonetizationService extends ChangeNotifier {
   bool _advertisementsEnabled = true;
   bool _subscriptionEnabled = true;
   double _subscriptionPrice = 2.0;
-  double _yearlySubscriptionPrice = 20.0;
+  double _yearlySubscriptionPrice = 10.0;
   double _basePriceGbp = 2.0;
-  double _baseYearlyPriceGbp = 20.0;
+  double _baseYearlyPriceGbp = 10.0;
+  String _paymentRoutingMode = 'hybrid'; // 'hybrid' | 'revenuecat' | 'stripe'
   bool _stripeEnabled = true;
   String _stripePublishableKey = '';
   String _stripeMode = 'test';
   String _stripeCurrency = 'GBP';
+
+  bool _revenuecatEnabled = true;
+  bool _revenuecatConfigured = false;
+  String _revenuecatIosApiKey = '';
+  String _revenuecatAndroidApiKey = '';
+  String _revenuecatStripePublicKey = '';
+  String _revenuecatEntitlementId = 'premium';
+  String _revenuecatOfferingId = 'default';
+  String _revenuecatMonthlyProductId = 'aruvi_uk_monthly';
+  String _revenuecatYearlyProductId = 'aruvi_uk_yearly';
 
   String _selectedCountryCode = '';
   String _selectedCurrency = '';
@@ -82,10 +95,33 @@ class MonetizationService extends ChangeNotifier {
   double get yearlySubscriptionPrice => _yearlySubscriptionPrice;
   double get basePriceGbp => _basePriceGbp;
   double get baseYearlyPriceGbp => _baseYearlyPriceGbp;
-  bool get stripeEnabled => !isFreeMode;
+  String get paymentRoutingMode => _paymentRoutingMode;
+  bool get stripeEnabled => !isFreeMode && _stripeEnabled;
   String get stripePublishableKey => _stripePublishableKey;
   String get stripeMode => _stripeMode;
   String get stripeCurrency => _stripeCurrency;
+  bool get revenuecatEnabled => !isFreeMode && _revenuecatEnabled;
+  bool get revenuecatConfigured => _revenuecatConfigured;
+  String get revenuecatIosApiKey => _revenuecatIosApiKey;
+  String get revenuecatAndroidApiKey => _revenuecatAndroidApiKey;
+  String get revenuecatStripePublicKey => _revenuecatStripePublicKey;
+  String get revenuecatEntitlementId => _revenuecatEntitlementId;
+  String get revenuecatOfferingId => _revenuecatOfferingId;
+  String get revenuecatMonthlyProductId => _revenuecatMonthlyProductId;
+  String get revenuecatYearlyProductId => _revenuecatYearlyProductId;
+
+  bool get hasPlatformRevenueCatKey {
+    if (kIsWeb) return false;
+    if (Platform.isIOS) return _revenuecatIosApiKey.trim().isNotEmpty;
+    if (Platform.isAndroid) return _revenuecatAndroidApiKey.trim().isNotEmpty;
+    return false;
+  }
+
+  bool get shouldTryRevenueCatFirst =>
+      !isFreeMode &&
+      _revenuecatEnabled &&
+      _paymentRoutingMode != 'stripe' &&
+      hasPlatformRevenueCatKey;
   String get detectedCountryCode => _detectedCountryCode;
   String get detectedCountryName => _detectedCountryName;
   String get detectedCountryFlag => _detectedCountryFlag;
@@ -276,6 +312,12 @@ class MonetizationService extends ChangeNotifier {
     _yearlySubscriptionPrice = double.tryParse((data['yearly_subscription_price'] ?? 20).toString()) ?? 20.0;
     _basePriceGbp = double.tryParse((data['base_subscription_price_gbp'] ?? 2).toString()) ?? 2.0;
     _baseYearlyPriceGbp = double.tryParse((data['base_yearly_price_gbp'] ?? 20).toString()) ?? 20.0;
+    if (data['payment_routing_mode'] != null) {
+      final rm = data['payment_routing_mode'].toString().trim().toLowerCase();
+      if (rm == 'hybrid' || rm == 'revenuecat' || rm == 'stripe') {
+        _paymentRoutingMode = rm;
+      }
+    }
     _stripeEnabled = data['stripe_enabled'] != false && data['stripe_enabled'] != 'false';
     if (data['stripe_publishable_key'] != null) {
       _stripePublishableKey = data['stripe_publishable_key'].toString();
@@ -285,6 +327,39 @@ class MonetizationService extends ChangeNotifier {
     }
     if (data['stripe_currency'] != null) {
       _stripeCurrency = data['stripe_currency'].toString();
+    }
+    _revenuecatEnabled = data['revenuecat_enabled'] != false && data['revenuecat_enabled'] != 'false';
+    _revenuecatConfigured = data['revenuecat_configured'] == true || data['revenuecat_configured'] == 'true';
+    if (data['revenuecat_ios_api_key'] != null) {
+      _revenuecatIosApiKey = data['revenuecat_ios_api_key'].toString().trim();
+    }
+    if (data['revenuecat_android_api_key'] != null) {
+      _revenuecatAndroidApiKey = data['revenuecat_android_api_key'].toString().trim();
+    }
+    if (data['revenuecat_stripe_public_key'] != null) {
+      _revenuecatStripePublicKey = data['revenuecat_stripe_public_key'].toString().trim();
+    }
+    if (data['revenuecat_entitlement_id'] != null && data['revenuecat_entitlement_id'].toString().trim().isNotEmpty) {
+      _revenuecatEntitlementId = data['revenuecat_entitlement_id'].toString().trim();
+    }
+    if (data['revenuecat_offering_id'] != null && data['revenuecat_offering_id'].toString().trim().isNotEmpty) {
+      _revenuecatOfferingId = data['revenuecat_offering_id'].toString().trim();
+    }
+    if (data['revenuecat_monthly_product_id'] != null && data['revenuecat_monthly_product_id'].toString().trim().isNotEmpty) {
+      _revenuecatMonthlyProductId = data['revenuecat_monthly_product_id'].toString().trim();
+    }
+    if (data['revenuecat_yearly_product_id'] != null && data['revenuecat_yearly_product_id'].toString().trim().isNotEmpty) {
+      _revenuecatYearlyProductId = data['revenuecat_yearly_product_id'].toString().trim();
+    }
+
+    if (hasPlatformRevenueCatKey && _revenuecatEnabled) {
+      unawaited(
+        RevenueCatService().ensureConfigured(
+          iosApiKey: _revenuecatIosApiKey,
+          androidApiKey: _revenuecatAndroidApiKey,
+          monetization: this,
+        ),
+      );
     }
     if (data['detected_country'] != null) {
       _detectedCountryCode = data['detected_country'].toString();
@@ -508,6 +583,70 @@ class MonetizationService extends ChangeNotifier {
       };
     }
     return {'status': false, 'message': 'Unable to verify Stripe payment.'};
+  }
+
+  /// Verifies a RevenueCat native In-App Purchase or restored entitlement with the backend.
+  Future<Map<String, dynamic>> verifyRevenueCatPurchase({
+    String? appUserId,
+    required String productIdentifier,
+    String billingCycle = 'monthly',
+    String? entitlementId,
+    String? expiresDate,
+    String? purchaseDate,
+    String? transactionId,
+    String? store,
+    String? currency,
+    double? price,
+    bool entitlementActive = true,
+  }) async {
+    final authHeader = await _getAuthHeader();
+    if (authHeader.isEmpty) {
+      return {
+        'status': false,
+        'message': 'Please log in to verify your subscription.',
+      };
+    }
+
+    try {
+      final response = await http
+          .post(
+            Uri.parse('$_baseUrl/api/monetization/revenuecat/verify'),
+            headers: {
+              'Authorization': authHeader,
+              'Content-Type': 'application/json',
+            },
+            body: jsonEncode({
+              if (appUserId != null) 'appUserId': appUserId,
+              'productIdentifier': productIdentifier,
+              'billingCycle': billingCycle,
+              'entitlementId': entitlementId ?? _revenuecatEntitlementId,
+              if (expiresDate != null) 'expiresDate': expiresDate,
+              if (purchaseDate != null) 'purchaseDate': purchaseDate,
+              if (transactionId != null) 'transactionId': transactionId,
+              if (store != null) 'store': store,
+              'currency': currency ?? _detectedCurrency,
+              if (price != null) 'price': price,
+              'entitlementActive': entitlementActive,
+            }),
+          )
+          .timeout(const Duration(seconds: 12));
+
+      final data = jsonDecode(response.body);
+      if (data is Map<String, dynamic>) {
+        if (data['status'] == true) {
+          _applyConfigMap(data, notify: true);
+          final prefs = await SharedPreferences.getInstance();
+          await prefs.setString('monetization_config_cache', jsonEncode(data));
+        }
+        return data;
+      }
+    } catch (e) {
+      return {
+        'status': false,
+        'message': 'Error verifying RevenueCat purchase: $e',
+      };
+    }
+    return {'status': false, 'message': 'Unable to verify RevenueCat purchase.'};
   }
 
   /// Sends a subscription activation request to the Support Team / Admin Panel.

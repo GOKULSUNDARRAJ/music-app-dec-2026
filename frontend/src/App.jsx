@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import api, { setAuthToken } from './api';
 import MonetizationSettings from './MonetizationSettings';
+import PaymentGatewayAdmin from './PaymentGatewayAdmin';
 import ListenTogetherAdmin from './ListenTogetherAdmin';
 
-const TABS = ['Dashboard', 'Release Config', 'Monetization', 'Listen Together', 'Sections', 'Categories', 'AI Playlist', 'All Songs', 'Advanced Bulk', 'Attributes', 'Lyrics', 'Menu', 'Users', 'Ads'];
+const TABS = ['Dashboard', 'Release Config', 'Monetization', 'Payment Gateway', 'Listen Together', 'Sections', 'Categories', 'AI Playlist', 'All Songs', 'Advanced Bulk', 'Attributes', 'Lyrics', 'Menu', 'Users', 'Ads'];
 const formatEntityId = (prefix, id) => `${prefix}_${String(id).padStart(3, '0')}`;
 
 function DualScrollContainer({ children, className = "table-container", style = {}, minWidth = 1600 }) {
@@ -847,6 +848,8 @@ function App() {
             <span style={{ fontSize: '1.2rem' }}>
               {tab === 'Dashboard' && '📊'}
               {tab === 'Release Config' && '🛡️'}
+              {tab === 'Monetization' && '💰'}
+              {tab === 'Payment Gateway' && '💳'}
               {tab === 'Sections' && '🗂️'}
               {tab === 'Categories' && '📂'}
               {tab === 'Listen Together' && '🎧'}
@@ -908,7 +911,8 @@ function App() {
         )}
         {activeTab === 'Dashboard' && <Dashboard refreshKey={refreshKey} contentType={contentType} onDataChange={onDataChange} onOpenReleaseConfig={() => setActiveTab('Release Config')} />}
         {activeTab === 'Release Config' && <AppReleaseConfig onDataChange={onDataChange} />}
-        {activeTab === 'Monetization' && <MonetizationSettings onDataChange={onDataChange} />}
+        {activeTab === 'Monetization' && <MonetizationSettings onDataChange={onDataChange} onOpenPaymentGateway={() => setActiveTab('Payment Gateway')} />}
+        {activeTab === 'Payment Gateway' && <PaymentGatewayAdmin onDataChange={onDataChange} onOpenMonetization={() => setActiveTab('Monetization')} />}
         {activeTab === 'Listen Together' && <ListenTogetherAdmin onDataChange={onDataChange} />}
         {activeTab === 'Sections' && <Sections onDataChange={onDataChange} contentType={contentType} onViewCategories={(sid) => { setInitialSectionFilter(sid); setInitialFormSection(''); setActiveTab('Categories'); }} />}
         {activeTab === 'Categories' && <Categories onDataChange={onDataChange} contentType={contentType} initialSectionFilter={initialSectionFilter} clearInitialSectionFilter={() => setInitialSectionFilter('')} initialFormSection={initialFormSection} />}

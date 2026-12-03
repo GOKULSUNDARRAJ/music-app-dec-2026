@@ -1,6 +1,8 @@
 const express = require('express');
 const adminController = require('../controllers/adminController');
 const menuController = require('../controllers/menuController');
+const monetizationController = require('../controllers/monetizationController');
+const collabAdminController = require('../controllers/collabAdminController');
 const { requireAdminAuth } = require('../middleware/authMiddleware');
 const multer = require('multer');
 const path = require('path');
@@ -87,6 +89,7 @@ router.delete('/section/:id', requireAdminAuth, adminController.deleteSection);
 router.post('/category', requireAdminAuth, upload.single('image'), adminController.createCategory);
 router.get('/categories', requireAdminAuth, adminController.getCategories);
 router.put('/category/:id', requireAdminAuth, upload.single('image'), adminController.updateCategory);
+router.get('/category/:id/songs', requireAdminAuth, adminController.getCategorySongs);
 router.put('/category/:id/songs', requireAdminAuth, adminController.updateCategorySongs);
 router.delete('/category/:id', requireAdminAuth, adminController.deleteCategory);
 
@@ -111,7 +114,52 @@ router.delete('/menu/:id', requireAdminAuth, menuController.deleteMenuItem);
 
 
 router.get('/users', requireAdminAuth, adminController.getUsers);
-
 router.delete('/user/:id', requireAdminAuth, adminController.deleteUser);
+
+// Editorial Shelves
+router.get('/editorial-shelves', requireAdminAuth, adminController.getEditorialShelves);
+router.post('/editorial-shelf', requireAdminAuth, adminController.createEditorialShelf);
+router.put('/editorial-shelf/:id', requireAdminAuth, adminController.updateEditorialShelf);
+router.delete('/editorial-shelf/:id', requireAdminAuth, adminController.deleteEditorialShelf);
+
+// AI Playlist Generator
+router.post('/ai-playlist/curate', requireAdminAuth, adminController.curateAiPlaylist);
+router.post('/ai-playlist/create', requireAdminAuth, adminController.createAiPlaylist);
+router.get('/ai-playlist/schedule-config', requireAdminAuth, adminController.getAiPlaylistScheduleConfig);
+router.put('/ai-playlist/schedule-config', requireAdminAuth, adminController.updateAiPlaylistScheduleConfig);
+router.post('/ai-playlist/batch-generate', requireAdminAuth, adminController.generateBatchAiPlaylists);
+router.post('/ai-playlist/generate-cover', requireAdminAuth, adminController.generateAiPlaylistCover);
+router.get('/ai-playlist/history', requireAdminAuth, adminController.getAiPlaylistHistory);
+router.delete('/ai-playlist/:id', requireAdminAuth, adminController.deleteAiPlaylist);
+
+// App Release Configuration (Pre-Release Mode vs Play Store Release Mode)
+router.get('/release-config', requireAdminAuth, adminController.getReleaseConfig);
+router.put('/release-config', requireAdminAuth, adminController.updateReleaseConfig);
+router.post('/release-config/upload-song', requireAdminAuth, upload.array('files'), adminController.uploadLicensedSong);
+router.post('/release-config/reset-defaults', requireAdminAuth, adminController.resetDefaultLicensedSongs);
+
+// Monetization Mode & Subscription Management
+router.get('/monetization/settings', requireAdminAuth, monetizationController.adminGetMonetizationOverview);
+router.put('/monetization/mode', requireAdminAuth, monetizationController.adminUpdateMonetizationMode);
+router.post('/monetization/mode', requireAdminAuth, monetizationController.adminUpdateMonetizationMode);
+router.post('/monetization/plans', requireAdminAuth, monetizationController.adminCreatePlan);
+router.put('/monetization/plans/:id', requireAdminAuth, monetizationController.adminUpdatePlan);
+router.delete('/monetization/plans/:id', requireAdminAuth, monetizationController.adminDeletePlan);
+router.put('/monetization/subscriptions/:id', requireAdminAuth, monetizationController.adminUpdateSubscription);
+router.post('/monetization/users/:userId/subscription', requireAdminAuth, monetizationController.adminManageUserSubscription);
+
+// Payment Gateway (RevenueCat + Stripe UK) Admin Configuration & Diagnostics
+router.get('/payment-gateway', requireAdminAuth, monetizationController.adminGetPaymentGatewaySettings);
+router.put('/payment-gateway', requireAdminAuth, monetizationController.adminUpdatePaymentGatewaySettings);
+router.post('/payment-gateway', requireAdminAuth, monetizationController.adminUpdatePaymentGatewaySettings);
+router.post('/payment-gateway/test', requireAdminAuth, monetizationController.adminTestStripeConnection);
+router.post('/payment-gateway/test-revenuecat', requireAdminAuth, monetizationController.adminTestRevenueCatConnection);
+
+// Collaborative Playlists & Listen Together Admin Controls
+router.get('/collab/overview', requireAdminAuth, collabAdminController.getOverview);
+router.put('/collab/settings', requireAdminAuth, collabAdminController.updateSettings);
+router.post('/collab/sessions/:sessionId/end', requireAdminAuth, collabAdminController.endActiveSession);
+router.put('/collab/playlists/:id/toggle-disable', requireAdminAuth, collabAdminController.toggleDisablePlaylist);
+router.put('/collab/reports/:id', requireAdminAuth, collabAdminController.moderateReport);
 
 module.exports = router;
