@@ -22,6 +22,11 @@ const User = sequelize.define('User', {
     allowNull: true,
     unique: true
   },
+  userImage: {
+    type: DataTypes.STRING(500),
+    allowNull: true,
+    defaultValue: ''
+  },
   userPassword: {
     type: DataTypes.STRING(255),
     allowNull: true,
@@ -66,6 +71,21 @@ const User = sequelize.define('User', {
     type: DataTypes.BOOLEAN,
     allowNull: false,
     defaultValue: false
+  },
+  subscription_status: {
+    type: DataTypes.STRING(30),
+    allowNull: false,
+    defaultValue: 'free'
+  },
+  subscription_expiry_date: {
+    type: DataTypes.DATE,
+    allowNull: true,
+    defaultValue: null
+  },
+  subscription_plan_id: {
+    type: DataTypes.INTEGER,
+    allowNull: true,
+    defaultValue: null
   }
 }, {
   tableName: 'users',

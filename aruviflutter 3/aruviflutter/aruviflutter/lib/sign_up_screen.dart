@@ -555,6 +555,7 @@ class _SignUpScreenState extends State<SignUpScreen> {
     if (resp['userMobile'] != null && resp['userMobile'].toString().isNotEmpty) {
       await prefs.setString('userMobile', resp['userMobile'].toString());
     }
+    await prefs.setString('userImage', (resp['userImage'] ?? '').toString());
     final String savedCountryIso = (resp['userCountryId'] ?? _selectedCountry.iso).toString();
     final String savedCountryCode = (resp['userCountryCode'] ?? _selectedCountry.dialCode).toString();
     if (savedCountryIso.isNotEmpty) {

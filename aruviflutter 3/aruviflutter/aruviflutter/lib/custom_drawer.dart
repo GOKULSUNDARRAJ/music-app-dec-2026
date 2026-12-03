@@ -1,11 +1,14 @@
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'splash_screen.dart';
 import 'color_utils.dart';
+import 'edit_profile_screen.dart';
 import 'recently_played_playlists_screen.dart';
 import 'settings_screen.dart';
 import 'privacy_policy_screen.dart';
 import 'services/audio_service.dart';
+import 'services/user_profile_service.dart';
 
 class CustomDrawer extends StatefulWidget {
   const CustomDrawer({super.key});
@@ -15,22 +18,41 @@ class CustomDrawer extends StatefulWidget {
 }
 
 class _CustomDrawerState extends State<CustomDrawer> {
-  String _userName = 'User name';
+  final UserProfileService _profileService = UserProfileService();
 
   @override
   void initState() {
     super.initState();
+    _profileService.addListener(_onProfileChanged);
     _loadUserData();
   }
 
+  void _onProfileChanged() {
+    if (mounted) {
+      setState(() {});
+    }
+  }
+
   Future<void> _loadUserData() async {
-    final prefs = await SharedPreferences.getInstance();
-    setState(() {
-      _userName = prefs.getString('userName') ?? '';
-      if (_userName.isEmpty) {
-        _userName = 'User';
-      }
-    });
+    await _profileService.loadFromPrefs();
+    await _profileService.syncFromBackend();
+  }
+
+  @override
+  void dispose() {
+    _profileService.removeListener(_onProfileChanged);
+    super.dispose();
+  }
+
+  void _openViewProfile() {
+    final navigator = Navigator.of(context);
+    navigator.pop();
+    navigator.push(
+      MaterialPageRoute(
+        fullscreenDialog: true,
+        builder: (_) => const EditProfileScreen(),
+      ),
+    );
   }
 
   Future<void> _logout() async {
@@ -59,7 +81,8 @@ class _CustomDrawerState extends State<CustomDrawer> {
 
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove('access_token');
-    
+    await _profileService.clearOnLogout();
+
     // Stop any playing audio
     final audioService = AudioService();
     if (audioService.isPlaying || audioService.isAdPlaying) {
@@ -74,57 +97,70 @@ class _CustomDrawerState extends State<CustomDrawer> {
 
   @override
   Widget build(BuildContext context) {
+    final userName = _profileService.userName;
+    final userImage = _profileService.userImage;
+
     return Drawer(
-      backgroundColor: const Color(0xFF181A20), // Match the dark app background
+      backgroundColor: const Color(0xFF181A20),
       child: SafeArea(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            // Header
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 20.0, vertical: 20.0),
-              child: Row(
-                children: [
-                  CircleAvatar(
-                    radius: 28,
-                    backgroundColor: getAvatarColor(_userName),
-                    child: Text(
-                      _userName.isNotEmpty ? _userName[0].toUpperCase() : 'U',
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 24,
-                        fontWeight: FontWeight.bold,
+            // Tappable Profile Header -> Opens Edit Profile screen
+            InkWell(
+              onTap: _openViewProfile,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 20.0, vertical: 20.0),
+                child: Row(
+                  children: [
+                    CircleAvatar(
+                      radius: 28,
+                      backgroundColor: getAvatarColor(userName),
+                      backgroundImage: userImage.isNotEmpty
+                          ? CachedNetworkImageProvider(userImage)
+                          : null,
+                      child: userImage.isEmpty
+                          ? Text(
+                              userName.isNotEmpty ? userName[0].toUpperCase() : 'U',
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 24,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            )
+                          : null,
+                    ),
+                    const SizedBox(width: 16),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            userName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 18,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          const Text(
+                            'View profile',
+                            style: TextStyle(
+                              color: Colors.white70,
+                              fontSize: 13,
+                            ),
+                          ),
+                        ],
                       ),
                     ),
-                  ),
-                  const SizedBox(width: 16),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          _userName,
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 18,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                        const SizedBox(height: 4),
-                        const Text(
-                          'View profile',
-                          style: TextStyle(
-                            color: Colors.white70,
-                            fontSize: 13,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
-            
+
             Divider(color: Colors.grey[850], thickness: 1, height: 1),
             const SizedBox(height: 10),
 
@@ -138,7 +174,7 @@ class _CustomDrawerState extends State<CustomDrawer> {
               },
             ),
             _buildDrawerItem(
-              icon: Icons.campaign_outlined, // Megaphone
+              icon: Icons.campaign_outlined,
               title: 'Your Updates',
               onTap: () {},
             ),
@@ -158,9 +194,12 @@ class _CustomDrawerState extends State<CustomDrawer> {
                 Navigator.push(context, MaterialPageRoute(builder: (_) => const PrivacyPolicyScreen()));
               },
             ),
-            
+
             const Spacer(),
-            
+
+            Divider(color: Colors.grey[850], thickness: 1, height: 1),
+            const SizedBox(height: 6),
+
             // Logout
             _buildDrawerItem(
               icon: Icons.logout,
@@ -169,7 +208,7 @@ class _CustomDrawerState extends State<CustomDrawer> {
               iconColor: Colors.redAccent,
               textColor: Colors.redAccent,
             ),
-            const SizedBox(height: 20),
+            const SizedBox(height: 16),
           ],
         ),
       ),

@@ -54,6 +54,32 @@ const collabImageStorage = process.env.FIREBASE_PROJECT_ID
 
 const uploadCover = multer({ storage: collabImageStorage });
 
+const profileImageStorage = process.env.FIREBASE_PROJECT_ID
+  ? FirebaseStorage({
+      bucketName: process.env.FIREBASE_STORAGE_BUCKET,
+      credentials: admin.cert({
+        projectId: process.env.FIREBASE_PROJECT_ID,
+        clientEmail: process.env.FIREBASE_CLIENT_EMAIL,
+        privateKey: process.env.FIREBASE_PRIVATE_KEY?.replace(/\\n/g, '\n')
+      }),
+      public: true,
+      namePrefix: 'music_app_profile_images/',
+      hooks: {
+        beforeUpload: (req, file) => {
+          file.originalname =
+            Date.now() + '-' + Math.round(Math.random() * 1e9) + path.extname(file.originalname || '.jpg');
+        }
+      }
+    })
+  : multer.diskStorage({
+      destination: (req, file, cb) => cb(null, uploadDir),
+      filename: (req, file, cb) => {
+        cb(null, 'profile-' + Date.now() + '-' + Math.round(Math.random() * 1e6) + (path.extname(file.originalname) || '.jpg'));
+      }
+    });
+
+const uploadProfileImage = multer({ storage: profileImageStorage });
+
 // Smart middleware: supports both multipart/form-data AND raw JSON
 const formParser = multer().none();
 const smartParser = (req, res, next) => {
@@ -72,6 +98,14 @@ const smartCoverParser = (req, res, next) => {
   return next();
 };
 
+const smartProfileParser = (req, res, next) => {
+  const ct = req.headers['content-type'] || '';
+  if (ct.includes('multipart/form-data')) {
+    return uploadProfileImage.single('image')(req, res, next);
+  }
+  return next();
+};
+
 // ── Public routes ─────────────────────────────────────────────────────────────
 router.all('/checkEmail', smartParser, userController.checkEmail);
 router.post('/checkRegister', smartParser, userController.checkRegister);
@@ -83,7 +117,8 @@ router.all('/getTermsAndConditions', userController.getTermsAndConditions);
 
 // ── Protected routes ──────────────────────────────────────────────────────────
 router.get('/profile', requireUserAuth, userController.getProfile);
-router.put('/profile', requireUserAuth, userController.updateProfile);
+router.put('/profile', requireUserAuth, smartProfileParser, userController.updateProfile);
+router.post('/profile', requireUserAuth, smartProfileParser, userController.updateProfile);
 router.post('/secure/numberVerification', requireUserAuth, smartParser, userController.numberVerification);
 router.post('/verifyOtp', requireUserAuth, smartParser, userController.numberVerification);
 router.post('/resendVerificationCode', requireUserAuth, userController.resendVerificationCode);

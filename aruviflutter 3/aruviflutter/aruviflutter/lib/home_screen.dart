@@ -6,11 +6,13 @@ import 'tabs/home_devotional_tab.dart';
 import 'tabs/dynamic_tab.dart';
 
 import 'dart:convert';
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'models/top_nav_item.dart';
 import 'scanner_screen.dart';
 import 'color_utils.dart';
+import 'services/user_profile_service.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -99,13 +101,15 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin, 
   }
 
   Future<void> _loadUser() async {
-    final prefs = await SharedPreferences.getInstance();
+    await UserProfileService().loadFromPrefs();
     if (!mounted) return;
     setState(() {
-      _userName = prefs.getString('userName') ?? '';
-      if (_userName.isEmpty) {
-        _userName = 'User';
-      }
+      _userName = UserProfileService().userName;
+    });
+    await UserProfileService().syncFromBackend();
+    if (!mounted) return;
+    setState(() {
+      _userName = UserProfileService().userName;
     });
   }
 
@@ -187,13 +191,30 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin, 
               onTap: () {
                 context.findRootAncestorStateOfType<ScaffoldState>()?.openDrawer();
               },
-              child: CircleAvatar(
-                radius: 16,
-                backgroundColor: getAvatarColor(_userName),
-                child: Text(
-                  _userName.isNotEmpty ? _userName[0].toUpperCase() : 'U',
-                  style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold),
-                ),
+              child: AnimatedBuilder(
+                animation: UserProfileService(),
+                builder: (context, _) {
+                  final profile = UserProfileService();
+                  final displayName = profile.isLoaded ? profile.userName : _userName;
+                  final displayImage = profile.userImage;
+                  return CircleAvatar(
+                    radius: 16,
+                    backgroundColor: getAvatarColor(displayName),
+                    backgroundImage: displayImage.isNotEmpty
+                        ? CachedNetworkImageProvider(displayImage)
+                        : null,
+                    child: displayImage.isEmpty
+                        ? Text(
+                            displayName.isNotEmpty ? displayName[0].toUpperCase() : 'U',
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 16,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          )
+                        : null,
+                  );
+                },
               ),
             ),
             const SizedBox(width: 12),

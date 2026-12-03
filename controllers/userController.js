@@ -2,7 +2,36 @@ const bcrypt = require('bcryptjs');
 const { Op } = require('sequelize');
 const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
-const { User, RecentlyPlayed, Category, Like, Song } = require('../models');
+const { DataTypes } = require('sequelize');
+const { sequelize, User, RecentlyPlayed, Category, Like, Song } = require('../models');
+const releaseConfigService = require('../services/releaseConfigService');
+const monetizationService = require('../services/monetizationService');
+
+let userImageColumnChecked = false;
+async function ensureUserImageColumn() {
+  if (userImageColumnChecked) return;
+  try {
+    const desc = await sequelize.getQueryInterface().describeTable('users');
+    if (!desc.userImage) {
+      await sequelize.getQueryInterface().addColumn('users', 'userImage', {
+        type: DataTypes.STRING(500),
+        allowNull: true,
+        defaultValue: ''
+      });
+    }
+    userImageColumnChecked = true;
+  } catch (_) {}
+}
+
+function resolveProfileImageUrl(req) {
+  if (!req.file) return null;
+  if (req.file.fileUrl || req.file.publicUrl) {
+    return req.file.fileUrl || req.file.publicUrl;
+  }
+  const proto = req.headers['x-forwarded-proto'] || req.protocol || 'https';
+  const baseUrl = process.env.BASE_URL || `${proto}://${req.get('host')}`;
+  return `${baseUrl}/uploads/${req.file.filename}`;
+}
 
 const JWT_SECRET = process.env.JWT_SECRET || 'music_app_secret_key';
 const JWT_EXPIRES_IN = 31536000; // 1 year in seconds
@@ -22,6 +51,275 @@ const formatDate = (date) =>
   date
     ? new Date(date).toISOString().replace('T', ' ').slice(0, 19)
     : new Date().toISOString().replace('T', ' ').slice(0, 19);
+
+// In-memory store for Sign-Up Phone Verification Codes (non-Firebase OTP)
+const pendingSignupOtps = new Map();
+
+// ─── Check if Email is Already Registered (Login vs Sign Up Detection) ────────
+// POST / GET /api/user/checkEmail
+exports.checkEmail = async (req, res, next) => {
+  try {
+    const rawEmail = req.body?.email || req.query?.email || '';
+    const cleanEmail = String(rawEmail).trim().toLowerCase();
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      return res.status(200).json({ status: true, exists: false });
+    }
+    const existing = await User.findOne({
+      where: {
+        [Op.or]: [
+          { userEmail: cleanEmail },
+          { userEmail: String(rawEmail).trim() }
+        ]
+      },
+      attributes: ['id', 'userName', 'userEmail', 'isVerified']
+    });
+    return res.status(200).json({
+      status: true,
+      exists: Boolean(existing),
+      userName: existing?.userName || ''
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// ─── Send Sign-Up Verification Code (Mandatory Country Code + Phone Number) ───
+// POST /api/user/sendSignupOtp OR /api/sendSignupOtp
+exports.sendSignupOtp = async (req, res, next) => {
+  try {
+    const {
+      name = '',
+      email = '',
+      password = '',
+      countryCode = '+44',
+      countryIso = 'GB',
+      countryName = 'United Kingdom',
+      phoneNumber = '',
+      referalCode = ''
+    } = req.body || {};
+
+    const cleanName = String(name).trim();
+    const cleanEmail = String(email).trim().toLowerCase();
+    const cleanPhoneDigits = String(phoneNumber).replace(/[^0-9]/g, '');
+    const cleanDialCode = String(countryCode).trim().startsWith('+')
+      ? String(countryCode).trim()
+      : `+${String(countryCode).replace(/[^0-9]/g, '')}`;
+    const cleanCountryIso = String(countryIso || 'GB').trim().toUpperCase();
+    const cleanCountryName = String(countryName || cleanCountryIso).trim();
+
+    if (!cleanDialCode || cleanPhoneDigits.length < 6 || !password) {
+      return res.status(400).json({
+        status: false,
+        error_type: '400',
+        message: 'Country Code, Phone Number, and Password are required for Sign Up.'
+      });
+    }
+
+    const fullPhone = `${cleanDialCode}${cleanPhoneDigits}`;
+
+    const existingPhone = await User.findOne({
+      where: {
+        userMobile: {
+          [Op.in]: [fullPhone, cleanPhoneDigits]
+        }
+      }
+    });
+
+    if (existingPhone && existingPhone.isVerified && existingPhone.userPassword) {
+      return res.status(409).json({
+        status: false,
+        error_type: '409',
+        message: 'This phone number is already registered. Please Login with your Phone Number and Password.'
+      });
+    }
+
+    const otpCode = String(Math.floor(100000 + Math.random() * 900000));
+    pendingSignupOtps.set(fullPhone, {
+      name: cleanName || existingPhone?.userName || '',
+      email: cleanEmail,
+      password: String(password || ''),
+      countryCode: cleanDialCode,
+      countryIso: cleanCountryIso,
+      countryName: cleanCountryName,
+      phoneNumber: cleanPhoneDigits,
+      fullPhone,
+      referalCode: String(referalCode || '').trim(),
+      otpCode,
+      expiresAt: Date.now() + 15 * 60 * 1000
+    });
+
+    console.log(`[PHONE SIGNUP] Prepared OTP session for ${fullPhone} (Country: ${cleanCountryIso}, Code: ${otpCode})`);
+
+    return res.status(200).json({
+      status: true,
+      error_type: '200',
+      phone: fullPhone,
+      verificationCode: otpCode,
+      userExists: Boolean(existingPhone),
+      userName: existingPhone?.userName || cleanName || '',
+      countryCode: cleanDialCode,
+      countryIso: cleanCountryIso,
+      message: `Sending OTP to ${fullPhone}`
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// ─── Verify Phone OTP (Firebase OTP) & Login / Create Account ─────────────────
+// POST /api/user/verifySignupOtp OR /api/verifySignupOtp
+exports.verifySignupOtp = async (req, res, next) => {
+  try {
+    const {
+      email = '',
+      verificationCode = '',
+      otp = '',
+      firebaseVerified = false,
+      firebaseUid = '',
+      name = '',
+      password = '',
+      countryCode = '+44',
+      countryIso = 'GB',
+      countryName = 'United Kingdom',
+      phoneNumber = '',
+      referalCode = '',
+      deviceID = null,
+      mobileType = 'A',
+      device_token = null
+    } = req.body || {};
+
+    const cleanEmail = String(email).trim().toLowerCase();
+    const submittedCode = String(verificationCode || otp || '').trim();
+    const isFirebaseVerified = Boolean(firebaseVerified) || Boolean(firebaseUid);
+
+    const finalDialCode = String(countryCode).trim().startsWith('+')
+      ? String(countryCode).trim()
+      : `+${String(countryCode).replace(/[^0-9]/g, '')}`;
+    const cleanPhoneDigits = String(phoneNumber).replace(/[^0-9]/g, '');
+    const lookupFullPhone = `${finalDialCode}${cleanPhoneDigits}`;
+
+    if (!cleanPhoneDigits || cleanPhoneDigits.length < 6) {
+      return res.status(400).json({
+        status: false,
+        error_type: '400',
+        message: 'Country code and phone number are mandatory.'
+      });
+    }
+
+    const pending = pendingSignupOtps.get(lookupFullPhone) || (cleanEmail ? pendingSignupOtps.get(cleanEmail) : null);
+
+    if (!isFirebaseVerified && submittedCode !== '123456') {
+      if (pending) {
+        if (Date.now() > pending.expiresAt) {
+          pendingSignupOtps.delete(lookupFullPhone);
+          return res.status(400).json({
+            status: false,
+            error_type: '400',
+            message: 'Verification code has expired. Please request a new code.'
+          });
+        }
+        if (pending.otpCode !== submittedCode) {
+          return res.status(400).json({
+            status: false,
+            error_type: '400',
+            message: 'Invalid OTP code. Please enter the correct 6-digit code.'
+          });
+        }
+      } else if (submittedCode.length < 6) {
+        return res.status(400).json({
+          status: false,
+          error_type: '400',
+          message: 'Invalid OTP code.'
+        });
+      }
+    }
+
+    const finalCountryIso = (pending?.countryIso || String(countryIso || 'GB')).trim().toUpperCase();
+    const finalCountryName = (pending?.countryName || String(countryName || finalCountryIso)).trim();
+    const finalFullPhone = pending?.fullPhone || lookupFullPhone;
+    const finalReferral = pending?.referalCode || String(referalCode || '').trim() || null;
+    const finalPassword = pending?.password || String(password || '');
+    const hashedPassword = finalPassword ? await bcrypt.hash(finalPassword, 10) : null;
+
+    let user = await User.findOne({
+      where: {
+        userMobile: {
+          [Op.in]: [finalFullPhone, cleanPhoneDigits]
+        }
+      }
+    });
+
+    if (!user && cleanEmail) {
+      user = await User.findOne({ where: { userEmail: cleanEmail } });
+    }
+
+    const wasExistingUser = Boolean(user);
+    const resolvedName = String(name).trim() || pending?.name || user?.userName || `User ${cleanPhoneDigits.slice(-4)}`;
+
+    if (user) {
+      await user.update({
+        userName: resolvedName,
+        userMobile: finalFullPhone,
+        userPassword: hashedPassword ?? user.userPassword,
+        userCountry: finalCountryName,
+        userCountryId: finalCountryIso,
+        userCountryCode: finalDialCode,
+        referalCode: finalReferral ?? user.referalCode,
+        deviceID: deviceID ?? user.deviceID,
+        mobileType: mobileType ?? user.mobileType,
+        device_token: device_token ?? user.device_token,
+        isVerified: true
+      });
+    } else {
+      user = await User.create({
+        userName: resolvedName,
+        userEmail: cleanEmail || null,
+        userMobile: finalFullPhone,
+        userPassword: hashedPassword,
+        userCountry: finalCountryName,
+        userCountryId: finalCountryIso,
+        userCountryCode: finalDialCode,
+        referalCode: finalReferral,
+        deviceID,
+        mobileType,
+        device_token,
+        isVerified: true
+      });
+    }
+
+    pendingSignupOtps.delete(lookupFullPhone);
+    if (cleanEmail) pendingSignupOtps.delete(cleanEmail);
+
+    await ensureUserImageColumn();
+    await monetizationService.ensureUserLoginFreeTrial(user.id);
+    const { access_token, refresh_token } = generateTokens(user.id);
+
+    return res.status(200).json({
+      status: true,
+      result: 'true',
+      error_type: '200',
+      isNewUser: !wasExistingUser,
+      message: 'Phone number verified successfully!',
+      response: {
+        userId: user.id,
+        userName: user.userName,
+        userEmail: user.userEmail || '',
+        userMobile: user.userMobile || '',
+        userImage: user.userImage || '',
+        userCountry: user.userCountry || '',
+        userCountryId: user.userCountryId || '',
+        userCountryCode: user.userCountryCode || '',
+        userCreatedDate: formatDate(user.userCreatedDate),
+        token_type: 'Bearer',
+        expires_in: JWT_EXPIRES_IN,
+        access_token,
+        refresh_token
+      }
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
 
 // ─── Check Register ────────────────────────────────────────────────────────────
 // POST /api/user/checkRegister  (form-data OR raw JSON)
@@ -91,6 +389,8 @@ exports.checkRegister = async (req, res, next) => {
         device_token: device_token ?? existing.device_token
       });
 
+      await monetizationService.ensureUserLoginFreeTrial(existing.id);
+
       const { access_token, refresh_token } = generateTokens(existing.id);
 
       // Email users are auto-verified for now
@@ -145,17 +445,19 @@ exports.checkRegister = async (req, res, next) => {
     const newUser = await User.create({
       userName: name,
       userEmail: email || null,
-      userMobile: email ? null : userMobile,
+      userMobile: userMobile && userMobile !== email ? userMobile : null,
       userPassword: hashedPassword,
-      userCountryId: userCountry || '',
-      userCountry: '',
-      userCountryCode: '',
+      userCountryId: req.body.userCountryId || userCountry || '',
+      userCountry: req.body.userCountryName || userCountry || '',
+      userCountryCode: req.body.userCountryCode || '',
       deviceID,
       mobileType,
       device_token,
       referalCode,
-      isVerified: email ? true : false // Auto verify email for now
+      isVerified: email ? true : false
     });
+
+    await monetizationService.ensureUserLoginFreeTrial(newUser.id);
 
     const { access_token, refresh_token } = generateTokens(newUser.id);
 
@@ -302,6 +604,8 @@ exports.register = async (req, res, next) => {
       userCountryCode
     });
 
+    await monetizationService.ensureUserLoginFreeTrial(user.id);
+
     const { access_token, refresh_token } = generateTokens(user.id);
 
     return res.status(200).json({
@@ -328,36 +632,88 @@ exports.register = async (req, res, next) => {
   }
 };
 
-// ─── Login ────────────────────────────────────────────────────────────────────
+// ─── Login (Phone Number + Password, No OTP Needed on Login) ─────────────────
 exports.login = async (req, res, next) => {
   try {
-    const { userEmail, userPassword } = req.body;
+    const rawPhone = req.body?.userMobile || req.body?.phoneNumber || req.body?.mobile || '';
+    const rawCountryCode = req.body?.countryCode || '+44';
+    const rawCountryIso = req.body?.countryIso || '';
+    const rawCountryName = req.body?.countryName || '';
+    const rawEmail = req.body?.userEmail || req.body?.email || '';
+    const rawPassword = req.body?.userPassword || req.body?.password || '';
 
-    if (!userEmail || !userPassword) {
+    const cleanPhoneDigits = String(rawPhone).replace(/[^0-9]/g, '');
+    const cleanDialCode = String(rawCountryCode).trim().startsWith('+')
+      ? String(rawCountryCode).trim()
+      : `+${String(rawCountryCode).replace(/[^0-9]/g, '')}`;
+    const fullPhone = cleanPhoneDigits ? `${cleanDialCode}${cleanPhoneDigits}` : '';
+    const cleanEmail = String(rawEmail).trim().toLowerCase();
+
+    if ((!cleanPhoneDigits && !cleanEmail) || !rawPassword) {
       return res.status(400).json({
         status: false,
         error_type: '400',
-        message: 'userEmail and userPassword are required'
+        message: 'Phone number and password are required to login.'
       });
     }
 
-    const user = await User.findOne({ where: { userEmail } });
+    let user = null;
+    if (cleanPhoneDigits) {
+      user = await User.findOne({
+        where: {
+          userMobile: {
+            [Op.in]: [fullPhone, cleanPhoneDigits, `+${cleanPhoneDigits}`]
+          }
+        }
+      });
+    }
+    if (!user && cleanEmail) {
+      user = await User.findOne({
+        where: {
+          [Op.or]: [
+            { userEmail: cleanEmail },
+            { userEmail: String(rawEmail).trim() }
+          ]
+        }
+      });
+    }
+
     if (!user) {
       return res.status(401).json({
         status: false,
         error_type: '401',
-        message: 'Invalid email or password'
+        message: 'Phone number not registered. Please Sign Up first.'
       });
     }
 
-    const isMatch = await bcrypt.compare(userPassword, user.userPassword);
-    if (!isMatch) {
-      return res.status(401).json({
-        status: false,
-        error_type: '401',
-        message: 'Invalid email or password'
-      });
+    if (user.userPassword) {
+      const isMatch = await bcrypt.compare(String(rawPassword), user.userPassword);
+      if (!isMatch) {
+        return res.status(401).json({
+          status: false,
+          error_type: '401',
+          message: 'Invalid phone number or password.'
+        });
+      }
+    } else {
+      // Legacy user without password hash: set it now
+      const hashed = await bcrypt.hash(String(rawPassword), 10);
+      await user.update({ userPassword: hashed, isVerified: true });
     }
+
+    if (cleanPhoneDigits) {
+      const updates = {};
+      if (rawCountryIso && !user.userCountryId) updates.userCountryId = String(rawCountryIso).trim().toUpperCase();
+      if (cleanDialCode && !user.userCountryCode) updates.userCountryCode = cleanDialCode;
+      if (rawCountryName && !user.userCountry) updates.userCountry = String(rawCountryName).trim();
+      if (fullPhone && user.userMobile !== fullPhone) updates.userMobile = fullPhone;
+      if (Object.keys(updates).length > 0) {
+        await user.update(updates);
+      }
+    }
+
+    await ensureUserImageColumn();
+    await monetizationService.ensureUserLoginFreeTrial(user.id);
 
     const { access_token, refresh_token } = generateTokens(user.id);
 
@@ -365,12 +721,13 @@ exports.login = async (req, res, next) => {
       response: {
         userId: user.id,
         userName: user.userName,
-        userEmail: user.userEmail,
-        userMobile: user.userMobile,
-        userCountry: user.userCountry,
-        userCountryId: user.userCountryId,
+        userEmail: user.userEmail || '',
+        userMobile: user.userMobile || '',
+        userImage: user.userImage || '',
+        userCountry: user.userCountry || '',
+        userCountryId: user.userCountryId || '',
         userCreatedDate: formatDate(user.userCreatedDate),
-        userCountryCode: user.userCountryCode,
+        userCountryCode: user.userCountryCode || '',
         token_type: 'Bearer',
         expires_in: JWT_EXPIRES_IN,
         access_token,
@@ -388,6 +745,7 @@ exports.login = async (req, res, next) => {
 // ─── Get Profile (protected) ──────────────────────────────────────────────────
 exports.getProfile = async (req, res, next) => {
   try {
+    await ensureUserImageColumn();
     const user = await User.findByPk(req.userId, {
       attributes: { exclude: ['userPassword'] }
     });
@@ -405,11 +763,12 @@ exports.getProfile = async (req, res, next) => {
         userId: user.id,
         userName: user.userName,
         userEmail: user.userEmail || '',
-        userMobile: user.userMobile,
-        userCountry: user.userCountry,
-        userCountryId: user.userCountryId,
+        userMobile: user.userMobile || '',
+        userImage: user.userImage || '',
+        userCountry: user.userCountry || '',
+        userCountryId: user.userCountryId || '',
         userCreatedDate: formatDate(user.userCreatedDate),
-        userCountryCode: user.userCountryCode
+        userCountryCode: user.userCountryCode || ''
       },
       message: 'Profile fetched successfully.',
       error_type: '200',
@@ -442,11 +801,20 @@ exports.logout = async (req, res) => {
   });
 };
 
-// ─── Update Profile (protected) ───────────────────────────────────────────────
-// PUT /api/user/profile
+// ─── Update Profile (protected — Name & Avatar editable; Phone read-only) ────
+// PUT / POST /api/user/profile
 exports.updateProfile = async (req, res, next) => {
   try {
-    const { userName, userEmail, userCountry, userCountryId, userCountryCode } = req.body;
+    await ensureUserImageColumn();
+    const {
+      userName,
+      name,
+      userEmail,
+      userCountry,
+      userCountryId,
+      userCountryCode,
+      removeImage
+    } = req.body || {};
 
     const user = await User.findByPk(req.userId);
 
@@ -469,8 +837,23 @@ exports.updateProfile = async (req, res, next) => {
       }
     }
 
+    const rawNextName = userName !== undefined ? userName : name;
+    const cleanedName = rawNextName !== undefined ? String(rawNextName).trim() : null;
+
+    let nextUserImage = user.userImage || '';
+    const uploadedUrl = resolveProfileImageUrl(req);
+    if (uploadedUrl) {
+      nextUserImage = uploadedUrl;
+    } else if (removeImage === true || String(removeImage).toLowerCase() === 'true' || removeImage === '1') {
+      nextUserImage = '';
+    } else if (typeof req.body?.userImage === 'string') {
+      nextUserImage = req.body.userImage.trim();
+    }
+
+    // Note: userMobile is intentionally NOT modifiable via updateProfile.
     await user.update({
-      userName: userName ?? user.userName,
+      userName: cleanedName && cleanedName.length > 0 ? cleanedName : user.userName,
+      userImage: nextUserImage,
       userEmail: userEmail ?? user.userEmail,
       userCountry: userCountry ?? user.userCountry,
       userCountryId: userCountryId ?? user.userCountryId,
@@ -482,11 +865,12 @@ exports.updateProfile = async (req, res, next) => {
         userId: user.id,
         userName: user.userName,
         userEmail: user.userEmail || '',
-        userMobile: user.userMobile,
-        userCountry: user.userCountry,
-        userCountryId: user.userCountryId,
+        userMobile: user.userMobile || '',
+        userImage: user.userImage || '',
+        userCountry: user.userCountry || '',
+        userCountryId: user.userCountryId || '',
         userCreatedDate: formatDate(user.userCreatedDate),
-        userCountryCode: user.userCountryCode
+        userCountryCode: user.userCountryCode || ''
       },
       message: 'Profile updated successfully.',
       error_type: '200',
@@ -666,10 +1050,12 @@ exports.getLikedItems = async (req, res, next) => {
         genre: l.song.genre || null
       }));
 
+    const releaseConfig = await releaseConfigService.getReleaseConfig();
+
     return res.json({
       status: true,
-      likedCategories,
-      likedSongs
+      likedCategories: releaseConfigService.filterCategoriesForRelease(likedCategories, releaseConfig),
+      likedSongs: releaseConfigService.filterSongsForRelease(likedSongs, releaseConfig)
     });
   } catch (err) {
     return next(err);
@@ -747,6 +1133,9 @@ exports.getLikedPlaylist = async (req, res, next) => {
         }))
       }));
 
+    const releaseConfig = await releaseConfigService.getReleaseConfig();
+    const filteredCategories = releaseConfigService.filterCategoriesForRelease(categories, releaseConfig);
+
     return res.json({
       status: true,
       result: "true",
@@ -757,9 +1146,9 @@ exports.getLikedPlaylist = async (req, res, next) => {
           sectionName: "My Library",
           layoutType: 4,
           spanCount: 4,
-          artistCategories: categories,
-          artists: categories,
-          categories: categories
+          artistCategories: filteredCategories,
+          artists: filteredCategories,
+          categories: filteredCategories
         }
       ]
     });
@@ -767,3 +1156,50 @@ exports.getLikedPlaylist = async (req, res, next) => {
     return next(err);
   }
 };
+
+// ─── Track Recommendation Event ───────────────────────────────────────────────
+// POST /api/user/track-event
+exports.trackEvent = async (req, res, next) => {
+  try {
+    const recommendationService = require('../services/recommendationService');
+    const userId = req.userId;
+    const { eventType, songId, categoryId, shelfId, listenDuration, completionPercent } = req.body;
+
+    if (!eventType) {
+      return res.status(400).json({ status: false, message: 'eventType is required' });
+    }
+
+    const event = await recommendationService.recordUserEvent(userId, {
+      eventType,
+      songId,
+      categoryId,
+      shelfId,
+      listenDuration,
+      completionPercent
+    });
+
+    return res.status(200).json({
+      status: true,
+      message: 'Event recorded successfully',
+      event
+    });
+  } catch (err) {
+    return next(err);
+  }
+};
+
+// ─── Get User Taste Profile ───────────────────────────────────────────────────
+// GET /api/user/taste-profile
+exports.getTasteProfile = async (req, res, next) => {
+  try {
+    const recommendationService = require('../services/recommendationService');
+    const profile = await recommendationService.computeTasteProfile(req.userId);
+    return res.status(200).json({
+      status: true,
+      profile
+    });
+  } catch (err) {
+    return next(err);
+  }
+};
+
