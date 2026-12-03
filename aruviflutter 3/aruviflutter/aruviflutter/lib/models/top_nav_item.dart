@@ -18,6 +18,13 @@ class TopNavItem {
   });
 
   factory TopNavItem.fromJson(Map<String, dynamic> json) {
+    final dynamic rawActive = json['isActive'] ?? json['is_active'] ?? json['active'];
+    final String statusStr = (json['topmenuStatus'] ?? 'Active').toString().toLowerCase();
+    final bool resolvedActive = rawActive is bool
+        ? rawActive
+        : (rawActive != null
+            ? rawActive.toString().toLowerCase() == 'true'
+            : statusStr == 'active');
     return TopNavItem(
       topmenuId: json['topmenuId'] is int ? json['topmenuId'] : int.tryParse(json['topmenuId']?.toString() ?? '0') ?? 0,
       topmenuName: json['topmenuName']?.toString() ?? '',
@@ -25,7 +32,7 @@ class TopNavItem {
       topmenuStatus: json['topmenuStatus']?.toString(),
       topmenuActiveIcon: json['topmenuActiveIcon']?.toString(),
       topmenuInActiveIcon: json['topmenuInActiveIcon']?.toString(),
-      isActive: json['is_active'] is bool ? json['is_active'] : json['is_active']?.toString().toLowerCase() == 'true',
+      isActive: resolvedActive,
     );
   }
 

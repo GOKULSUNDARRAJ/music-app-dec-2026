@@ -219,35 +219,39 @@ class _MainActivityState extends State<MainActivity> with WidgetsBindingObserver
           _bottomNavItems = parsed;
           _isLoadingNav = false;
         });
-        return;
       }
 
-      // If cache is empty, fetch from API
+      // Always refresh menu from API in background so deleted/added tabs sync immediately
       final token = prefs.getString('access_token') ?? '';
+      final headers = <String, String>{};
       if (token.isNotEmpty) {
-        final authHeader = token.startsWith('Bearer ') ? token : 'Bearer $token';
-        final response = await http.post(
-          Uri.parse('http://aruvi.thirai.net/api/secure/appMenuList'),
-          headers: {'Authorization': authHeader},
-        ).timeout(const Duration(seconds: 5));
+        headers['Authorization'] = token.startsWith('Bearer ') ? token : 'Bearer $token';
+      }
+      final response = await http.post(
+        Uri.parse('http://aruvi.thirai.net/api/secure/appMenuList'),
+        headers: headers,
+      ).timeout(const Duration(seconds: 5));
 
-        if (response.statusCode == 200) {
-          final data = json.decode(response.body);
-          if (data['status'] == true) {
-            final List<dynamic> parsed = _ensurePremiumTabIncluded(data['bottomMenu'] ?? []);
-            final topMenuJson = json.encode(data['topMenu']);
-            final bottomMenuJson = json.encode(parsed);
-            await prefs.setString('top_navigation', topMenuJson);
-            await prefs.setString('bottom_navigation', bottomMenuJson);
+      if (response.statusCode == 200) {
+        final data = json.decode(response.body);
+        if (data['status'] == true) {
+          final List<dynamic> parsed = _ensurePremiumTabIncluded(data['bottomMenu'] ?? []);
+          final topMenuJson = json.encode(data['topMenu']);
+          final bottomMenuJson = json.encode(parsed);
+          await prefs.setString('top_navigation', topMenuJson);
+          await prefs.setString('bottom_navigation', bottomMenuJson);
+          HomeScreen.menuRefreshNotifier.value++;
 
+          if (mounted) {
             setState(() {
               _bottomNavItems = parsed;
               _isLoadingNav = false;
             });
-            return;
           }
+          return;
         }
       }
+      if (_bottomNavItems.isNotEmpty) return;
     } catch (e) {
       debugPrint('Error loading bottom navigation: $e');
     }

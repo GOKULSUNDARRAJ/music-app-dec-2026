@@ -39,8 +39,33 @@ exports.getMenu = async (req, res, next) => {
       order: [['menuType', 'ASC'], ['sortOrder', 'ASC'], ['id', 'ASC']]
     });
 
-    const topMenu = items.filter((item) => item.menuType === 'top').map(mapPublicMenuItem);
+    const activeItems = items.filter(
+      (item) => String(item.menuStatus || 'Active').toLowerCase() === 'active' && Number(item.menuStatusId ?? 1) !== 0
+    );
+    const topMenu = activeItems.filter((item) => item.menuType === 'top').map(mapPublicMenuItem);
     const bottomMenu = items.filter((item) => item.menuType === 'bottom').map(mapPublicMenuItem);
+
+    const hasPremium = bottomMenu.some(item => String(item.bottommenuName || '').toLowerCase().trim() === 'premium');
+    if (!hasPremium) {
+      const premiumItem = {
+        bottommenuId: 998,
+        bottommenuName: 'Premium',
+        bottommenuStatusId: 1,
+        bottommenuStatus: 'Active',
+        bottommenuActiveIcon: '',
+        bottommenuInActiveIcon: '',
+        isActive: true,
+        id: 998,
+        name: 'Premium',
+        active: true
+      };
+      const createIdx = bottomMenu.findIndex(item => String(item.bottommenuName || '').toLowerCase().trim() === 'create');
+      if (createIdx !== -1) {
+        bottomMenu.splice(createIdx, 0, premiumItem);
+      } else {
+        bottomMenu.push(premiumItem);
+      }
+    }
 
     return res.status(200).json({
       status: true,
