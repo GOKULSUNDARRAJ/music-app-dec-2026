@@ -447,13 +447,40 @@ exports.cancelMySubscription = async (req, res, next) => {
     }
 
     for (const sub of activeSubs) {
+      if (sub.paymentProvider === 'stripe' && sub.purchaseToken && String(sub.purchaseToken).startsWith('sub_')) {
+        try {
+          const stripeSecrets = await monetizationService.getStripeSecrets();
+          if (stripeSecrets.isLiveKey) {
+            if (immediate) {
+              await fetch(`https://api.stripe.com/v1/subscriptions/${encodeURIComponent(sub.purchaseToken)}`, {
+                method: 'DELETE',
+                headers: { 'Authorization': `Bearer ${stripeSecrets.secretKey}` }
+              });
+            } else {
+              const cancelParams = new URLSearchParams();
+              cancelParams.append('cancel_at_period_end', 'true');
+              await fetch(`https://api.stripe.com/v1/subscriptions/${encodeURIComponent(sub.purchaseToken)}`, {
+                method: 'POST',
+                headers: {
+                  'Authorization': `Bearer ${stripeSecrets.secretKey}`,
+                  'Content-Type': 'application/x-www-form-urlencoded'
+                },
+                body: cancelParams.toString()
+              });
+            }
+          }
+        } catch (stripeCancelErr) {
+          console.error('[Stripe Cancel] Failed to update Stripe subscription:', stripeCancelErr.message);
+        }
+      }
+
       sub.autoRenew = false;
       sub.cancelledAt = now;
       if (immediate) {
         sub.status = 'cancelled';
         sub.expiryDate = now;
       }
-      sub.notes = 'Cancelled by user';
+      sub.notes = immediate ? 'Cancelled immediately by user' : 'Auto-renewal cancelled by user (active until period end)';
       await sub.save();
     }
 
@@ -1217,7 +1244,7 @@ async function activateStripeSubscriptionRecord(sessionId, stripePaymentIntentId
   if (stripePaymentIntentId) {
     sub.purchaseToken = stripePaymentIntentId;
   }
-  sub.notes = `Paid via Stripe Checkout (${sessionId})`;
+  sub.notes = `Recurring subscription via Stripe + RevenueCat (${sessionId})`;
   await sub.save();
 
   await User.update(
@@ -1229,6 +1256,31 @@ async function activateStripeSubscriptionRecord(sessionId, stripePaymentIntentId
     { where: { id: sub.userId } }
   );
 
+  // Sync Stripe recurring subscription (sub_...) into RevenueCat when RevenueCat Stripe/Secret key is configured
+  if (stripePaymentIntentId && String(stripePaymentIntentId).startsWith('sub_')) {
+    try {
+      const rcSecrets = await monetizationService.getRevenueCatSecrets();
+      const rcAuthKey = rcSecrets.stripePublicKey || rcSecrets.secretApiKey;
+      if (rcSecrets.revenuecatEnabled && rcAuthKey) {
+        await fetch('https://api.revenuecat.com/v1/receipts', {
+          method: 'POST',
+          headers: {
+            'Authorization': `Bearer ${rcAuthKey}`,
+            'X-Platform': 'stripe',
+            'Content-Type': 'application/json',
+            'Accept': 'application/json'
+          },
+          body: JSON.stringify({
+            app_user_id: String(sub.userId),
+            fetch_token: String(stripePaymentIntentId)
+          })
+        });
+      }
+    } catch (rcSyncErr) {
+      console.error('[RevenueCat+Stripe] Receipt sync warning:', rcSyncErr.message);
+    }
+  }
+
   return sub;
 }
 
@@ -1238,7 +1290,7 @@ exports.createStripeCheckoutSession = async (req, res, next) => {
     if (!userId) {
       return res.status(401).json({
         status: false,
-        message: 'Please log in to subscribe with Stripe.'
+        message: 'Please log in to subscribe.'
       });
     }
 
@@ -1258,7 +1310,7 @@ exports.createStripeCheckoutSession = async (req, res, next) => {
     if (settings.active_monetization_mode !== 'SUBSCRIPTION' && !stripeSecrets.stripeEnabled) {
       return res.status(403).json({
         status: false,
-        message: 'Stripe subscription payments are currently disabled by the administrator.'
+        message: 'Subscription payments are currently disabled by the administrator.'
       });
     }
 
@@ -1311,16 +1363,23 @@ exports.createStripeCheckoutSession = async (req, res, next) => {
     const now = new Date();
     const expectedExpiry = new Date(now.getTime() + durationDays * 24 * 60 * 60 * 1000);
 
-    // If Admin configured a real Stripe Secret Key (sk_test_... or sk_live_...), create a real Stripe Checkout Session
+    // Real Stripe Recurring Subscription Session (Apple Pay / Google Pay Express Checkout, auto-renews monthly/yearly, no Pay By Bank App)
     if (stripeSecrets.isLiveKey) {
+      const recurringInterval = cycle === 'yearly' ? 'year' : 'month';
       const params = new URLSearchParams();
-      params.append('mode', 'payment');
+      params.append('mode', 'subscription');
       params.append('line_items[0][price_data][currency]', currency.toLowerCase());
       params.append('line_items[0][price_data][unit_amount]', String(unitAmount));
-      params.append('line_items[0][price_data][product_data][name]', `Aruvi ${planName} (${countryPricing.symbol}${price} ${currency})`);
+      params.append('line_items[0][price_data][recurring][interval]', recurringInterval);
+      params.append(
+        'line_items[0][price_data][product_data][name]',
+        cycle === 'yearly' ? 'Premium Membership (Yearly)' : 'Premium Membership'
+      );
       params.append(
         'line_items[0][price_data][product_data][description]',
-        plan?.description || `${durationDays} days of ad-free music and offline downloads on Aruvi.`
+        cycle === 'yearly'
+          ? 'Unlock full access to the platform. Automatically renews yearly. Cancel anytime.'
+          : 'Unlock full access to the platform. Automatically renews monthly. Cancel anytime.'
       );
       params.append('line_items[0][quantity]', '1');
       params.append('client_reference_id', String(userId));
@@ -1339,6 +1398,11 @@ exports.createStripeCheckoutSession = async (req, res, next) => {
       params.append('metadata[planCode]', resolvedPlanCode);
       params.append('metadata[billingCycle]', cycle);
       params.append('metadata[durationDays]', String(durationDays));
+      params.append('subscription_data[metadata][userId]', String(userId));
+      params.append('subscription_data[metadata][planId]', plan ? String(plan.id) : '');
+      params.append('subscription_data[metadata][planCode]', resolvedPlanCode);
+      params.append('subscription_data[metadata][billingCycle]', cycle);
+      params.append('subscription_data[metadata][durationDays]', String(durationDays));
       params.append('success_url', `${baseUrl}/api/monetization/stripe/checkout-return?status=success&session_id={CHECKOUT_SESSION_ID}`);
       params.append('cancel_url', `${baseUrl}/api/monetization/stripe/checkout-return?status=cancel&session_id={CHECKOUT_SESSION_ID}`);
 
@@ -1355,7 +1419,7 @@ exports.createStripeCheckoutSession = async (req, res, next) => {
       if (!stripeRes.ok || !stripeData.id || !stripeData.url) {
         return res.status(400).json({
           status: false,
-          message: stripeData?.error?.message || 'Failed to create Stripe Checkout session. Please check your Stripe Secret Key in Admin Panel.'
+          message: stripeData?.error?.message || 'Failed to create Stripe Subscription session. Please check your Stripe Secret Key in Admin Panel.'
         });
       }
 
@@ -1373,7 +1437,7 @@ exports.createStripeCheckoutSession = async (req, res, next) => {
         autoRenew: true,
         paymentProvider: 'stripe',
         productId: resolvedPlanCode,
-        purchaseToken: stripeData.payment_intent || stripeData.id,
+        purchaseToken: stripeData.subscription || stripeData.payment_intent || stripeData.id,
         orderId: stripeData.id,
         verificationStatus: 'pending',
         notes: 'Awaiting Stripe Checkout completion'
@@ -1555,7 +1619,7 @@ exports.handleStripeCheckoutReturn = async (req, res) => {
         if (verifyRes.ok) {
           const sessionObj = await verifyRes.json();
           isPaid = (sessionObj.payment_status === 'paid' || sessionObj.status === 'complete');
-          paymentIntentId = sessionObj.payment_intent || sessionObj.id;
+          paymentIntentId = sessionObj.subscription || sessionObj.payment_intent || sessionObj.id;
         }
       }
 
@@ -1586,12 +1650,12 @@ exports.handleStripeCheckoutReturn = async (req, res) => {
 <body>
   <div class="box">
     <div class="icon">✓</div>
-    <h2>Payment Successful!</h2>
-    <p>Your Aruvi Premium subscription is now active.</p>
+    <h2>Membership Activated!</h2>
+    <p>Your Aruvi Premium subscription is active and renews automatically.</p>
     <a class="btn" href="${appReturnSuccess}">Return to Aruvi</a>
   </div>
   <script>
-    setTimeout(function() { window.location.href = ${JSON.stringify(appReturnSuccess)}; }, 350);
+    setTimeout(function() { window.location.href = ${JSON.stringify(appReturnSuccess)}; }, 300);
   </script>
 </body>
 </html>`);
@@ -1627,7 +1691,7 @@ exports.handleStripeCheckoutReturn = async (req, res) => {
     <a class="btn" href="${appReturnCancel}">Return to Aruvi</a>
   </div>
   <script>
-    setTimeout(function() { window.location.href = ${JSON.stringify(appReturnCancel)}; }, 350);
+    setTimeout(function() { window.location.href = ${JSON.stringify(appReturnCancel)}; }, 300);
   </script>
 </body>
 </html>`);
@@ -1653,10 +1717,10 @@ exports.verifyStripeSession = async (req, res, next) => {
         return res.status(400).json({
           status: false,
           verified: false,
-          message: 'Stripe payment has not been completed yet.'
+          message: 'Subscription payment has not been completed yet.'
         });
       }
-      paymentIntentId = sessionObj.payment_intent || sessionObj.id;
+      paymentIntentId = sessionObj.subscription || sessionObj.payment_intent || sessionObj.id;
     }
 
     const activatedSub = await activateStripeSubscriptionRecord(sessionId, paymentIntentId);
@@ -1665,7 +1729,7 @@ exports.verifyStripeSession = async (req, res, next) => {
     return res.status(200).json({
       status: true,
       verified: true,
-      message: `${activatedSub?.planName || 'Aruvi Premium'} activated via Stripe!`,
+      message: 'Membership activated!',
       subscription: activatedSub,
       ...evaluation
     });
@@ -1712,12 +1776,53 @@ exports.handleStripeWebhook = async (req, res) => {
     }
 
     const event = req.body || {};
-    if (event.type === 'checkout.session.completed' && event.data?.object?.id) {
-      const sessionObj = event.data.object;
-      if (sessionObj.payment_status === 'paid' || sessionObj.status === 'complete') {
-        await activateStripeSubscriptionRecord(sessionObj.id, sessionObj.payment_intent || sessionObj.id);
+    const eventType = String(event.type || '');
+    const obj = event.data?.object || {};
+
+    if (eventType === 'checkout.session.completed' && obj.id) {
+      if (obj.payment_status === 'paid' || obj.status === 'complete') {
+        await activateStripeSubscriptionRecord(obj.id, obj.subscription || obj.payment_intent || obj.id);
+      }
+    } else if ((eventType === 'invoice.paid' || eventType === 'invoice.payment_succeeded') && obj.subscription) {
+      // Automatic monthly / yearly recurring renewal
+      const stripeSubId = String(obj.subscription);
+      const sub = await UserSubscription.findOne({
+        where: { purchaseToken: stripeSubId },
+        order: [['id', 'DESC']]
+      });
+      if (sub) {
+        const lineEndSec = obj.lines?.data?.[0]?.period?.end;
+        const durationDays = sub.billingCycle === 'yearly' ? 365 : 30;
+        const newExpiry = lineEndSec
+          ? new Date(Number(lineEndSec) * 1000)
+          : new Date(Date.now() + durationDays * 24 * 60 * 60 * 1000);
+        sub.status = 'active';
+        sub.verificationStatus = 'verified';
+        sub.expiryDate = newExpiry;
+        sub.autoRenew = true;
+        sub.notes = `Auto-renewed via Stripe (${stripeSubId})`;
+        await sub.save();
+        await User.update(
+          { subscription_status: 'active', subscription_expiry_date: newExpiry },
+          { where: { id: sub.userId } }
+        );
+      }
+    } else if (eventType === 'customer.subscription.deleted' && obj.id) {
+      const stripeSubId = String(obj.id);
+      const sub = await UserSubscription.findOne({
+        where: { purchaseToken: stripeSubId },
+        order: [['id', 'DESC']]
+      });
+      if (sub) {
+        sub.autoRenew = false;
+        sub.status = 'expired';
+        sub.cancelledAt = new Date();
+        sub.notes = `Stripe subscription ended (${stripeSubId})`;
+        await sub.save();
+        await monetizationService.getUserSubscriptionState(sub.userId);
       }
     }
+
     return res.status(200).json({ received: true });
   } catch (err) {
     console.error('[Stripe Webhook] Error:', err.message);

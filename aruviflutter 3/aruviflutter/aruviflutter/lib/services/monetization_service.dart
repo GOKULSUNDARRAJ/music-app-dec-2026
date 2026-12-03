@@ -721,7 +721,7 @@ class MonetizationService extends ChangeNotifier {
     return {'status': false, 'message': 'Failed to restore purchases.'};
   }
 
-  Future<Map<String, dynamic>> cancelSubscription() async {
+  Future<Map<String, dynamic>> cancelSubscription({bool immediate = false}) async {
     final authHeader = await _getAuthHeader();
     if (authHeader.isEmpty) {
       return {'status': false, 'message': 'Please log in first.'};
@@ -733,7 +733,7 @@ class MonetizationService extends ChangeNotifier {
           'Authorization': authHeader,
           'Content-Type': 'application/json',
         },
-        body: jsonEncode({'immediate': true}),
+        body: jsonEncode({'immediate': immediate}),
       ).timeout(const Duration(seconds: 8));
       final data = jsonDecode(response.body);
       if (data is Map<String, dynamic>) {
@@ -754,18 +754,18 @@ class MonetizationService extends ChangeNotifier {
   }) {
     final bool expired = isExpiredSubscriber;
     final String title = isForDownload
-        ? (expired ? 'Subscription Expired — Downloads Locked' : 'Aruvi Premium Required to Download')
-        : (expired ? 'Subscription Expired — Renew to Play' : 'Subscription Required to Play Songs');
+        ? (expired ? 'Membership Expired — Downloads Locked' : 'Premium Membership Required')
+        : (expired ? 'Membership Expired — Renew to Play' : 'Premium Membership Required');
 
     final String subtitle = (customReason != null && customReason.trim().isNotEmpty)
         ? customReason
         : (isForDownload
             ? (expired
-                ? 'Your Premium subscription has expired. Subscribe with Stripe to renew your subscription and unlock offline song downloads immediately.'
-                : 'Offline song and playlist downloads are available exclusively for active Aruvi Premium subscribers.')
+                ? 'Your Premium Membership has expired. Subscribe in one tap to unlock offline song downloads immediately.'
+                : 'Unlock full access to offline song and playlist downloads with Premium Membership.')
             : (expired
-                ? 'Your subscription has expired while Subscription Mode is active. Subscribe with Stripe to continue playing and downloading songs.'
-                : 'The app is currently in Subscription Mode. Subscribe with Stripe for instant ad-free playback and offline downloads.'));
+                ? 'Your membership has expired. Subscribe in one tap to continue playing and downloading songs.'
+                : 'Unlock full access to ad-free playback and offline downloads. Automatically renews monthly. Cancel anytime.'));
 
     showModalBottomSheet(
       context: context,
@@ -836,9 +836,9 @@ class MonetizationService extends ChangeNotifier {
                     Navigator.pop(sheetCtx);
                     onNavigateToPremiumTab?.call();
                   },
-                  icon: const Icon(Icons.credit_card_rounded, color: Colors.black),
+                  icon: const Icon(Icons.workspace_premium_rounded, color: Colors.black),
                   label: Text(
-                    expired ? 'Renew with Stripe • View Plans' : 'Subscribe with Stripe • Get Premium',
+                    expired ? 'Renew Membership • $formattedHeadlinePrice / month' : 'Subscribe • $formattedHeadlinePrice / month',
                     style: const TextStyle(
                       color: Colors.black,
                       fontWeight: FontWeight.w800,

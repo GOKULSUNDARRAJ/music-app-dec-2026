@@ -1,5 +1,3 @@
-import 'dart:io';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'services/monetization_service.dart';
@@ -127,28 +125,26 @@ class _PremiumScreenState extends State<PremiumScreen> with WidgetsBindingObserv
     return isWhole ? '$sym${rawPrice.toInt()}' : '$sym${rawPrice.toStringAsFixed(2)}';
   }
 
-  Future<void> _startHybridPurchase(
-    Map<String, dynamic> plan, {
-    bool forceStripe = false,
-  }) async {
+  /// Pure One-Tap Subscription (RevenueCat + Stripe):
+  /// - On iOS / Android with RevenueCat store key configured: opens native 1-tap Apple In-App Purchase (Face ID)
+  ///   or Google Play Billing sheet directly.
+  /// - Otherwise (or when store offerings aren't live yet): opens Express Subscription Checkout
+  ///   (Apple Pay / Google Pay / Link) in SFSafariViewController / Chrome Custom Tabs with automatic monthly renewal.
+  Future<void> _startHybridPurchase(Map<String, dynamic> plan) async {
     if (_isSubmitting || _isRestoring) return;
 
-    if (forceStripe) {
-      await _startStripeCheckout(plan);
+    if (_monetization.shouldTryRevenueCatFirst) {
+      await _runRevenueCatPurchase(plan);
       return;
     }
 
-    if (_monetization.paymentRoutingMode == 'hybrid') {
-      _showUkPaymentMethodSheet(plan);
-      return;
-    }
-
-    if (_monetization.paymentRoutingMode == 'revenuecat') {
-      if (_monetization.hasPlatformRevenueCatKey) {
-        await _runRevenueCatPurchase(plan);
-      } else {
-        _showRevenueCatSetupPrompt(plan);
-      }
+    if (_monetization.paymentRoutingMode == 'revenuecat' && !_monetization.stripeEnabled) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Subscription billing is being configured. Please try again shortly.'),
+          backgroundColor: Colors.orange,
+        ),
+      );
       return;
     }
 
@@ -157,7 +153,7 @@ class _PremiumScreenState extends State<PremiumScreen> with WidgetsBindingObserv
 
   Future<void> _runRevenueCatPurchase(Map<String, dynamic> plan) async {
     if (_isSubmitting || _isRestoring) return;
-    final String planName = (plan['name'] ?? 'Premium Monthly').toString();
+    final String planName = (plan['name'] ?? 'Premium Membership').toString();
     final String billingCycle = (plan['billingCycle'] ?? 'monthly').toString();
 
     setState(() => _isSubmitting = true);
@@ -173,7 +169,7 @@ class _PremiumScreenState extends State<PremiumScreen> with WidgetsBindingObserv
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('🎉 $planName activated! Enjoy ad-free music & downloads.'),
+          content: Text('🎉 $planName activated! Enjoy ad-free music & offline downloads.'),
           backgroundColor: const Color(0xFF1ED760),
           behavior: SnackBarBehavior.floating,
           duration: const Duration(seconds: 4),
@@ -186,9 +182,7 @@ class _PremiumScreenState extends State<PremiumScreen> with WidgetsBindingObserv
       return;
     }
 
-    if (rcResult.fallbackToStripe &&
-        _monetization.paymentRoutingMode == 'hybrid' &&
-        _monetization.stripeEnabled) {
+    if (rcResult.fallbackToStripe && _monetization.stripeEnabled) {
       await _startStripeCheckout(plan);
       return;
     }
@@ -201,322 +195,48 @@ class _PremiumScreenState extends State<PremiumScreen> with WidgetsBindingObserv
     );
   }
 
-  void _showRevenueCatSetupPrompt(Map<String, dynamic> plan) {
-    final bool isIOS = !kIsWeb && Platform.isIOS;
-    final String storeName = isIOS ? 'Apple App Store' : 'Google Play Billing';
-    final String keyHint = isIOS ? 'iOS Public Key (appl_...)' : 'Android Public Key (goog_...)';
-    final String planName = (plan['name'] ?? 'Premium Monthly').toString();
-    final String priceStr = _formatPlanPrice(plan);
-
-    showDialog<void>(
+  Future<void> _handleCancelSubscription() async {
+    if (_isSubmitting || _isRestoring) return;
+    final bool? confirmed = await showDialog<bool>(
       context: context,
       builder: (dlgCtx) => AlertDialog(
         backgroundColor: const Color(0xFF1E1E1E),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-        title: Row(
-          children: [
-            Icon(
-              isIOS ? Icons.apple_rounded : Icons.shop_rounded,
-              color: Colors.white,
-              size: 24,
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                '$storeName Setup',
-                style: const TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.w800),
-              ),
-            ),
-          ],
+        title: const Text(
+          'Cancel Subscription?',
+          style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.w800),
         ),
-        content: Text(
-          'RevenueCat $storeName billing is ready in the app. Paste your RevenueCat $keyHint in Admin Portal → Payment Gateway to activate native store purchases.\n\n'
-          'Meanwhile, you can subscribe to $planName ($priceStr) right now using Stripe UK Checkout (Apple Pay, Google Pay, Pay By Bank App & Card).',
-          style: const TextStyle(color: Colors.white70, fontSize: 13.5, height: 1.45),
+        content: const Text(
+          'Automatic monthly renewals will stop immediately, and you will keep full Premium access until the end of your current billing period.',
+          style: TextStyle(color: Colors.white70, fontSize: 13.5, height: 1.45),
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.of(dlgCtx).pop(),
-            child: const Text('Cancel', style: TextStyle(color: Colors.white60)),
+            onPressed: () => Navigator.of(dlgCtx).pop(false),
+            child: const Text('Keep Membership', style: TextStyle(color: Color(0xFF1ED760), fontWeight: FontWeight.w700)),
           ),
-          if (_monetization.stripeEnabled)
-            ElevatedButton(
-              onPressed: () {
-                Navigator.of(dlgCtx).pop();
-                _startStripeCheckout(plan);
-              },
-              style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFF1ED760),
-                foregroundColor: Colors.black,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
-              ),
-              child: const Text(
-                'Pay with Stripe UK',
-                style: TextStyle(fontWeight: FontWeight.w800),
-              ),
-            ),
+          TextButton(
+            onPressed: () => Navigator.of(dlgCtx).pop(true),
+            child: const Text('Cancel Renewal', style: TextStyle(color: Colors.redAccent, fontWeight: FontWeight.w700)),
+          ),
         ],
       ),
     );
-  }
 
-  void _showUkPaymentMethodSheet(Map<String, dynamic> plan) {
-    final bool isIOS = !kIsWeb && Platform.isIOS;
-    final String planName = (plan['name'] ?? 'Premium Monthly').toString();
-    final String billingCycle = (plan['billingCycle'] ?? 'monthly').toString();
-    final String priceStr = _formatPlanPrice(plan);
-    final String currCode = (plan['currency'] ?? _monetization.detectedCurrency).toString();
-    final bool rcReady = _monetization.revenuecatEnabled && _monetization.hasPlatformRevenueCatKey;
-
-    showModalBottomSheet<void>(
-      context: context,
-      useRootNavigator: true,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (sheetCtx) {
-        return Container(
-          padding: const EdgeInsets.fromLTRB(20, 14, 20, 28),
-          decoration: const BoxDecoration(
-            color: Color(0xFF16181D),
-            borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-          ),
-          child: SafeArea(
-            top: false,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Center(
-                  child: Container(
-                    width: 42,
-                    height: 4,
-                    decoration: BoxDecoration(
-                      color: Colors.white24,
-                      borderRadius: BorderRadius.circular(2),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 18),
-                Row(
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF1ED760).withValues(alpha: 0.16),
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: const Icon(Icons.lock_rounded, color: Color(0xFF1ED760), size: 22),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Text(
-                            'Choose Payment Method',
-                            style: TextStyle(
-                              color: Colors.white,
-                              fontSize: 18,
-                              fontWeight: FontWeight.w800,
-                            ),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            '$planName • $priceStr ($currCode • ${billingCycle.toUpperCase()})',
-                            style: const TextStyle(
-                              color: Color(0xFF1ED760),
-                              fontSize: 13,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 18),
-
-                // Option 1: RevenueCat Native In-App Purchase (Apple App Store / Google Play)
-                if (_monetization.revenuecatEnabled) ...[
-                  InkWell(
-                    borderRadius: BorderRadius.circular(16),
-                    onTap: () {
-                      Navigator.of(sheetCtx).pop();
-                      if (rcReady) {
-                        _runRevenueCatPurchase(plan);
-                      } else {
-                        _showRevenueCatSetupPrompt(plan);
-                      }
-                    },
-                    child: Container(
-                      padding: const EdgeInsets.all(16),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF21252D),
-                        borderRadius: BorderRadius.circular(16),
-                        border: Border.all(
-                          color: rcReady ? const Color(0xFF1ED760).withValues(alpha: 0.65) : Colors.white24,
-                          width: 1.2,
-                        ),
-                      ),
-                      child: Row(
-                        children: [
-                          Container(
-                            width: 44,
-                            height: 44,
-                            decoration: BoxDecoration(
-                              color: Colors.white.withValues(alpha: 0.1),
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                            child: Icon(
-                              isIOS ? Icons.apple_rounded : Icons.shop_rounded,
-                              color: Colors.white,
-                              size: 26,
-                            ),
-                          ),
-                          const SizedBox(width: 14),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
-                                  children: [
-                                    Flexible(
-                                      child: Text(
-                                        isIOS ? 'Apple App Store & Apple Pay' : 'Google Play & Google Pay',
-                                        style: const TextStyle(
-                                          color: Colors.white,
-                                          fontSize: 15,
-                                          fontWeight: FontWeight.w800,
-                                        ),
-                                      ),
-                                    ),
-                                    const SizedBox(width: 8),
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                                      decoration: BoxDecoration(
-                                        color: rcReady
-                                            ? const Color(0xFF1ED760).withValues(alpha: 0.2)
-                                            : Colors.orange.withValues(alpha: 0.2),
-                                        borderRadius: BorderRadius.circular(6),
-                                      ),
-                                      child: Text(
-                                        rcReady ? 'IN-APP' : 'API KEY NEEDED',
-                                        style: TextStyle(
-                                          color: rcReady ? const Color(0xFF1ED760) : Colors.orangeAccent,
-                                          fontSize: 9.5,
-                                          fontWeight: FontWeight.w800,
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                                const SizedBox(height: 4),
-                                Text(
-                                  isIOS
-                                      ? 'Instant iOS subscription managed via Apple ID & RevenueCat'
-                                      : 'Instant Android subscription managed via Google Play & RevenueCat',
-                                  style: const TextStyle(color: Colors.white60, fontSize: 12, height: 1.35),
-                                ),
-                              ],
-                            ),
-                          ),
-                          const Icon(Icons.chevron_right_rounded, color: Colors.white54),
-                        ],
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                ],
-
-                // Option 2: Stripe UK Checkout (Apple Pay / Google Pay / Pay By Bank App / Card)
-                if (_monetization.stripeEnabled)
-                  InkWell(
-                    borderRadius: BorderRadius.circular(16),
-                    onTap: () {
-                      Navigator.of(sheetCtx).pop();
-                      _startStripeCheckout(plan);
-                    },
-                    child: Container(
-                      padding: const EdgeInsets.all(16),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF21252D),
-                        borderRadius: BorderRadius.circular(16),
-                        border: Border.all(
-                          color: const Color(0xFF635BFF).withValues(alpha: 0.8),
-                          width: 1.3,
-                        ),
-                      ),
-                      child: Row(
-                        children: [
-                          Container(
-                            width: 44,
-                            height: 44,
-                            decoration: BoxDecoration(
-                              color: const Color(0xFF635BFF).withValues(alpha: 0.22),
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                            child: const Icon(
-                              Icons.credit_card_rounded,
-                              color: Color(0xFFA5B4FC),
-                              size: 24,
-                            ),
-                          ),
-                          const SizedBox(width: 14),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
-                                  children: [
-                                    const Flexible(
-                                      child: Text(
-                                        'Stripe UK Checkout',
-                                        style: TextStyle(
-                                          color: Colors.white,
-                                          fontSize: 15,
-                                          fontWeight: FontWeight.w800,
-                                        ),
-                                      ),
-                                    ),
-                                    const SizedBox(width: 8),
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                                      decoration: BoxDecoration(
-                                        color: const Color(0xFF635BFF).withValues(alpha: 0.25),
-                                        borderRadius: BorderRadius.circular(6),
-                                      ),
-                                      child: const Text(
-                                        '£ GBP • READY',
-                                        style: TextStyle(
-                                          color: Color(0xFFC7D2FE),
-                                          fontSize: 9.5,
-                                          fontWeight: FontWeight.w800,
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                                const SizedBox(height: 4),
-                                Text(
-                                  isIOS
-                                      ? 'Apple Pay • Pay By Bank App • UK & International Cards'
-                                      : 'Google Pay • Pay By Bank App • UK & International Cards',
-                                  style: const TextStyle(color: Colors.white60, fontSize: 12, height: 1.35),
-                                ),
-                              ],
-                            ),
-                          ),
-                          const Icon(Icons.chevron_right_rounded, color: Colors.white54),
-                        ],
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-          ),
-        );
-      },
-    );
+    if (confirmed != true || !mounted) return;
+    setState(() => _isSubmitting = true);
+    final res = await _monetization.cancelSubscription(immediate: false);
+    if (!mounted) return;
+    setState(() => _isSubmitting = false);
+    ScaffoldMessenger.of(context)
+      ..clearSnackBars()
+      ..showSnackBar(
+        SnackBar(
+          content: Text((res['message'] ?? 'Auto-renewal cancelled.').toString()),
+          backgroundColor: res['status'] == true ? const Color(0xFF334155) : Colors.redAccent,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
   }
 
   Future<void> _handleRestorePurchases() async {
@@ -1162,7 +882,7 @@ class _PremiumScreenState extends State<PremiumScreen> with WidgetsBindingObserv
 
                       const SizedBox(height: 20),
 
-                      // Primary White Pill CTA Button (RevenueCat + Stripe UK Hybrid)
+                      // Primary One-Tap Subscribe Pill CTA (RevenueCat + Stripe)
                       Builder(
                         builder: (context) {
                           final bool isPurchaseDisabledByMode = isFreeMode;
@@ -1170,9 +890,8 @@ class _PremiumScreenState extends State<PremiumScreen> with WidgetsBindingObserv
                               _isSubmitting || _isRestoring || isPurchaseDisabledByMode || (isActive && !isFreeTrial);
                           final bool showGreenActiveStyle =
                               !isFreeMode && (isActive && !isFreeTrial);
-                          final bool useHybridOrRc =
-                              _monetization.paymentRoutingMode == 'hybrid' ||
-                              _monetization.shouldTryRevenueCatFirst;
+                          final bool canCancelAutoRenew =
+                              showGreenActiveStyle && (_monetization.currentSubscription?['autoRenew'] != false);
 
                           return Padding(
                             padding: const EdgeInsets.symmetric(horizontal: 20),
@@ -1189,9 +908,7 @@ class _PremiumScreenState extends State<PremiumScreen> with WidgetsBindingObserv
                                           ? Icons.lock_outline_rounded
                                           : (showGreenActiveStyle
                                               ? Icons.verified_rounded
-                                              : (useHybridOrRc
-                                                  ? Icons.workspace_premium_rounded
-                                                  : Icons.credit_card_rounded)),
+                                              : Icons.workspace_premium_rounded),
                                       color: showGreenActiveStyle
                                           ? const Color(0xFF1ED760)
                                           : (isTopButtonDisabled ? Colors.white54 : Colors.black),
@@ -1201,21 +918,19 @@ class _PremiumScreenState extends State<PremiumScreen> with WidgetsBindingObserv
                                       padding: const EdgeInsets.only(left: 4),
                                       child: Text(
                                         _isSubmitting
-                                            ? 'Preparing Secure Checkout...'
+                                            ? 'Confirming Subscription...'
                                             : (isFreeMode
                                                 ? 'All Free Mode Active • Plans Disabled'
                                                 : (showGreenActiveStyle
                                                     ? '$activePackageType Active (${_monetization.subscriptionExpiryDate != null ? "Until ${_monetization.subscriptionExpiryDate!.toLocal().toString().substring(0, 10)}" : activeAmountPaid})'
-                                                    : (useHybridOrRc
-                                                        ? 'Subscribe Now • $headlinePriceStr ($currCode)'
-                                                        : 'Subscribe with Stripe • $headlinePriceStr ($currCode)'))),
+                                                    : 'Subscribe • $headlinePriceStr / month')),
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
                                         style: TextStyle(
                                           color: showGreenActiveStyle
                                               ? const Color(0xFF1ED760)
                                               : (isTopButtonDisabled ? Colors.white54 : Colors.black),
-                                          fontSize: 14,
+                                          fontSize: 15,
                                           fontWeight: FontWeight.w800,
                                         ),
                                       ),
@@ -1242,22 +957,49 @@ class _PremiumScreenState extends State<PremiumScreen> with WidgetsBindingObserv
                                     ),
                                   ),
                                 ),
-                                if (!isFreeMode)
-                                  Align(
-                                    alignment: Alignment.centerRight,
-                                    child: TextButton.icon(
-                                      onPressed: (_isSubmitting || _isRestoring) ? null : _handleRestorePurchases,
-                                      icon: const Icon(Icons.restore_rounded, color: Colors.white70, size: 16),
-                                      label: Text(
-                                        _isRestoring ? 'Restoring...' : 'Restore Purchases',
-                                        style: const TextStyle(
-                                          color: Colors.white70,
-                                          fontSize: 12.5,
-                                          fontWeight: FontWeight.w600,
-                                        ),
-                                      ),
+                                if (!isFreeMode) ...[
+                                  const SizedBox(height: 10),
+                                  const Text(
+                                    'Automatically renews monthly. Cancel anytime.',
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(
+                                      color: Colors.white70,
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w500,
                                     ),
                                   ),
+                                  Row(
+                                    mainAxisAlignment: canCancelAutoRenew
+                                        ? MainAxisAlignment.spaceBetween
+                                        : MainAxisAlignment.center,
+                                    children: [
+                                      if (canCancelAutoRenew)
+                                        TextButton(
+                                          onPressed: (_isSubmitting || _isRestoring) ? null : _handleCancelSubscription,
+                                          child: const Text(
+                                            'Cancel Subscription',
+                                            style: TextStyle(
+                                              color: Colors.redAccent,
+                                              fontSize: 12.5,
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                          ),
+                                        ),
+                                      TextButton.icon(
+                                        onPressed: (_isSubmitting || _isRestoring) ? null : _handleRestorePurchases,
+                                        icon: const Icon(Icons.restore_rounded, color: Colors.white70, size: 16),
+                                        label: Text(
+                                          _isRestoring ? 'Restoring...' : 'Restore Purchases',
+                                          style: const TextStyle(
+                                            color: Colors.white70,
+                                            fontSize: 12.5,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ],
                               ],
                             ),
                           );
@@ -1505,10 +1247,7 @@ class _PremiumScreenState extends State<PremiumScreen> with WidgetsBindingObserv
                           ? Icons.verified_rounded
                           : (isPlanButtonDisabled
                               ? Icons.lock_outline_rounded
-                              : ((_monetization.paymentRoutingMode == 'hybrid' ||
-                                      _monetization.shouldTryRevenueCatFirst)
-                                  ? Icons.workspace_premium_rounded
-                                  : Icons.credit_card_rounded))),
+                              : Icons.workspace_premium_rounded)),
                   color: isThisPlanActive
                       ? const Color(0xFF1ED760)
                       : (isPlanButtonDisabled ? Colors.white54 : Colors.black),
@@ -1529,10 +1268,7 @@ class _PremiumScreenState extends State<PremiumScreen> with WidgetsBindingObserv
                                     : 'Disabled Until Current Plan Expires')
                                 : (isPurchaseDisabledByMode
                                     ? 'Plan Purchases Disabled'
-                                    : ((_monetization.paymentRoutingMode == 'hybrid' ||
-                                            _monetization.shouldTryRevenueCatFirst)
-                                        ? 'Subscribe $price • $name'
-                                        : 'Pay $price with Stripe • $name')))),
+                                    : 'Subscribe • $price / ${isYearly ? "year" : "month"}'))),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
@@ -1540,7 +1276,7 @@ class _PremiumScreenState extends State<PremiumScreen> with WidgetsBindingObserv
                           ? const Color(0xFF1ED760)
                           : (isPlanButtonDisabled ? Colors.white54 : Colors.black),
                       fontWeight: FontWeight.w800,
-                      fontSize: 13.5,
+                      fontSize: 14,
                     ),
                   ),
                 ),
@@ -1565,21 +1301,15 @@ class _PremiumScreenState extends State<PremiumScreen> with WidgetsBindingObserv
                 ),
               ),
             ),
-            if (!isPlanButtonDisabled &&
-                _monetization.paymentRoutingMode == 'hybrid' &&
-                _monetization.stripeEnabled) ...[
+            if (!isPlanButtonDisabled) ...[
               const SizedBox(height: 8),
               Center(
-                child: TextButton.icon(
-                  onPressed: () => _startHybridPurchase(plan, forceStripe: true),
-                  icon: const Icon(Icons.credit_card_rounded, color: Colors.white70, size: 15),
-                  label: Text(
-                    'Or pay $price directly via Stripe UK Checkout',
-                    style: const TextStyle(
-                      color: Colors.white70,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                    ),
+                child: Text(
+                  'Automatically renews ${isYearly ? "yearly" : "monthly"}. Cancel anytime.',
+                  style: const TextStyle(
+                    color: Colors.white60,
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w500,
                   ),
                 ),
               ),
