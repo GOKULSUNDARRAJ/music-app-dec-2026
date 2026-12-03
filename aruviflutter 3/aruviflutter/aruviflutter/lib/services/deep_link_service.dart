@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../models/audio_model.dart';
 import '../listen_together_screen.dart';
 import '../playlist_screen.dart';
@@ -9,6 +10,7 @@ import 'audio_service.dart';
 import 'collab_api_service.dart';
 import 'database_service.dart';
 import 'listen_together_service.dart';
+import 'monetization_service.dart';
 
 class DeepLinkService {
   static final DeepLinkService _instance = DeepLinkService._internal();
@@ -115,6 +117,22 @@ class DeepLinkService {
       bool isPlaylist = false;
       bool isLinkTv = false;
       bool isCollab = false;
+
+      if (scheme == 'aruvi' && (host == 'stripe-return' || path.startsWith('/stripe-return'))) {
+        try {
+          await closeInAppWebView();
+        } catch (_) {}
+        final status = (uri.queryParameters['status'] ?? '').toLowerCase();
+        final sessionId = (uri.queryParameters['session_id'] ?? '').trim();
+        if (status == 'success' && sessionId.isNotEmpty) {
+          final res = await MonetizationService().verifyStripeSession(sessionId);
+          await MonetizationService().fetchConfig(showLoader: true);
+          if (res['status'] == true || MonetizationService().isActivePaidSubscriber) {
+            _showFeedback('🎉 Aruvi Premium activated!');
+          }
+        }
+        return;
+      }
 
       if (scheme == 'aruvi') {
         if (host == 'song' || path.startsWith('/song')) isSong = true;

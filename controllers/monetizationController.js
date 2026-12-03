@@ -1284,19 +1284,22 @@ exports.createStripeCheckoutSession = async (req, res, next) => {
     const durationDays = Number(plan?.durationDays || (cycle === 'yearly' ? 365 : 30));
     const basePriceGbp = Number(plan?.price || (cycle === 'yearly' ? (settings.yearly_subscription_price || 20) : settings.subscription_price));
 
-    const headerCountry = String(
-      user?.userCountryId ||
-      user?.userCountryCode ||
-      user?.userCountry ||
-      (user?.userMobile && String(user.userMobile).startsWith('+') ? user.userMobile : '') ||
-      requestedCurrency ||
-      requestedCountry ||
-      req.headers['cf-ipcountry'] ||
-      req.headers['x-country-code'] ||
-      req.headers['x-vercel-ip-country'] ||
-      stripeSecrets.currency ||
-      'GBP'
-    ).trim().toUpperCase();
+    const configuredGatewayCurrency = String(stripeSecrets.currency || 'GBP').trim().toUpperCase();
+    const headerCountry = configuredGatewayCurrency === 'GBP'
+      ? 'GB'
+      : String(
+          user?.userCountryId ||
+          user?.userCountryCode ||
+          user?.userCountry ||
+          (user?.userMobile && String(user.userMobile).startsWith('+') ? user.userMobile : '') ||
+          requestedCurrency ||
+          requestedCountry ||
+          req.headers['cf-ipcountry'] ||
+          req.headers['x-country-code'] ||
+          req.headers['x-vercel-ip-country'] ||
+          configuredGatewayCurrency ||
+          'GBP'
+        ).trim().toUpperCase();
     const countryPricing = monetizationService.getCountryPricingFor(headerCountry, settings.country_package_prices);
     const currency = countryPricing.currency;
     const price = cycle === 'yearly' ? countryPricing.yearlyPrice : countryPricing.monthlyPrice;
@@ -1321,11 +1324,14 @@ exports.createStripeCheckoutSession = async (req, res, next) => {
       );
       params.append('line_items[0][quantity]', '1');
       params.append('client_reference_id', String(userId));
-      const fallbackEmail = user?.userEmail && user.userEmail.includes('@')
-        ? user.userEmail.trim()
-        : (user?.userMobile ? `${String(user.userMobile).replace(/[^0-9]/g, '')}@aruvi.thirai.net` : '');
-      if (fallbackEmail) {
-        params.append('customer_email', fallbackEmail);
+      const realEmail =
+        user?.userEmail &&
+        user.userEmail.includes('@') &&
+        !user.userEmail.trim().toLowerCase().endsWith('@aruvi.thirai.net')
+          ? user.userEmail.trim()
+          : '';
+      if (realEmail) {
+        params.append('customer_email', realEmail);
       }
       params.append('billing_address_collection', 'auto');
       params.append('metadata[userId]', String(userId));
@@ -1560,6 +1566,7 @@ exports.handleStripeCheckoutReturn = async (req, res) => {
       console.error('[Stripe Return] Error activating subscription:', err.message);
     }
 
+    const appReturnSuccess = `aruvi://stripe-return?status=success&session_id=${encodeURIComponent(sessionId)}`;
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     return res.status(200).send(`<!DOCTYPE html>
 <html>
@@ -1572,15 +1579,20 @@ exports.handleStripeCheckoutReturn = async (req, res) => {
     .box { background: #161922; border: 1px solid rgba(30,215,96,0.35); border-radius: 20px; padding: 32px 24px; max-width: 360px; width: 100%; }
     .icon { width: 64px; height: 64px; border-radius: 50%; background: rgba(30,215,96,0.18); color: #1ED760; font-size: 34px; display: flex; align-items: center; justify-content: center; margin: 0 auto 16px; }
     h2 { margin: 0 0 8px; font-size: 22px; font-weight: 800; }
-    p { margin: 0; color: #94a3b8; font-size: 14px; line-height: 1.5; }
+    p { margin: 0 0 18px; color: #94a3b8; font-size: 14px; line-height: 1.5; }
+    .btn { display: inline-block; padding: 12px 24px; border-radius: 999px; background: #1ED760; color: #000; font-weight: 800; font-size: 14px; text-decoration: none; }
   </style>
 </head>
 <body>
   <div class="box">
     <div class="icon">✓</div>
     <h2>Payment Successful!</h2>
-    <p>Your Aruvi Premium subscription is now active. Returning to the app...</p>
+    <p>Your Aruvi Premium subscription is now active.</p>
+    <a class="btn" href="${appReturnSuccess}">Return to Aruvi</a>
   </div>
+  <script>
+    setTimeout(function() { window.location.href = ${JSON.stringify(appReturnSuccess)}; }, 350);
+  </script>
 </body>
 </html>`);
   }
@@ -1592,6 +1604,7 @@ exports.handleStripeCheckoutReturn = async (req, res) => {
     );
   }
 
+  const appReturnCancel = `aruvi://stripe-return?status=cancel&session_id=${encodeURIComponent(sessionId)}`;
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
   return res.status(200).send(`<!DOCTYPE html>
 <html>
@@ -1603,14 +1616,19 @@ exports.handleStripeCheckoutReturn = async (req, res) => {
     body { background: #0f1117; color: #fff; font-family: -apple-system, sans-serif; display: flex; align-items: center; justify-content: center; height: 100vh; margin: 0; text-align: center; padding: 20px; }
     .box { background: #161922; border: 1px solid rgba(239,68,68,0.35); border-radius: 20px; padding: 32px 24px; max-width: 360px; width: 100%; }
     h2 { margin: 0 0 8px; font-size: 20px; font-weight: 800; color: #f87171; }
-    p { margin: 0; color: #94a3b8; font-size: 14px; }
+    p { margin: 0 0 18px; color: #94a3b8; font-size: 14px; }
+    .btn { display: inline-block; padding: 11px 22px; border-radius: 999px; background: #fff; color: #000; font-weight: 800; font-size: 13.5px; text-decoration: none; }
   </style>
 </head>
 <body>
   <div class="box">
     <h2>Payment Cancelled</h2>
-    <p>Returning to Aruvi...</p>
+    <p>No charge was made.</p>
+    <a class="btn" href="${appReturnCancel}">Return to Aruvi</a>
   </div>
+  <script>
+    setTimeout(function() { window.location.href = ${JSON.stringify(appReturnCancel)}; }, 350);
+  </script>
 </body>
 </html>`);
 };

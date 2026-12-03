@@ -1363,8 +1363,17 @@ async function evaluateUserPermissions(userId, options = {}) {
   const subState = await getUserSubscriptionState(userId);
   const rates = settings.exchange_rates_from_gbp || (await getExchangeRatesFromGbp());
 
+  // When Admin configures UK GBP in Payment Gateway, prioritize UK GBP (£) pricing
+  // unless an explicit country/currency override is requested via query params.
+  const explicitOverride = String(options.currency || options.countryCode || '').trim();
+  const configuredGatewayCurrency = String(settings.stripe_currency || 'GBP').trim().toUpperCase();
+
   let rawCountryOrCurrency = '';
-  if (userId) {
+  if (explicitOverride) {
+    rawCountryOrCurrency = explicitOverride;
+  } else if (configuredGatewayCurrency === 'GBP') {
+    rawCountryOrCurrency = 'GB';
+  } else if (userId) {
     try {
       const u = await User.findByPk(userId, {
         attributes: ['userCountryId', 'userCountryCode', 'userCountry', 'userMobile']
@@ -1379,10 +1388,7 @@ async function evaluateUserPermissions(userId, options = {}) {
       }
     } catch (_) {}
   }
-  if (!rawCountryOrCurrency) {
-    rawCountryOrCurrency = options.currency || options.countryCode || '';
-  }
-  const countryPricing = getCountryPricingFor(rawCountryOrCurrency || settings.stripe_currency || 'GB', settings.country_package_prices);
+  const countryPricing = getCountryPricingFor(rawCountryOrCurrency || configuredGatewayCurrency || 'GB', settings.country_package_prices);
   const activeCurrency = countryPricing.currency;
   const activeSymbol = countryPricing.symbol;
   const activeRate = Number(rates[activeCurrency] || 1.0);
