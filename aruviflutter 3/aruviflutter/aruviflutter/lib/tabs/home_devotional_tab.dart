@@ -147,22 +147,17 @@ class _HomeDevotionalTabState extends State<HomeDevotionalTab> {
         _fetchDevotionalData();
       },
       child: Container(
+        clipBehavior: Clip.antiAlias,
         decoration: BoxDecoration(
           color: const Color(0xFF1E1E1E),
           borderRadius: BorderRadius.circular(6),
         ),
         child: Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            SizedBox(
-              width: 55,
-              height: 55,
-              child: ClipRRect(
-                borderRadius: const BorderRadius.only(
-                  topLeft: Radius.circular(6),
-                  bottomLeft: Radius.circular(6),
-                ),
-                child: _buildImage(category.categoryImage, borderRadius: 0),
-              ),
+            AspectRatio(
+              aspectRatio: 1.0,
+              child: _buildImage(category.categoryImage, borderRadius: 0),
             ),
             const SizedBox(width: 10),
             Expanded(
@@ -413,7 +408,7 @@ class _HomeDevotionalTabState extends State<HomeDevotionalTab> {
                 shrinkWrap: true,
                 gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
                   crossAxisCount: 2,
-                  childAspectRatio: 2.8,
+                  mainAxisExtent: 58,
                   crossAxisSpacing: 10,
                   mainAxisSpacing: 10,
                 ),
