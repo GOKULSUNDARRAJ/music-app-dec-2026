@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:speech_to_text/speech_to_text.dart' as stt;
 import 'services/audio_service.dart';
+import 'services/voice_command_service.dart';
 import 'services/dj_api_service.dart';
 import 'widgets/dj_waveform_painter.dart';
 
@@ -228,16 +229,31 @@ class _DjChatAssistantTabState extends State<DjChatAssistantTab> {
     if (_isListening) {
       await _speech.stop();
       setState(() => _isListening = false);
+      unawaited(
+        AudioService().recoverIosPlaybackAfterMicClosed(
+          voiceStillActive: VoiceCommandService().isEffectivelyAllowed,
+        ),
+      );
       return;
     }
     final available = await _speech.initialize(
       onStatus: (status) {
         if (status == 'done' || status == 'notListening') {
           if (mounted) setState(() => _isListening = false);
+          unawaited(
+            AudioService().recoverIosPlaybackAfterMicClosed(
+              voiceStillActive: VoiceCommandService().isEffectivelyAllowed,
+            ),
+          );
         }
       },
       onError: (_) {
         if (mounted) setState(() => _isListening = false);
+        unawaited(
+          AudioService().recoverIosPlaybackAfterMicClosed(
+            voiceStillActive: VoiceCommandService().isEffectivelyAllowed,
+          ),
+        );
       },
     );
     if (available) {

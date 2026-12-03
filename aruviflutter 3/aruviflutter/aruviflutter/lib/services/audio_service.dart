@@ -781,7 +781,10 @@ class AudioService extends ChangeNotifier with WidgetsBindingObserver {
     return (catId.isNotEmpty && currentSong?.categoryId == catId) ||
         (catName.isNotEmpty && currentSong?.categoryName == catName);
   }
-  bool get isPlaying => isAdPlaying ? (_adPlayer?.value.isPlaying ?? false) : _player.playing;
+  bool _isRecoveringIosAudio = false;
+  bool get isPlaying => isAdPlaying
+      ? (_adPlayer?.value.isPlaying ?? false)
+      : (_isRecoveringIosAudio || _player.playing);
   bool _isPreparingSong = false;
   String? _loadingSongId;
   String? _loadingAudioUrl;
@@ -1781,16 +1784,62 @@ class AudioService extends ChangeNotifier with WidgetsBindingObserver {
   /// On iOS, `just_audio`'s `AudioPlayer.m` ignores `_player.play()` when `_playing` is already `YES`,
   /// even if iOS CoreAudio paused `AVQueuePlayer.rate` to `0.0` during an `AVAudioSession` transition.
   /// Calling `setSpeed(speed)` unconditionally sets `_player.rate = speed` on the native `AVQueuePlayer`.
-  Future<void> kickIosPlayerRateIfPlaying() async {
+  Future<void> kickIosPlayerRateIfPlaying({bool hardRebind = false}) async {
     if (!Platform.isIOS) return;
-    if (isAdPlaying || !_player.playing) return;
+    if (isAdPlaying || (!_player.playing && !_isRecoveringIosAudio)) return;
     try {
       final targetVol = _preDuckVolume != null ? 0.25 : (_player.volume <= 0.05 ? 1.0 : _player.volume);
       await _player.setVolume(targetVol);
       final currentSpeed = _player.speed <= 0 ? 1.0 : _player.speed;
+      if (hardRebind && _player.playing && !lostFocusToExternalApp) {
+        _isRecoveringIosAudio = true;
+        try {
+          await _player.pause();
+          await _speechAudioChannel.invokeMethod('ensureAudioSession', {
+            'inBackground': !_isAppInForeground,
+          });
+          unawaited(_player.play());
+        } finally {
+          _isRecoveringIosAudio = false;
+        }
+      }
       await _player.setSpeed(currentSpeed);
     } catch (e) {
+      _isRecoveringIosAudio = false;
       debugPrint('[ARUVI_AUDIO] kickIosPlayerRateIfPlaying error: $e');
+    }
+  }
+
+  /// Restores full volume, switches iOS AVAudioSession out of `.playAndRecord` back to `.playback`
+  /// (unless hands-free ambient voice is actively listening), and rebinds `AVQueuePlayer` output
+  /// so closing the mic never leaves playback silent on iOS.
+  Future<void> recoverIosPlaybackAfterMicClosed({required bool voiceStillActive}) async {
+    final restore = _preDuckVolume ?? 1.0;
+    _preDuckVolume = null;
+    try {
+      await _player.setVolume(restore <= 0.05 ? 1.0 : restore);
+    } catch (_) {}
+
+    if (!Platform.isIOS) return;
+    if (lostFocusToExternalApp) return;
+
+    await ensureIosPlaybackActive(
+      forceKickRate: false,
+      voiceActive: voiceStillActive && _isAppInForeground,
+      inBackground: !_isAppInForeground,
+    );
+    await kickIosPlayerRateIfPlaying(hardRebind: true);
+
+    for (final delayMs in const [200, 500, 950]) {
+      Future.delayed(Duration(milliseconds: delayMs), () {
+        if (!isAdPlaying && _player.playing && !lostFocusToExternalApp) {
+          ensureIosPlaybackActive(
+            forceKickRate: true,
+            voiceActive: voiceStillActive && _isAppInForeground,
+            inBackground: !_isAppInForeground,
+          );
+        }
+      });
     }
   }
 

@@ -62,22 +62,18 @@ import CarPlay
           .allowAirPlay,
           .mixWithOthers
         ]
-        if session.category != .playAndRecord ||
-            !session.categoryOptions.contains(.defaultToSpeaker) ||
-            !session.categoryOptions.contains(.mixWithOthers) {
-          try session.setCategory(.playAndRecord, mode: .default, options: desiredOptions)
-        }
+        try session.setCategory(.playAndRecord, mode: .default, options: desiredOptions)
         try session.setActive(true)
         if !isEarPodOrHeadsetConnected() {
           try? session.overrideOutputAudioPort(.speaker)
         }
       } else {
-        // CRITICAL FOR CARPLAY & LOCK SCREEN:
-        // Pure `.playback` with empty options (`[]`, NEVER `.mixWithOthers`) is required by iOS
-        // to make Aruvi the active Now Playing app for CPNowPlayingTemplate & MPRemoteCommandCenter.
-        if session.category != .playback || !session.categoryOptions.isEmpty {
-          try session.setCategory(.playback, mode: .default, options: [])
-        }
+        // CRITICAL FOR IPHONE SPEAKER OUTPUT, CARPLAY & LOCK SCREEN:
+        // Clear any `.playAndRecord` port override and UNCONDITIONALLY re-apply pure `.playback`
+        // + `setActive(true)` because `SpeechToTextPlugin.stopCurrentListen()` calls
+        // `audioSession.setActive(false)` which otherwise leaves `AVQueuePlayer` silent while playing.
+        try? session.overrideOutputAudioPort(.none)
+        try session.setCategory(.playback, mode: .default, options: [])
         try session.setActive(true)
         DispatchQueue.main.async {
           UIApplication.shared.beginReceivingRemoteControlEvents()
@@ -85,7 +81,7 @@ import CarPlay
       }
     } catch {
       if !useVoiceCategory {
-        // Retry pure `.playback` without `.mixWithOthers` so Now Playing ownership is never lost
+        try? session.overrideOutputAudioPort(.none)
         try? session.setCategory(.playback, mode: .default, options: [])
         try? session.setActive(true)
         DispatchQueue.main.async {
@@ -98,6 +94,9 @@ import CarPlay
           options: [.defaultToSpeaker, .allowBluetooth, .allowBluetoothA2DP, .allowAirPlay, .mixWithOthers]
         )
         try? session.setActive(true)
+        if !isEarPodOrHeadsetConnected() {
+          try? session.overrideOutputAudioPort(.speaker)
+        }
       }
     }
   }
@@ -122,7 +121,7 @@ import CarPlay
       speechAudioChannel?.invokeMethod("onIosAudioSessionRestored", arguments: nil)
     }
 
-    let delays: [TimeInterval] = [0.12, 0.35, 0.70]
+    let delays: [TimeInterval] = [0.08, 0.22, 0.45, 0.85, 1.35]
     for delay in delays {
       DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
         guard let self = self else { return }

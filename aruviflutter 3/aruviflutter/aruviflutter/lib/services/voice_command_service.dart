@@ -348,9 +348,13 @@ class VoiceCommandService extends ChangeNotifier {
     _partialPlayTimer?.cancel();
     _pendingPartialAction = null;
     _pendingPartialWords = null;
+    final wasListening = _isListening || _speech.isListening;
+    _isListening = false;
     try {
+      if (wasListening) {
+        _speech.cancel();
+      }
       _muteBeep();
-      _speech.cancel();
     } catch (_) {}
     if (Platform.isIOS) {
       AudioService().ensureIosPlaybackActive(
@@ -359,16 +363,22 @@ class VoiceCommandService extends ChangeNotifier {
         inBackground: !_isAppInForeground,
       );
     }
-    _isListening = false;
     notifyListeners();
   }
 
   /// Resume ambient listening after modal/dialog is dismissed.
   void resumeFromTemporaryPause() {
-    debugPrint('[ARUVI_VOICE] resumeFromTemporaryPause() called');
+    debugPrint('[ARUVI_VOICE] resumeFromTemporaryPause() called (isEffectivelyAllowed=$isEffectivelyAllowed)');
     _isPausedTemporarily = false;
-    if (isEffectivelyAllowed) {
+    if (isEffectivelyAllowed && (_isAppInForeground || Platform.isAndroid)) {
       _scheduleRestart(delayMs: 800);
+    } else {
+      unawaited(_unmuteBeep());
+      if (Platform.isIOS && !AudioService().lostFocusToExternalApp) {
+        unawaited(
+          AudioService().recoverIosPlaybackAfterMicClosed(voiceStillActive: false),
+        );
+      }
     }
   }
 
@@ -486,31 +496,33 @@ class VoiceCommandService extends ChangeNotifier {
     _pendingPartialAction = null;
     _pendingPartialWords = null;
     _isStartingListening = false;
+    final bool wasSpeechActive = _isListening || _speech.isListening;
+    _isListening = false;
+    notifyListeners();
+
     try {
-      await _muteBeep();
-      await _speech.stop();
-      await _speech.cancel();
+      if (wasSpeechActive) {
+        if (Platform.isAndroid) {
+          await _muteBeep();
+        }
+        await _speech.stop();
+        await _speech.cancel();
+      }
       if (!isEffectivelyAllowed) {
         if (Platform.isIOS) {
           await _unmuteBeep();
-          await AudioService().ensureIosPlaybackActive(
-            forceKickRate: true,
-            voiceActive: false,
-            inBackground: !_isAppInForeground,
+          await AudioService().recoverIosPlaybackAfterMicClosed(
+            voiceStillActive: false,
           );
         } else {
           Future.delayed(const Duration(milliseconds: 500), _unmuteBeep);
         }
       } else if (Platform.isIOS) {
-        await AudioService().ensureIosPlaybackActive(
-          forceKickRate: true,
-          voiceActive: _isAppInForeground,
-          inBackground: !_isAppInForeground,
+        await AudioService().recoverIosPlaybackAfterMicClosed(
+          voiceStillActive: _isAppInForeground && !_isPausedTemporarily,
         );
       }
     } catch (_) {}
-    _isListening = false;
-    notifyListeners();
   }
 
   void _onStatus(String status) {
@@ -526,12 +538,13 @@ class VoiceCommandService extends ChangeNotifier {
       notifyListeners();
       if (Platform.isIOS) {
         // SpeechToTextPlugin.stopCurrentListen() on iOS calls audioSession.setActive(false);
-        // immediately reactivate AVAudioSession and kick AVQueuePlayer.rate if playing!
+        // immediately reactivate AVAudioSession and rebind AVQueuePlayer output if playing!
         if (!AudioService().lostFocusToExternalApp) {
-          AudioService().ensureIosPlaybackActive(
-            forceKickRate: true,
-            voiceActive: isEffectivelyAllowed && _isAppInForeground && !_isPausedTemporarily,
-            inBackground: !_isAppInForeground,
+          final stillActive = isEffectivelyAllowed && _isAppInForeground && !_isPausedTemporarily;
+          unawaited(
+            AudioService().recoverIosPlaybackAfterMicClosed(
+              voiceStillActive: stillActive,
+            ),
           );
         }
       } else if (Platform.isAndroid && AudioService().isPlaying && !AudioService().lostFocusToExternalApp) {

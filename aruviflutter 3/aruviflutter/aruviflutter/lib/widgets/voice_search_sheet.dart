@@ -39,15 +39,27 @@ class _VoiceSearchSheetState extends State<VoiceSearchSheet> with SingleTickerPr
   Timer? _partialPlayTimer;
   int _lastSoundLevelLogMs = 0;
 
+  bool _micTornDown = false;
+
+  Future<void> _teardownMicAndRestoreAudio() async {
+    if (_micTornDown) return;
+    _micTornDown = true;
+    try {
+      await _speech.stop();
+      await _speech.cancel();
+    } catch (_) {}
+    VoiceCommandService().resumeFromTemporaryPause();
+    await AudioService().recoverIosPlaybackAfterMicClosed(
+      voiceStillActive: VoiceCommandService().isEffectivelyAllowed,
+    );
+  }
+
   void _safePop([String? result]) {
     if (_hasPopped) return;
     _hasPopped = true;
     _autoSubmitTimer?.cancel();
     _partialPlayTimer?.cancel();
-    try {
-      _speech.stop();
-    } catch (_) {}
-    AudioService().unduckVolume();
+    unawaited(_teardownMicAndRestoreAudio());
     if (mounted && Navigator.of(context, rootNavigator: true).canPop()) {
       Navigator.of(context, rootNavigator: true).pop(result);
     }
@@ -156,7 +168,13 @@ class _VoiceSearchSheetState extends State<VoiceSearchSheet> with SingleTickerPr
       });
       _pulseController.stop();
       _pulseController.reset();
-      AudioService().ensureIosPlaybackActive(forceKickRate: true);
+      unawaited(
+        AudioService().recoverIosPlaybackAfterMicClosed(
+          voiceStillActive: _micTornDown
+              ? VoiceCommandService().isEffectivelyAllowed
+              : true,
+        ),
+      );
 
       // If we have captured words and stopped listening, schedule auto-submit
       if (_words.trim().isNotEmpty) {
@@ -236,6 +254,11 @@ class _VoiceSearchSheetState extends State<VoiceSearchSheet> with SingleTickerPr
     _autoSubmitTimer?.cancel();
     _partialPlayTimer?.cancel();
     await _speech.stop();
+    unawaited(
+      AudioService().recoverIosPlaybackAfterMicClosed(
+        voiceStillActive: VoiceCommandService().isEffectivelyAllowed,
+      ),
+    );
     if (mounted) {
       setState(() {
         _isListening = false;
@@ -412,12 +435,8 @@ class _VoiceSearchSheetState extends State<VoiceSearchSheet> with SingleTickerPr
     _hasPopped = true;
     _autoSubmitTimer?.cancel();
     _partialPlayTimer?.cancel();
-    try {
-      _speech.stop();
-    } catch (_) {}
-    AudioService().unduckVolume();
     _pulseController.dispose();
-    VoiceCommandService().resumeFromTemporaryPause();
+    unawaited(_teardownMicAndRestoreAudio());
     super.dispose();
   }
 
