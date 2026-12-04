@@ -30,6 +30,7 @@ import CallKit
   // so `speech_to_text` NEVER calls `AVAudioSession.setActive(false)` and NEVER silences music playback!)
   private let speechWorkQueue = DispatchQueue(label: "com.aruvi.ios.speechEngine", qos: .userInitiated)
   private var ambientSpeechDesired: Bool = false
+  private var keepVoiceSessionActive: Bool = false
   private var modalVoiceSearchActive: Bool = false
   private var speechLocaleId: String? = nil
   private var speechSessionGeneration: Int = 0
@@ -42,8 +43,117 @@ import CallKit
   private var modalSilenceWorkItem: DispatchWorkItem?
   private var lastDispatchedTranscript: String = ""
 
+  // Native iOS System Volume Control (`com.saalai.salaimusicapp/volume`) via MPVolumeView
+  private var systemVolumeView: MPVolumeView?
+  private var volumeChangeGeneration: Int = 0
+  private var lastRequestedSystemVolume: Float? = nil
+  private var lastRequestedVolumeUptime: TimeInterval = 0
+
   private var isAnyVoiceActive: Bool {
-    return (ambientSpeechDesired || modalVoiceSearchActive) && !isAppInBackground && !isCarPlayConnected()
+    return (ambientSpeechDesired || keepVoiceSessionActive || modalVoiceSearchActive) && !isAppInBackground && !isCarPlayConnected()
+  }
+
+  private func findActiveHostWindow() -> UIWindow? {
+    if let vcWin = findSceneFlutterViewController()?.view.window {
+      return vcWin
+    }
+    if let w = window {
+      return w
+    }
+    for scene in UIApplication.shared.connectedScenes {
+      if let windowScene = scene as? UIWindowScene {
+        if let keyWin = windowScene.windows.first(where: { $0.isKeyWindow }) {
+          return keyWin
+        }
+        if let firstWin = windowScene.windows.first {
+          return firstWin
+        }
+      }
+    }
+    return nil
+  }
+
+  private func findVolumeSlider(in view: UIView) -> UISlider? {
+    for sub in view.subviews {
+      if let slider = sub as? UISlider {
+        return slider
+      }
+      if let nested = findVolumeSlider(in: sub) {
+        return nested
+      }
+    }
+    return nil
+  }
+
+  private func currentEffectiveSystemVolume() -> Float {
+    let now = ProcessInfo.processInfo.systemUptime
+    if let recent = lastRequestedSystemVolume, (now - lastRequestedVolumeUptime) < 1.5 {
+      return recent
+    }
+    return AVAudioSession.sharedInstance().outputVolume
+  }
+
+  /// Programmatically adjusts iPhone hardware system volume (`0.0 ... 1.0`) via `MPVolumeView`
+  /// attached inside the active `UIWindow` viewport, then detaches cleanly after `0.85s` so
+  /// physical side volume buttons continue displaying Apple's native volume HUD.
+  private func setIosSystemVolume(_ rawVolume: Float) {
+    let clamped = max(0.0, min(1.0, rawVolume))
+    lastRequestedSystemVolume = clamped
+    lastRequestedVolumeUptime = ProcessInfo.processInfo.systemUptime
+
+    DispatchQueue.main.async { [weak self] in
+      guard let self = self else { return }
+      self.volumeChangeGeneration += 1
+      let gen = self.volumeChangeGeneration
+
+      let vv: MPVolumeView
+      if let existing = self.systemVolumeView {
+        vv = existing
+      } else {
+        let created = MPVolumeView(frame: CGRect(x: 2, y: 2, width: 24, height: 24))
+        created.alpha = 0.015
+        created.isUserInteractionEnabled = false
+        created.clipsToBounds = true
+        self.systemVolumeView = created
+        vv = created
+      }
+
+      vv.isHidden = false
+      if let hostWindow = self.findActiveHostWindow() {
+        if vv.superview !== hostWindow {
+          vv.removeFromSuperview()
+          hostWindow.addSubview(vv)
+        }
+      } else if let vcView = self.findSceneFlutterViewController()?.view {
+        if vv.superview !== vcView {
+          vv.removeFromSuperview()
+          vcView.addSubview(vv)
+        }
+      }
+      vv.setNeedsLayout()
+      vv.layoutIfNeeded()
+
+      let applySlider: () -> Void = { [weak self] in
+        guard let self = self, self.volumeChangeGeneration == gen, let activeVV = self.systemVolumeView else { return }
+        activeVV.setNeedsLayout()
+        activeVV.layoutIfNeeded()
+        if let slider = self.findVolumeSlider(in: activeVV) {
+          slider.setValue(clamped, animated: false)
+          slider.value = clamped
+          slider.sendActions(for: [.valueChanged, .touchUpInside])
+        }
+      }
+
+      // Apply across 3 main-runloop ticks (+15ms, +85ms, +210ms) so MPVolumeController route binding always commits
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.015, execute: applySlider)
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.085, execute: applySlider)
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.210, execute: applySlider)
+
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.85) { [weak self] in
+        guard let self = self, self.volumeChangeGeneration == gen else { return }
+        self.systemVolumeView?.removeFromSuperview()
+      }
+    }
   }
 
   func isCarPlayConnected() -> Bool {
@@ -81,6 +191,7 @@ import CallKit
 
     let session = AVAudioSession.sharedInstance()
     let useVoiceCategory = voiceActive && !isAppInBackground && !isCarPlayConnected()
+    var didChangeCategory = false
 
     if useVoiceCategory {
       let desiredOptions: AVAudioSession.CategoryOptions = [
@@ -96,10 +207,14 @@ import CallKit
 
       if !alreadyConfigured {
         try? session.setCategory(.playAndRecord, mode: .default, options: desiredOptions)
+        didChangeCategory = true
       }
       if !alreadyConfigured || forceReactivate {
         try? session.setActive(true)
-        if !isEarPodOrHeadsetConnected() {
+      }
+      if !isEarPodOrHeadsetConnected() {
+        let routedToReceiver = session.currentRoute.outputs.contains(where: { $0.portType == .builtInReceiver })
+        if !alreadyConfigured || forceReactivate || routedToReceiver {
           try? session.overrideOutputAudioPort(.speaker)
         }
       }
@@ -110,6 +225,9 @@ import CallKit
         session.categoryOptions.isEmpty
 
       if !alreadyPlayback || forceReactivate {
+        if !alreadyPlayback {
+          didChangeCategory = true
+        }
         try? session.overrideOutputAudioPort(.none)
         try? session.setCategory(.playback, mode: .default, options: [])
         try? session.setActive(true)
@@ -117,6 +235,13 @@ import CallKit
       DispatchQueue.main.async {
         UIApplication.shared.beginReceivingRemoteControlEvents()
       }
+    }
+
+    // If AVAudioSession switched categories within 3s of a voice volume command, re-sync the new category's hardware volume
+    if didChangeCategory,
+       let recentVol = lastRequestedSystemVolume,
+       (ProcessInfo.processInfo.systemUptime - lastRequestedVolumeUptime) < 3.0 {
+      setIosSystemVolume(recentVol)
     }
   }
 
@@ -380,6 +505,7 @@ import CallKit
 
   private func startIosAmbientEngineAsync(localeId: String?) {
     ambientSpeechDesired = true
+    keepVoiceSessionActive = true
     if let loc = localeId, !loc.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
       speechLocaleId = loc
     }
@@ -391,6 +517,7 @@ import CallKit
       guard let self = self else { return }
       if !granted {
         self.ambientSpeechDesired = false
+        self.keepVoiceSessionActive = false
         DispatchQueue.main.async {
           self.speechAudioChannel?.invokeMethod("onIosSpeechPermissionDenied", arguments: nil)
         }
@@ -456,6 +583,12 @@ import CallKit
     do {
       engine.prepare()
       try engine.start()
+      if !isEarPodOrHeadsetConnected() {
+        let session = AVAudioSession.sharedInstance()
+        if session.currentRoute.outputs.contains(where: { $0.portType == .builtInReceiver }) {
+          try? session.overrideOutputAudioPort(.speaker)
+        }
+      }
     } catch {
       inputNode.removeTap(onBus: 0)
       scheduleAmbientRestartOnQueue(after: 1.5, expectedGen: gen)
@@ -545,6 +678,7 @@ import CallKit
     }
 
     if !keepVoiceSession && !modalVoiceSearchActive {
+      keepVoiceSessionActive = false
       if !isInterruptedByExternalAudio {
         configureAudioSession(voiceActive: false, forceReactivate: true)
       }
@@ -556,6 +690,7 @@ import CallKit
 
   private func stopIosAmbientEngineAsync(keepVoiceSession: Bool) {
     ambientSpeechDesired = false
+    keepVoiceSessionActive = keepVoiceSession
     speechWorkQueue.async { [weak self] in
       guard let self = self else { return }
       if !self.modalVoiceSearchActive {
@@ -612,7 +747,7 @@ import CallKit
       return nil
     }
 
-    if boundMessenger === resolvedMessenger && speechAudioChannel != nil && carplayChannel != nil {
+    if boundMessenger === resolvedMessenger && speechAudioChannel != nil && carplayChannel != nil && volumeChannel != nil {
       return resolvedMessenger
     }
     boundMessenger = resolvedMessenger
@@ -622,6 +757,49 @@ import CallKit
       binaryMessenger: resolvedMessenger
     )
     carplayChannel = cpChannel
+
+    let volChannel = FlutterMethodChannel(
+      name: "com.saalai.salaimusicapp/volume",
+      binaryMessenger: resolvedMessenger
+    )
+    volumeChannel = volChannel
+
+    volChannel.setMethodCallHandler { [weak self] call, result in
+      guard let self = self else {
+        result(false)
+        return
+      }
+      switch call.method {
+      case "volumeUp":
+        let current = self.currentEffectiveSystemVolume()
+        let target = min(1.0, current + 0.15)
+        self.setIosSystemVolume(target)
+        result(Int(round(target * 10.0)))
+      case "volumeDown":
+        let current = self.currentEffectiveSystemVolume()
+        let target = max(0.0, current - 0.15)
+        self.setIosSystemVolume(target)
+        result(Int(round(target * 10.0)))
+      case "setVolumeLevel":
+        var level = 5
+        if let args = call.arguments as? [String: Any] {
+          if let intVal = args["level"] as? Int {
+            level = intVal
+          } else if let numVal = args["level"] as? NSNumber {
+            level = numVal.intValue
+          }
+        }
+        let clampedLevel = max(0, min(10, level))
+        let target = Float(clampedLevel) / 10.0
+        self.setIosSystemVolume(target)
+        result(clampedLevel)
+      case "getVolumeLevel":
+        let scale10 = Int(round(self.currentEffectiveSystemVolume() * 10.0))
+        result(max(0, min(10, scale10)))
+      default:
+        result(FlutterMethodNotImplemented)
+      }
+    }
 
     let spChannel = FlutterMethodChannel(
       name: "com.saalai.salaimusicapp/speech_audio",
@@ -673,6 +851,7 @@ import CallKit
         result(true)
       case "ensureAudioSession":
         var userInitiatedPlay = false
+        var explicitVoiceActive: Bool? = nil
         if let args = call.arguments as? [String: Any] {
           if let inBackground = args["inBackground"] as? Bool {
             self.isAppInBackground = inBackground
@@ -680,11 +859,14 @@ import CallKit
           if let initiated = args["userInitiatedPlay"] as? Bool {
             userInitiatedPlay = initiated
           }
+          if let va = args["voiceActive"] as? Bool {
+            explicitVoiceActive = va
+          }
         }
         if userInitiatedPlay {
           self.isInterruptedByExternalAudio = false
         }
-        let effectiveVoice = self.isAnyVoiceActive
+        let effectiveVoice = (explicitVoiceActive ?? self.isAnyVoiceActive) && !self.isAppInBackground && !self.isCarPlayConnected()
         self.enforceAudioSessionWithRetries(
           voiceActive: effectiveVoice,
           notifyFlutter: !effectiveVoice || userInitiatedPlay

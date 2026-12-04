@@ -740,6 +740,25 @@ class VoiceCommandService extends ChangeNotifier {
       return;
     }
 
+    // When a specific volume level is heard as a partial result (e.g. "volume 1" right before "volume 10"),
+    // wait 450ms so multi-digit / revised recognition ("10" vs "1", "5" vs "4") settles cleanly!
+    if (action.type == VoiceActionType.setVolumeLevel && !isFinal) {
+      debugPrint('[ARUVI_VOICE] Ambient partial SET_VOLUME_LEVEL ("$words" -> ${action.volumeLevel}) heard. Waiting 450ms for final number...');
+      _partialPlayTimer?.cancel();
+      _pendingPartialAction = action;
+      _pendingPartialWords = words;
+      _partialPlayTimer = Timer(const Duration(milliseconds: 450), () {
+        if (!_isExecuting && !_isPausedTemporarily && _isEnabled && _pendingPartialAction != null) {
+          final act = _pendingPartialAction!;
+          final w = _pendingPartialWords ?? words;
+          _pendingPartialAction = null;
+          _pendingPartialWords = null;
+          _executeAction(act, w);
+        }
+      });
+      return;
+    }
+
     // When a song/playlist query is heard as a partial result (e.g. "play master" before "playlist" or "song"),
     // listen carefully and wait for the user to finish speaking "playlist" or "song" (or multi-word title)!
     if ((action.type == VoiceActionType.playMusicQuery || action.type == VoiceActionType.searchQuery) && !isFinal) {
@@ -953,53 +972,58 @@ class VoiceCommandService extends ChangeNotifier {
       return const VoiceActionResult(VoiceActionType.play);
     }
 
-    // 2. Set Specific Volume Level (1 to 10)
-    // Supports: "volume 4", "valom 5", "valom4", "volume 8", "valom8", "volume 1", "volume 10",
+    // 2. Set Specific Volume Level (0 to 10)
+    // Supports: "volume 5", "vount 5", "valom 5", "valom4", "volume 8", "valom8", "volume 1", "volume 10", "mute",
     // "set volume to 8", "volume level 5", "volume four", "valom for", "volume eight", "sound 6", etc.
+    if (text == 'mute' || text == 'mute audio' || text == 'mute sound' || text == 'mute music' || text == 'mute volume') {
+      return const VoiceActionResult.volumeLevel(0);
+    }
+
     const numberWords = {
-      '1': 1, 'one': 1,
+      '0': 0, 'zero': 0,
+      '1': 1, 'one': 1, 'won': 1,
       '2': 2, 'two': 2, 'to': 2, 'too': 2,
       '3': 3, 'three': 3, 'tree': 3,
       '4': 4, 'four': 4, 'for': 4, 'fore': 4,
-      '5': 5, 'five': 5,
+      '5': 5, 'five': 5, 'fight': 5, 'fine': 5, 'file': 5,
       '6': 6, 'six': 6,
       '7': 7, 'seven': 7,
       '8': 8, 'eight': 8, 'ate': 8,
       '9': 9, 'nine': 9,
-      '10': 10, 'ten': 10,
+      '10': 10, 'ten': 10, 'full': 10, 'max': 10, 'maximum': 10,
     };
 
     final concatVolumeMatch = RegExp(
-      r'\b(?:volume|vol|valom|vlosum|sound|audio)(10|[1-9])\b',
+      r'\b(?:volume|volum|vol|valom|valium|vollum|walum|wollum|vount|vaunt|balum|vlosum|sound|audio)(10|[0-9])\b',
       caseSensitive: false,
     ).firstMatch(text);
     if (concatVolumeMatch != null) {
       final lvl = int.tryParse(concatVolumeMatch.group(1)!);
-      if (lvl != null && lvl >= 1 && lvl <= 10) {
+      if (lvl != null && lvl >= 0 && lvl <= 10) {
         return VoiceActionResult.volumeLevel(lvl);
       }
     }
 
     final volumeLevelMatch = RegExp(
-      r'(?:(?:set|change|make|turn)\s+)?(?:the\s+)?(?:volume|vol|valom|vlosum|sound|audio)\s*(?:level|at|to|is)?\s*(10|[1-9]|one|two|to|too|three|tree|four|for|fore|five|six|seven|eight|ate|nine|ten)\b',
+      r'(?:(?:set|change|make|turn)\s+)?(?:the\s+)?(?:volume|volum|vol|valom|valium|vollum|walum|wollum|vount|vaunt|balum|vlosum|sound|audio)\s*(?:level|at|to|is)?\s*(10|[0-9]|zero|one|won|two|to|too|three|tree|four|for|fore|five|fight|fine|file|six|seven|eight|ate|nine|ten|full|max|maximum)\b',
       caseSensitive: false,
     ).firstMatch(text);
     if (volumeLevelMatch != null && volumeLevelMatch.group(1) != null) {
       final token = volumeLevelMatch.group(1)!.toLowerCase().trim();
       final lvl = numberWords[token];
-      if (lvl != null && lvl >= 1 && lvl <= 10) {
+      if (lvl != null && lvl >= 0 && lvl <= 10) {
         return VoiceActionResult.volumeLevel(lvl);
       }
     }
 
     final reverseVolumeMatch = RegExp(
-      r'\b(10|[1-9]|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:level\s+)?(?:volume|vol|valom|vlosum|sound)\b',
+      r'\b(10|[0-9]|zero|one|two|three|four|five|six|seven|eight|nine|ten|full|max|maximum)\s+(?:level\s+)?(?:volume|volum|vol|valom|valium|vollum|walum|wollum|vount|vaunt|balum|vlosum|sound)\b',
       caseSensitive: false,
     ).firstMatch(text);
     if (reverseVolumeMatch != null && reverseVolumeMatch.group(1) != null) {
       final token = reverseVolumeMatch.group(1)!.toLowerCase().trim();
       final lvl = numberWords[token];
-      if (lvl != null && lvl >= 1 && lvl <= 10) {
+      if (lvl != null && lvl >= 0 && lvl <= 10) {
         return VoiceActionResult.volumeLevel(lvl);
       }
     }
@@ -1333,7 +1357,12 @@ class VoiceCommandService extends ChangeNotifier {
         break;
     }
 
-    if (Platform.isIOS && AudioService().isPlaying) {
+    final isVolumeOnlyAction =
+        action.type == VoiceActionType.volumeUp ||
+        action.type == VoiceActionType.volumeDown ||
+        action.type == VoiceActionType.setVolumeLevel;
+
+    if (Platform.isIOS && AudioService().isPlaying && !isVolumeOnlyAction) {
       await AudioService().ensureIosPlaybackActive(
         forceKickRate: true,
         voiceActive: isEffectivelyAllowed && _isAppInForeground && !_isPausedTemporarily,

@@ -1893,10 +1893,9 @@ class AudioService extends ChangeNotifier with WidgetsBindingObserver {
     } catch (e) {
       debugPrint('[ARUVI_AUDIO] Error adjusting system volume up: $e');
     }
-    if (_player.volume < 1.0) {
-      final newVol = (_player.volume + 0.15).clamp(0.0, 1.0);
-      await _player.setVolume(newVol);
-    }
+    try {
+      await _player.setVolume(1.0);
+    } catch (_) {}
   }
 
   Future<void> volumeDown() async {
@@ -1909,7 +1908,7 @@ class AudioService extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> setVolumeLevel(int level) async {
-    final clamped = level.clamp(1, 10);
+    final clamped = level.clamp(0, 10);
     debugPrint('[ARUVI_AUDIO] setVolumeLevel($clamped) called');
     try {
       await _volumeChannel.invokeMethod('setVolumeLevel', {'level': clamped});
@@ -1917,7 +1916,7 @@ class AudioService extends ChangeNotifier with WidgetsBindingObserver {
       debugPrint('[ARUVI_AUDIO] Error setting system volume level: $e');
     }
     try {
-      await _player.setVolume(1.0);
+      await _player.setVolume(clamped == 0 ? 0.0 : 1.0);
     } catch (_) {}
   }
 

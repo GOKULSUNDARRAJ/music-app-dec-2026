@@ -340,14 +340,15 @@ class _VoiceSearchSheetState extends State<VoiceSearchSheet> with SingleTickerPr
       final cleanText = spokenWords.toLowerCase().trim();
       final isSingleWordPlay = (cleanText == 'play' || cleanText == 'paly');
 
-      if (isSingleWordPlay && !isFinal) {
-        debugPrint('[ARUVI_VOICE] Partial "play" heard. Waiting 1200ms for possible slow speech ("next" / "preview" / query)...');
+      if ((isSingleWordPlay || playbackAction.type == VoiceActionType.setVolumeLevel) && !isFinal) {
+        final waitMs = playbackAction.type == VoiceActionType.setVolumeLevel ? 500 : 1200;
+        debugPrint('[ARUVI_VOICE] Partial "${playbackAction.type}" ("$spokenWords") heard. Waiting ${waitMs}ms for full phrase...');
         setState(() {
           _words = spokenWords;
           _statusText = 'Hearing: "$spokenWords"...';
         });
         _partialPlayTimer?.cancel();
-        _partialPlayTimer = Timer(const Duration(milliseconds: 1200), () {
+        _partialPlayTimer = Timer(Duration(milliseconds: waitMs), () {
           if (mounted && !_hasPopped && _words.toLowerCase().trim() == cleanText) {
             _handlePlaybackAction(playbackAction, spokenWords);
           }
