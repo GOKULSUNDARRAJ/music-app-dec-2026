@@ -227,10 +227,15 @@ class VoiceCommandService extends ChangeNotifier {
           await AudioService().kickIosPlayerRateIfPlaying();
         }
       } else if (call.method == 'onExternalAudioInterruptionBegan') {
-        await AudioService().handleExternalInterruptionBegan();
+        final isPhoneCall = (call.arguments is Map) && (call.arguments['isPhoneCall'] == true);
+        await AudioService().handleExternalInterruptionBegan(isPhoneCall: isPhoneCall);
       } else if (call.method == 'onExternalAudioInterruptionEnded') {
         final shouldResume = (call.arguments is Map) && (call.arguments['shouldResume'] == true);
-        await AudioService().handleExternalInterruptionEnded(shouldResume: shouldResume);
+        final fromPhoneCall = (call.arguments is Map) && (call.arguments['fromPhoneCall'] == true);
+        await AudioService().handleExternalInterruptionEnded(
+          shouldResume: shouldResume,
+          fromPhoneCall: fromPhoneCall,
+        );
       }
       return null;
     });

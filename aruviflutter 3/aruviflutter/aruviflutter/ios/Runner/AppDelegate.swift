@@ -4,9 +4,10 @@ import AVFoundation
 import MediaPlayer
 import CarPlay
 import Speech
+import CallKit
 
 @main
-@objc class AppDelegate: FlutterAppDelegate {
+@objc class AppDelegate: FlutterAppDelegate, CXCallObserverDelegate {
   static weak var shared: AppDelegate?
 
   var carplayChannel: FlutterMethodChannel?
@@ -14,6 +15,9 @@ import Speech
   var volumeChannel: FlutterMethodChannel?
 
   private weak var boundMessenger: FlutterBinaryMessenger?
+  private let callObserver = CXCallObserver()
+  private var isPhoneCallActive: Bool = false
+  private var wasInterruptedDuringPhoneCall: Bool = false
   private var isAppInBackground: Bool = false
   private var isInterruptedByExternalAudio: Bool = false
   private var isConfiguringAudioSession: Bool = false
@@ -710,6 +714,8 @@ import Speech
     if observersRegistered { return }
     observersRegistered = true
 
+    callObserver.setDelegate(self, queue: .main)
+
     NotificationCenter.default.addObserver(
       self,
       selector: #selector(handleAudioRouteChange(_:)),
@@ -752,6 +758,53 @@ import Speech
       name: UIScene.didActivateNotification,
       object: nil
     )
+  }
+
+  /// Tracks cellular & VoIP CallKit calls so answered ("attended") phone calls reliably auto-resume
+  /// playback as soon as the call is hung up ("cut"), even when iOS omits `.shouldResume` on InterruptionType.ended.
+  func callObserver(_ callObserver: CXCallObserver, callChanged call: CXCall) {
+    ensureFlutterChannels()
+    let anyActiveCall = callObserver.calls.contains(where: { !$0.hasEnded })
+
+    if anyActiveCall {
+      if !isPhoneCallActive {
+        isPhoneCallActive = true
+        wasInterruptedDuringPhoneCall = true
+        isInterruptedByExternalAudio = true
+        audioSessionRetryGeneration += 1
+        beginTemporaryBackgroundTask()
+        stopIosModalVoiceSearchAsync()
+        stopIosAmbientEngineAsync(keepVoiceSession: false)
+        speechAudioChannel?.invokeMethod(
+          "onExternalAudioInterruptionBegan",
+          arguments: ["isPhoneCall": true]
+        )
+      }
+    } else {
+      isPhoneCallActive = false
+      if wasInterruptedDuringPhoneCall {
+        wasInterruptedDuringPhoneCall = false
+        isInterruptedByExternalAudio = false
+        beginTemporaryBackgroundTask()
+
+        // Allow ~0.45s (plus a 1.1s retry) for iOS Telephony / CallKit to release baseband audio hardware after hangup
+        for delay in [0.45, 1.10] {
+          DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self = self else { return }
+            guard !self.isPhoneCallActive else { return }
+            self.isInterruptedByExternalAudio = false
+            self.configureAudioSession(voiceActive: self.isAnyVoiceActive, forceReactivate: true)
+            self.speechAudioChannel?.invokeMethod(
+              "onExternalAudioInterruptionEnded",
+              arguments: ["shouldResume": true, "fromPhoneCall": true]
+            )
+            if delay > 1.0 {
+              self.endTemporaryBackgroundTask()
+            }
+          }
+        }
+      }
+    }
   }
 
   @objc private func handleSceneDidActivate(_ notification: Notification) {
@@ -827,11 +880,18 @@ import Speech
            reason == .appWasSuspended {
           return
         }
+        let activeCallNow = self.isPhoneCallActive || self.callObserver.calls.contains(where: { !$0.hasEnded })
+        if activeCallNow {
+          self.wasInterruptedDuringPhoneCall = true
+        }
         self.isInterruptedByExternalAudio = true
         self.audioSessionRetryGeneration += 1
         self.stopIosModalVoiceSearchAsync()
         self.stopIosAmbientEngineAsync(keepVoiceSession: false)
-        self.speechAudioChannel?.invokeMethod("onExternalAudioInterruptionBegan", arguments: nil)
+        self.speechAudioChannel?.invokeMethod(
+          "onExternalAudioInterruptionBegan",
+          arguments: ["isPhoneCall": activeCallNow]
+        )
 
       case .ended:
         var shouldResume = false
@@ -839,13 +899,19 @@ import Speech
           let options = AVAudioSession.InterruptionOptions(rawValue: optionsValue)
           shouldResume = options.contains(.shouldResume)
         }
-        if shouldResume {
+        let callStillActive = self.callObserver.calls.contains(where: { !$0.hasEnded })
+        let resumeAfterCall = self.wasInterruptedDuringPhoneCall && !callStillActive
+        let effectiveResume = shouldResume || resumeAfterCall
+
+        if effectiveResume && !callStillActive {
+          self.wasInterruptedDuringPhoneCall = false
+          self.isPhoneCallActive = false
           self.isInterruptedByExternalAudio = false
           self.configureAudioSession(voiceActive: self.isAnyVoiceActive, forceReactivate: true)
         }
         self.speechAudioChannel?.invokeMethod(
           "onExternalAudioInterruptionEnded",
-          arguments: ["shouldResume": shouldResume]
+          arguments: ["shouldResume": effectiveResume, "fromPhoneCall": resumeAfterCall]
         )
 
       @unknown default:
@@ -885,6 +951,21 @@ import Speech
       self.isAppInBackground = false
       self.endTemporaryBackgroundTask()
       self.ensureFlutterChannels()
+
+      // Safety catch: if the app was suspended during a long phone call and re-activated after hangup
+      let anyActiveCall = self.callObserver.calls.contains(where: { !$0.hasEnded })
+      if self.wasInterruptedDuringPhoneCall && !anyActiveCall {
+        self.wasInterruptedDuringPhoneCall = false
+        self.isPhoneCallActive = false
+        self.isInterruptedByExternalAudio = false
+        self.configureAudioSession(voiceActive: self.isAnyVoiceActive, forceReactivate: true)
+        self.speechAudioChannel?.invokeMethod(
+          "onExternalAudioInterruptionEnded",
+          arguments: ["shouldResume": true, "fromPhoneCall": true]
+        )
+        return
+      }
+
       guard !self.isInterruptedByExternalAudio else { return }
       self.configureAudioSession(voiceActive: self.isAnyVoiceActive, forceReactivate: true)
     }

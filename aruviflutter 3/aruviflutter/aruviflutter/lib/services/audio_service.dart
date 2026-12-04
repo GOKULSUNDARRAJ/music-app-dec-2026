@@ -75,24 +75,49 @@ class AudioService extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  Future<void> handleExternalInterruptionBegan() async {
-    debugPrint('[ARUVI_AUDIO] External audio interruption BEGAN -> pausing Aruvi');
+  int _pendingPhoneCallResumeUntilMs = 0;
+
+  Future<void> handleExternalInterruptionBegan({bool isPhoneCall = false}) async {
+    final currentlyActive = isPlaying || _player.playing || isBufferingOrLoading;
+    debugPrint('[ARUVI_AUDIO] External audio interruption BEGAN (isPhoneCall: $isPhoneCall, currentlyActive: $currentlyActive)');
     lostFocusToExternalApp = true;
-    _wasPausedByTransientInterruption = isPlaying || _player.playing;
+    // Preserve `true` across duplicate `.began` notifications (e.g. CallKit + AVAudioSession both firing on incoming call)
+    if (currentlyActive) {
+      _wasPausedByTransientInterruption = true;
+    }
     onExternalAudioFocusLost?.call();
-    if (isPlaying || _player.playing || isBufferingOrLoading) {
+    if (currentlyActive) {
       await pause();
     }
   }
 
-  Future<void> handleExternalInterruptionEnded({required bool shouldResume}) async {
-    debugPrint('[ARUVI_AUDIO] External audio interruption ENDED (shouldResume: $shouldResume)');
-    if (shouldResume && _wasPausedByTransientInterruption) {
+  Future<void> handleExternalInterruptionEnded({
+    required bool shouldResume,
+    bool fromPhoneCall = false,
+  }) async {
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final withinPhoneCallRetryWindow = nowMs < _pendingPhoneCallResumeUntilMs;
+    debugPrint(
+      '[ARUVI_AUDIO] External audio interruption ENDED (shouldResume: $shouldResume, fromPhoneCall: $fromPhoneCall, wasPausedByInterruption: $_wasPausedByTransientInterruption, withinRetry: $withinPhoneCallRetryWindow)',
+    );
+
+    if ((shouldResume || fromPhoneCall) && (_wasPausedByTransientInterruption || withinPhoneCallRetryWindow)) {
+      if (_wasPausedByTransientInterruption) {
+        _pendingPhoneCallResumeUntilMs = nowMs + 2600;
+      }
       _wasPausedByTransientInterruption = false;
       lostFocusToExternalApp = false;
-      await play();
-    } else {
-      _wasPausedByTransientInterruption = false;
+      if (!_player.playing) {
+        await play();
+      } else if (Platform.isIOS) {
+        await ensureIosPlaybackActive(forceKickRate: true, userInitiatedPlay: true);
+      }
+    } else if (!fromPhoneCall && !withinPhoneCallRetryWindow) {
+      // On iOS, an answered call can emit InterruptionType.ended(shouldResume: false) ~100ms BEFORE CXCallObserver fires call-ended;
+      // only clear `_wasPausedByTransientInterruption` immediately on non-iOS!
+      if (!Platform.isIOS) {
+        _wasPausedByTransientInterruption = false;
+      }
     }
   }
 
@@ -107,61 +132,66 @@ class AudioService extends ChangeNotifier with WidgetsBindingObserver {
         if (isPlaying || _player.playing) {
           debugPrint('[ARUVI_AUDIO] Audio becoming noisy (headset unplugged) -> pausing');
           _wasPausedByTransientInterruption = false;
+          _pendingPhoneCallResumeUntilMs = 0;
           unawaited(pause());
         }
       });
-      session.interruptionEventStream.listen((event) {
-        final nowMs = DateTime.now().millisecondsSinceEpoch;
-        final isOwnRecentSpeechStart =
-            _isAppInForeground && (nowMs - _lastOwnSpeechStartMs) < 950;
-        debugPrint(
-          '[ARUVI_AUDIO] InterruptionEvent(begin=${event.begin}, type=${event.type}, inForeground=$_isAppInForeground, ownRecentSpeech=$isOwnRecentSpeechStart)',
-        );
-        if (event.begin) {
-          switch (event.type) {
-            case AudioInterruptionType.duck:
-              unawaited(duckVolume());
-              break;
-            case AudioInterruptionType.unknown:
-              // Permanent AudioFocus loss (Spotify, YouTube Music, Apple Music, etc. started playing)
-              lostFocusToExternalApp = true;
-              _wasPausedByTransientInterruption = false;
-              onExternalAudioFocusLost?.call();
-              if (isPlaying || _player.playing || isBufferingOrLoading) {
-                unawaited(pause());
-              }
-              break;
-            case AudioInterruptionType.pause:
-              // Ignore our own foreground SpeechRecognizer transient focus so hands-free music never pauses
-              if (isOwnRecentSpeechStart) {
+      // On iOS, AppDelegate.swift handles AVAudioSession.interruptionNotification + CallKit CXCallObserver natively;
+      // audio_session's iOS bridge maps phone calls to `AudioInterruptionType.unknown` which would wipe `_wasPausedByTransientInterruption`!
+      if (Platform.isAndroid) {
+        session.interruptionEventStream.listen((event) {
+          final nowMs = DateTime.now().millisecondsSinceEpoch;
+          final isOwnRecentSpeechStart =
+              _isAppInForeground && (nowMs - _lastOwnSpeechStartMs) < 950;
+          debugPrint(
+            '[ARUVI_AUDIO] InterruptionEvent(begin=${event.begin}, type=${event.type}, inForeground=$_isAppInForeground, ownRecentSpeech=$isOwnRecentSpeechStart)',
+          );
+          if (event.begin) {
+            switch (event.type) {
+              case AudioInterruptionType.duck:
+                unawaited(duckVolume());
                 break;
-              }
-              lostFocusToExternalApp = true;
-              onExternalAudioFocusLost?.call();
-              if (isPlaying || _player.playing) {
-                _wasPausedByTransientInterruption = true;
-                unawaited(pause());
-              }
-              break;
-          }
-        } else {
-          switch (event.type) {
-            case AudioInterruptionType.duck:
-              unawaited(unduckVolume());
-              break;
-            case AudioInterruptionType.pause:
-              if (_wasPausedByTransientInterruption) {
+              case AudioInterruptionType.unknown:
+                // Permanent AudioFocus loss on Android (Spotify, YouTube Music, etc. started playing)
+                lostFocusToExternalApp = true;
                 _wasPausedByTransientInterruption = false;
-                lostFocusToExternalApp = false;
-                unawaited(play());
-              }
-              break;
-            case AudioInterruptionType.unknown:
-              _wasPausedByTransientInterruption = false;
-              break;
+                onExternalAudioFocusLost?.call();
+                if (isPlaying || _player.playing || isBufferingOrLoading) {
+                  unawaited(pause());
+                }
+                break;
+              case AudioInterruptionType.pause:
+                // Ignore our own foreground SpeechRecognizer transient focus so hands-free music never pauses
+                if (isOwnRecentSpeechStart) {
+                  break;
+                }
+                lostFocusToExternalApp = true;
+                onExternalAudioFocusLost?.call();
+                if (isPlaying || _player.playing) {
+                  _wasPausedByTransientInterruption = true;
+                  unawaited(pause());
+                }
+                break;
+            }
+          } else {
+            switch (event.type) {
+              case AudioInterruptionType.duck:
+                unawaited(unduckVolume());
+                break;
+              case AudioInterruptionType.pause:
+                if (_wasPausedByTransientInterruption) {
+                  _wasPausedByTransientInterruption = false;
+                  lostFocusToExternalApp = false;
+                  unawaited(play());
+                }
+                break;
+              case AudioInterruptionType.unknown:
+                _wasPausedByTransientInterruption = false;
+                break;
+            }
           }
-        }
-      });
+        });
+      }
     } catch (e) {
       debugPrint('[ARUVI_AUDIO] _initAudioSession error: $e');
     }
@@ -1556,6 +1586,8 @@ class AudioService extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> stop() async {
+    _wasPausedByTransientInterruption = false;
+    _pendingPhoneCallResumeUntilMs = 0;
     if (isAdPlaying) {
       await _adPlayer?.pause();
       isAdPlaying = false;
@@ -1580,12 +1612,16 @@ class AudioService extends ChangeNotifier with WidgetsBindingObserver {
     try {
       if (isAdPlaying) {
         if (_adPlayer?.value.isPlaying ?? false) {
+          _wasPausedByTransientInterruption = false;
+          _pendingPhoneCallResumeUntilMs = 0;
           await _adPlayer?.pause();
         } else {
           await _adPlayer?.play();
         }
       } else {
         if (_player.playing) {
+          _wasPausedByTransientInterruption = false;
+          _pendingPhoneCallResumeUntilMs = 0;
           await _player.pause();
           final prefs = await SharedPreferences.getInstance();
           await prefs.setInt('last_position', _player.position.inSeconds);
