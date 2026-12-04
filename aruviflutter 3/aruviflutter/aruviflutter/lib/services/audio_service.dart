@@ -1810,9 +1810,11 @@ class AudioService extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
+  int _lastRecoverIosMs = 0;
+
   /// Restores full volume, switches iOS AVAudioSession out of `.playAndRecord` back to `.playback`
   /// (unless hands-free ambient voice is actively listening), and rebinds `AVQueuePlayer` output
-  /// so closing the mic never leaves playback silent on iOS.
+  /// so closing the modal mic sheet never leaves playback silent on iOS.
   Future<void> recoverIosPlaybackAfterMicClosed({required bool voiceStillActive}) async {
     final restore = _preDuckVolume ?? 1.0;
     _preDuckVolume = null;
@@ -1823,24 +1825,16 @@ class AudioService extends ChangeNotifier with WidgetsBindingObserver {
     if (!Platform.isIOS) return;
     if (lostFocusToExternalApp) return;
 
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    if (nowMs - _lastRecoverIosMs < 350) return;
+    _lastRecoverIosMs = nowMs;
+
     await ensureIosPlaybackActive(
       forceKickRate: false,
       voiceActive: voiceStillActive && _isAppInForeground,
       inBackground: !_isAppInForeground,
     );
-    await kickIosPlayerRateIfPlaying(hardRebind: true);
-
-    for (final delayMs in const [200, 500, 950]) {
-      Future.delayed(Duration(milliseconds: delayMs), () {
-        if (!isAdPlaying && _player.playing && !lostFocusToExternalApp) {
-          ensureIosPlaybackActive(
-            forceKickRate: true,
-            voiceActive: voiceStillActive && _isAppInForeground,
-            inBackground: !_isAppInForeground,
-          );
-        }
-      });
-    }
+    await kickIosPlayerRateIfPlaying(hardRebind: !voiceStillActive);
   }
 
   void _scheduleIosPlaybackKick() {

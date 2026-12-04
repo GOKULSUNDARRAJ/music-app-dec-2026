@@ -48,6 +48,10 @@ class RevenueCatService {
 
     final String apiKey = Platform.isIOS ? iosApiKey.trim() : androidApiKey.trim();
     if (apiKey.isEmpty) return false;
+    if (kReleaseMode && apiKey.startsWith('test_')) {
+      debugPrint('[RevenueCatService] Skipping test_ API key in release mode (requires goog_/appl_ key).');
+      return false;
+    }
 
     final resolvedUserId = (appUserId != null && appUserId.trim().isNotEmpty)
         ? appUserId.trim()
@@ -148,7 +152,8 @@ class RevenueCatService {
       final Offerings offerings = await Purchases.getOfferings();
       final Offering? offering =
           offerings.getOffering(monetization.revenuecatOfferingId) ??
-              offerings.current;
+              offerings.current ??
+              (offerings.all.isNotEmpty ? offerings.all.values.first : null);
 
       Package? targetPackage;
       if (offering != null && offering.availablePackages.isNotEmpty) {
@@ -177,11 +182,17 @@ class RevenueCatService {
           [targetProductId],
         );
         if (products.isEmpty) {
+          final String activeKey = Platform.isIOS
+              ? monetization.revenuecatIosApiKey.trim()
+              : monetization.revenuecatAndroidApiKey.trim();
+          final bool isTestKey = activeKey.startsWith('test_');
           return (
             success: false,
             cancelled: false,
-            fallbackToStripe: true,
-            message: 'Product "$targetProductId" is not yet published in the store.',
+            fallbackToStripe: !isTestKey,
+            message: isTestKey
+                ? 'RevenueCat connected! Next: add a Monthly product & Offering in RevenueCat → Product catalog to open the 1-tap purchase sheet.'
+                : 'Product "$targetProductId" is not yet published in the store.',
           );
         }
         purchasedPrice = products.first.price;

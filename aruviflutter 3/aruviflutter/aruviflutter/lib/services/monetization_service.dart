@@ -112,9 +112,13 @@ class MonetizationService extends ChangeNotifier {
 
   bool get hasPlatformRevenueCatKey {
     if (kIsWeb) return false;
-    if (Platform.isIOS) return _revenuecatIosApiKey.trim().isNotEmpty;
-    if (Platform.isAndroid) return _revenuecatAndroidApiKey.trim().isNotEmpty;
-    return false;
+    final String key = Platform.isIOS
+        ? _revenuecatIosApiKey.trim()
+        : (Platform.isAndroid ? _revenuecatAndroidApiKey.trim() : '');
+    if (key.isEmpty) return false;
+    // RevenueCat `test_...` Test Store keys only work in debug builds; release builds require `appl_...` or `goog_...`
+    if (kReleaseMode && key.startsWith('test_')) return false;
+    return true;
   }
 
   bool get shouldTryRevenueCatFirst =>
