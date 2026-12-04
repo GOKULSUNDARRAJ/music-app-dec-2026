@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:speech_to_text/speech_to_text.dart' as stt;
@@ -24,7 +25,7 @@ class VoiceSearchSheet extends StatefulWidget {
 }
 
 class _VoiceSearchSheetState extends State<VoiceSearchSheet> with SingleTickerProviderStateMixin {
-  late final stt.SpeechToText _speech;
+  stt.SpeechToText? _speech;
   late final AnimationController _pulseController;
   late final Animation<double> _pulseAnimation;
 
@@ -44,9 +45,23 @@ class _VoiceSearchSheetState extends State<VoiceSearchSheet> with SingleTickerPr
   Future<void> _teardownMicAndRestoreAudio() async {
     if (_micTornDown) return;
     _micTornDown = true;
+
+    if (Platform.isIOS) {
+      final vc = VoiceCommandService();
+      vc.onIosModalResult = null;
+      vc.onIosModalStatus = null;
+      vc.onIosModalError = null;
+      await vc.stopIosModalVoiceSearch();
+      vc.resumeFromTemporaryPause();
+      await AudioService().recoverIosPlaybackAfterMicClosed(
+        voiceStillActive: vc.isEffectivelyAllowed,
+      );
+      return;
+    }
+
     try {
-      await _speech.stop();
-      await _speech.cancel();
+      await _speech?.stop();
+      await _speech?.cancel();
     } catch (_) {}
     VoiceCommandService().resumeFromTemporaryPause();
     await AudioService().recoverIosPlaybackAfterMicClosed(
@@ -68,7 +83,9 @@ class _VoiceSearchSheetState extends State<VoiceSearchSheet> with SingleTickerPr
   @override
   void initState() {
     super.initState();
-    _speech = stt.SpeechToText();
+    if (!Platform.isIOS) {
+      _speech = stt.SpeechToText();
+    }
 
     _pulseController = AnimationController(
       vsync: this,
@@ -92,11 +109,38 @@ class _VoiceSearchSheetState extends State<VoiceSearchSheet> with SingleTickerPr
 
   Future<void> _initSpeech() async {
     try {
-      debugPrint('[ARUVI_VOICE] Initializing VoiceSearchSheet SpeechToText...');
+      debugPrint('[ARUVI_VOICE] Initializing VoiceSearchSheet...');
       VoiceCommandService().pauseTemporarily();
+
+      if (Platform.isIOS) {
+        final vc = VoiceCommandService();
+        vc.onIosModalStatus = _onSpeechStatus;
+        vc.onIosModalResult = (words, isFinal) {
+          _processRecognizedWords(words, isFinal: isFinal);
+        };
+        vc.onIosModalError = (errMsg) {
+          if (!mounted) return;
+          setState(() {
+            _errorMessage = errMsg;
+            _statusText = 'Tap the mic to speak';
+            _isListening = false;
+          });
+          _pulseController.stop();
+          _pulseController.reset();
+        };
+        if (mounted) {
+          setState(() {
+            _isInitialized = true;
+          });
+          await AudioService().duckVolume();
+          _startListening();
+        }
+        return;
+      }
+
       await Future.delayed(const Duration(milliseconds: 150));
 
-      final available = await _speech.initialize(
+      final available = await _speech!.initialize(
         onStatus: _onSpeechStatus,
         onError: (val) {
           debugPrint('[ARUVI_VOICE] Speech error: ${val.errorMsg} (permanent: ${val.permanent})');
@@ -168,13 +212,6 @@ class _VoiceSearchSheetState extends State<VoiceSearchSheet> with SingleTickerPr
       });
       _pulseController.stop();
       _pulseController.reset();
-      unawaited(
-        AudioService().recoverIosPlaybackAfterMicClosed(
-          voiceStillActive: _micTornDown
-              ? VoiceCommandService().isEffectivelyAllowed
-              : true,
-        ),
-      );
 
       // If we have captured words and stopped listening, schedule auto-submit
       if (_words.trim().isNotEmpty) {
@@ -204,16 +241,21 @@ class _VoiceSearchSheetState extends State<VoiceSearchSheet> with SingleTickerPr
 
     _pulseController.forward();
 
+    if (Platform.isIOS) {
+      await VoiceCommandService().startIosModalVoiceSearch();
+      return;
+    }
+
     try {
       String? targetLocaleId;
       try {
-        final systemLocale = await _speech.systemLocale();
+        final systemLocale = await _speech!.systemLocale();
         targetLocaleId = systemLocale?.localeId;
       } catch (_) {}
 
       debugPrint('[ARUVI_VOICE] Starting _speech.listen with ListenMode.dictation (locale: $targetLocaleId)...');
       AudioService().markOwnSpeechListenStart();
-      await _speech.listen(
+      await _speech!.listen(
         onResult: _onSpeechResult,
         listenOptions: stt.SpeechListenOptions(
           listenMode: stt.ListenMode.dictation,
@@ -253,7 +295,11 @@ class _VoiceSearchSheetState extends State<VoiceSearchSheet> with SingleTickerPr
   void _stopListening() async {
     _autoSubmitTimer?.cancel();
     _partialPlayTimer?.cancel();
-    await _speech.stop();
+    if (Platform.isIOS) {
+      await VoiceCommandService().stopIosModalVoiceSearch();
+    } else {
+      await _speech?.stop();
+    }
     unawaited(
       AudioService().recoverIosPlaybackAfterMicClosed(
         voiceStillActive: VoiceCommandService().isEffectivelyAllowed,
@@ -280,21 +326,21 @@ class _VoiceSearchSheetState extends State<VoiceSearchSheet> with SingleTickerPr
   }
 
   void _onSpeechResult(SpeechRecognitionResult result) {
-    if (!mounted || _hasPopped) return;
+    _processRecognizedWords(result.recognizedWords, isFinal: result.finalResult);
+  }
 
-    final spokenWords = result.recognizedWords;
+  void _processRecognizedWords(String spokenWords, {required bool isFinal}) {
+    if (!mounted || _hasPopped) return;
     if (spokenWords.isEmpty) return;
 
-    debugPrint('[ARUVI_VOICE] VoiceSearchSheet recognized: "$spokenWords" (final: ${result.finalResult})');
+    debugPrint('[ARUVI_VOICE] VoiceSearchSheet recognized: "$spokenWords" (final: $isFinal)');
 
     final playbackAction = VoiceCommandService.parseVoiceCommand(spokenWords);
     if (playbackAction != null && _isPlaybackAction(playbackAction.type)) {
       final cleanText = spokenWords.toLowerCase().trim();
       final isSingleWordPlay = (cleanText == 'play' || cleanText == 'paly');
 
-      // If user said just 'play' on partial recognition, do NOT execute immediately
-      // because they might be speaking slowly: 'play next', 'play preview', or 'play [song]'!
-      if (isSingleWordPlay && !result.finalResult) {
+      if (isSingleWordPlay && !isFinal) {
         debugPrint('[ARUVI_VOICE] Partial "play" heard. Waiting 1200ms for possible slow speech ("next" / "preview" / query)...');
         setState(() {
           _words = spokenWords;
@@ -321,7 +367,7 @@ class _VoiceSearchSheetState extends State<VoiceSearchSheet> with SingleTickerPr
     });
 
     _autoSubmitTimer?.cancel();
-    final delay = result.finalResult ? 350 : 1400;
+    final delay = isFinal ? 350 : 1400;
     _autoSubmitTimer = Timer(Duration(milliseconds: delay), () {
       if (mounted && !_hasPopped && _words.trim().isNotEmpty) {
         _safePop(_words.trim());
@@ -332,9 +378,13 @@ class _VoiceSearchSheetState extends State<VoiceSearchSheet> with SingleTickerPr
   Future<void> _handlePlaybackAction(VoiceActionResult action, String spoken) async {
     _autoSubmitTimer?.cancel();
     _partialPlayTimer?.cancel();
-    try {
-      await _speech.stop();
-    } catch (_) {}
+    if (Platform.isIOS) {
+      await VoiceCommandService().stopIosModalVoiceSearch();
+    } else {
+      try {
+        await _speech?.stop();
+      } catch (_) {}
+    }
 
     VoiceCommandService().pauseTemporarily();
     await AudioService().unduckVolume();

@@ -14,7 +14,6 @@ import Speech
   var volumeChannel: FlutterMethodChannel?
 
   private weak var boundMessenger: FlutterBinaryMessenger?
-  private var isVoiceListeningRequested: Bool = false
   private var isAppInBackground: Bool = false
   private var isInterruptedByExternalAudio: Bool = false
   private var isConfiguringAudioSession: Bool = false
@@ -23,18 +22,25 @@ import Speech
   private var backgroundTaskId: UIBackgroundTaskIdentifier = .invalid
   private var observersRegistered: Bool = false
 
-  // Native non-blocking iOS Ambient Speech Engine (avoids speech_to_text main-thread & Bluetooth HFP lockups)
-  private let speechWorkQueue = DispatchQueue(label: "com.aruvi.ios.ambientSpeech", qos: .userInitiated)
+  // Native non-blocking iOS Speech Engine (used for BOTH Hands-Free Ambient Voice & Modal VoiceSearchSheet
+  // so `speech_to_text` NEVER calls `AVAudioSession.setActive(false)` and NEVER silences music playback!)
+  private let speechWorkQueue = DispatchQueue(label: "com.aruvi.ios.speechEngine", qos: .userInitiated)
   private var ambientSpeechDesired: Bool = false
-  private var ambientSpeechLocaleId: String? = nil
-  private var ambientSpeechGeneration: Int = 0
-  private var ambientAudioEngine: AVAudioEngine?
-  private var ambientSpeechRecognizer: SFSpeechRecognizer?
-  private var ambientRecognitionRequest: SFSpeechAudioBufferRecognitionRequest?
-  private var ambientRecognitionTask: SFSpeechRecognitionTask?
+  private var modalVoiceSearchActive: Bool = false
+  private var speechLocaleId: String? = nil
+  private var speechSessionGeneration: Int = 0
+  private var speechAudioEngine: AVAudioEngine?
+  private var speechRecognizer: SFSpeechRecognizer?
+  private var speechRecognitionRequest: SFSpeechAudioBufferRecognitionRequest?
+  private var speechRecognitionTask: SFSpeechRecognitionTask?
   private var ambientRotationWorkItem: DispatchWorkItem?
   private var ambientRestartWorkItem: DispatchWorkItem?
+  private var modalSilenceWorkItem: DispatchWorkItem?
   private var lastDispatchedTranscript: String = ""
+
+  private var isAnyVoiceActive: Bool {
+    return (ambientSpeechDesired || modalVoiceSearchActive) && !isAppInBackground && !isCarPlayConnected()
+  }
 
   func isCarPlayConnected() -> Bool {
     let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
@@ -62,10 +68,8 @@ import Speech
     return false
   }
 
-  /// Configures AVAudioSession without redundant `setCategory` calls or `.allowBluetooth` HFP profile thrashing.
-  /// - When `voiceActive` is true in foreground (non-CarPlay): uses `.playAndRecord` with `.allowBluetoothA2DP`
-  ///   so Bluetooth EarPods/AirPods stay in smooth stereo A2DP while capturing voice commands without freezing.
-  /// - Otherwise: uses pure `.playback` so Lock Screen, Control Center, and CarPlay work uninterrupted.
+  /// Configures AVAudioSession without redundant `setCategory` calls, without `.allowBluetooth` HFP profile thrashing,
+  /// and WITHOUT ever calling `setActive(false)`.
   func configureAudioSession(voiceActive: Bool, forceReactivate: Bool = false) {
     if isConfiguringAudioSession { return }
     isConfiguringAudioSession = true
@@ -91,6 +95,9 @@ import Speech
       }
       if !alreadyConfigured || forceReactivate {
         try? session.setActive(true)
+        if !isEarPodOrHeadsetConnected() {
+          try? session.overrideOutputAudioPort(.speaker)
+        }
       }
     } else {
       let alreadyPlayback =
@@ -111,35 +118,31 @@ import Speech
 
   func activatePlaybackAudioSessionForCarPlay() {
     isInterruptedByExternalAudio = false
-    isVoiceListeningRequested = false
+    stopIosModalVoiceSearchAsync()
     stopIosAmbientEngineAsync(keepVoiceSession: false)
     configureAudioSession(voiceActive: false, forceReactivate: true)
   }
 
-  /// Lightweight recovery helper: never runs timer loops when `voiceActive` is true,
-  /// and runs at most one follow-up check when recovering `.playback` after modal `VoiceSearchSheet` teardown.
   private func enforceAudioSessionWithRetries(voiceActive: Bool, notifyFlutter: Bool = true) {
     guard !isInterruptedByExternalAudio else { return }
     ensureFlutterChannels()
     audioSessionRetryGeneration += 1
     let currentGen = audioSessionRetryGeneration
 
-    configureAudioSession(voiceActive: voiceActive, forceReactivate: !voiceActive)
+    configureAudioSession(voiceActive: voiceActive, forceReactivate: true)
     if notifyFlutter {
       DispatchQueue.main.async { [weak self] in
         self?.speechAudioChannel?.invokeMethod("onIosAudioSessionRestored", arguments: nil)
       }
     }
 
-    // Only run a single delayed check when restoring pure `.playback` (e.g. after VoiceSearchSheet closes)
     guard !voiceActive else { return }
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) { [weak self] in
       guard let self = self else { return }
       guard !self.isInterruptedByExternalAudio && self.audioSessionRetryGeneration == currentGen else {
         return
       }
-      let effectiveVoice = (self.isVoiceListeningRequested || self.ambientSpeechDesired) && !self.isAppInBackground && !self.isCarPlayConnected()
-      if !effectiveVoice {
+      if !self.isAnyVoiceActive {
         self.configureAudioSession(voiceActive: false, forceReactivate: true)
         if notifyFlutter {
           self.speechAudioChannel?.invokeMethod("onIosAudioSessionRestored", arguments: nil)
@@ -148,31 +151,7 @@ import Speech
     }
   }
 
-  // MARK: - Native Non-Blocking iOS Hands-Free Ambient Speech Engine
-
-  private func startIosAmbientEngineAsync(localeId: String?) {
-    ambientSpeechDesired = true
-    isVoiceListeningRequested = true
-    if let loc = localeId, !loc.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-      ambientSpeechLocaleId = loc
-    }
-
-    requestSpeechAndMicPermissionsIfNeeded { [weak self] granted in
-      guard let self = self else { return }
-      if !granted {
-        self.ambientSpeechDesired = false
-        self.isVoiceListeningRequested = false
-        DispatchQueue.main.async {
-          self.speechAudioChannel?.invokeMethod("onIosSpeechPermissionDenied", arguments: nil)
-        }
-        return
-      }
-
-      self.speechWorkQueue.async { [weak self] in
-        self?.startOrRotateAmbientSessionOnQueue()
-      }
-    }
-  }
+  // MARK: - Shared Permission Helper
 
   private func requestSpeechAndMicPermissionsIfNeeded(completion: @escaping (Bool) -> Void) {
     let speechStatus = SFSpeechRecognizer.authorizationStatus()
@@ -210,7 +189,218 @@ import Speech
     }
   }
 
+  // MARK: - 1. Modal Voice Search (VoiceSearchSheet on iOS — never calls setActive(false)!)
+
+  private func startIosModalVoiceSearchAsync(localeId: String?) {
+    modalVoiceSearchActive = true
+    if let loc = localeId, !loc.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      speechLocaleId = loc
+    }
+
+    requestSpeechAndMicPermissionsIfNeeded { [weak self] granted in
+      guard let self = self else { return }
+      if !granted {
+        self.modalVoiceSearchActive = false
+        DispatchQueue.main.async {
+          self.speechAudioChannel?.invokeMethod(
+            "onIosModalVoiceError",
+            arguments: "Microphone or Speech Recognition permission denied. Enable it in iPhone Settings."
+          )
+        }
+        return
+      }
+
+      self.speechWorkQueue.async { [weak self] in
+        self?.startModalSessionOnQueue()
+      }
+    }
+  }
+
+  private func startModalSessionOnQueue() {
+    guard modalVoiceSearchActive, !isAppInBackground, !isCarPlayConnected() else {
+      return
+    }
+
+    ambientRotationWorkItem?.cancel()
+    ambientRestartWorkItem?.cancel()
+    modalSilenceWorkItem?.cancel()
+    teardownSpeechEngineOnlyOnQueue()
+
+    speechSessionGeneration += 1
+    let gen = speechSessionGeneration
+    lastDispatchedTranscript = ""
+
+    configureAudioSession(voiceActive: true, forceReactivate: true)
+
+    let targetLocale: Locale = (speechLocaleId != nil && !speechLocaleId!.isEmpty)
+      ? Locale(identifier: speechLocaleId!)
+      : Locale.current
+
+    let recognizer = SFSpeechRecognizer(locale: targetLocale)
+      ?? SFSpeechRecognizer(locale: Locale(identifier: "en-GB"))
+      ?? SFSpeechRecognizer()
+
+    guard let activeRecognizer = recognizer, activeRecognizer.isAvailable else {
+      modalVoiceSearchActive = false
+      DispatchQueue.main.async { [weak self] in
+        self?.speechAudioChannel?.invokeMethod("onIosModalVoiceError", arguments: "Speech recognizer currently unavailable.")
+      }
+      return
+    }
+    speechRecognizer = activeRecognizer
+
+    let engine = AVAudioEngine()
+    let inputNode = engine.inputNode
+    let hwFormat = inputNode.outputFormat(forBus: 0)
+    guard hwFormat.channelCount > 0 && hwFormat.sampleRate > 0 else {
+      modalVoiceSearchActive = false
+      DispatchQueue.main.async { [weak self] in
+        self?.speechAudioChannel?.invokeMethod("onIosModalVoiceError", arguments: "Microphone input unavailable.")
+      }
+      return
+    }
+
+    let request = SFSpeechAudioBufferRecognitionRequest()
+    request.shouldReportPartialResults = true
+    request.taskHint = .search
+    if #available(iOS 16.0, *) {
+      request.addsPunctuation = false
+    }
+
+    inputNode.removeTap(onBus: 0)
+    inputNode.installTap(onBus: 0, bufferSize: 2048, format: nil) { buffer, _ in
+      request.append(buffer)
+    }
+
+    do {
+      engine.prepare()
+      try engine.start()
+    } catch {
+      inputNode.removeTap(onBus: 0)
+      modalVoiceSearchActive = false
+      DispatchQueue.main.async { [weak self] in
+        self?.speechAudioChannel?.invokeMethod("onIosModalVoiceError", arguments: "Could not start microphone: \(error.localizedDescription)")
+      }
+      return
+    }
+
+    speechAudioEngine = engine
+    speechRecognitionRequest = request
+
+    DispatchQueue.main.async { [weak self] in
+      self?.speechAudioChannel?.invokeMethod("onIosModalVoiceStatus", arguments: "listening")
+    }
+
+    // 25s max timeout for modal Voice Search
+    let maxTimeoutItem = DispatchWorkItem { [weak self] in
+      guard let self = self, self.speechSessionGeneration == gen, self.modalVoiceSearchActive else { return }
+      self.finishModalSessionOnQueue(expectedGen: gen)
+    }
+    modalSilenceWorkItem = maxTimeoutItem
+    speechWorkQueue.asyncAfter(deadline: .now() + 25.0, execute: maxTimeoutItem)
+
+    speechRecognitionTask = activeRecognizer.recognitionTask(with: request) { [weak self] result, error in
+      guard let self = self else { return }
+      self.speechWorkQueue.async { [weak self] in
+        guard let self = self, self.speechSessionGeneration == gen, self.modalVoiceSearchActive else { return }
+
+        if let res = result {
+          let words = res.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
+          let isFinal = res.isFinal
+          if !words.isEmpty && (words != self.lastDispatchedTranscript || isFinal) {
+            self.lastDispatchedTranscript = words
+            DispatchQueue.main.async { [weak self] in
+              self?.speechAudioChannel?.invokeMethod(
+                "onIosModalVoiceResult",
+                arguments: ["words": words, "isFinal": isFinal]
+              )
+            }
+          }
+          if isFinal {
+            self.finishModalSessionOnQueue(expectedGen: gen)
+            return
+          }
+        }
+
+        if error != nil {
+          self.finishModalSessionOnQueue(expectedGen: gen)
+        }
+      }
+    }
+  }
+
+  private func finishModalSessionOnQueue(expectedGen: Int) {
+    guard speechSessionGeneration == expectedGen else { return }
+    modalVoiceSearchActive = false
+    modalSilenceWorkItem?.cancel()
+    modalSilenceWorkItem = nil
+    teardownSpeechEngineOnlyOnQueue()
+
+    let resumeAmbient = ambientSpeechDesired && !isAppInBackground && !isInterruptedByExternalAudio && !isCarPlayConnected()
+    configureAudioSession(voiceActive: resumeAmbient, forceReactivate: true)
+
+    DispatchQueue.main.async { [weak self] in
+      self?.speechAudioChannel?.invokeMethod("onIosModalVoiceStatus", arguments: "done")
+      self?.speechAudioChannel?.invokeMethod("onIosAudioSessionRestored", arguments: nil)
+    }
+
+    if resumeAmbient {
+      scheduleAmbientRestartOnQueue(after: 0.45, expectedGen: speechSessionGeneration)
+    }
+  }
+
+  private func stopIosModalVoiceSearchAsync() {
+    modalVoiceSearchActive = false
+    speechWorkQueue.async { [weak self] in
+      guard let self = self else { return }
+      self.speechSessionGeneration += 1
+      self.modalSilenceWorkItem?.cancel()
+      self.modalSilenceWorkItem = nil
+      self.teardownSpeechEngineOnlyOnQueue()
+
+      let resumeAmbient = self.ambientSpeechDesired && !self.isAppInBackground && !self.isInterruptedByExternalAudio && !self.isCarPlayConnected()
+      self.configureAudioSession(voiceActive: resumeAmbient, forceReactivate: true)
+
+      DispatchQueue.main.async { [weak self] in
+        self?.speechAudioChannel?.invokeMethod("onIosModalVoiceStatus", arguments: "notListening")
+        self?.speechAudioChannel?.invokeMethod("onIosAudioSessionRestored", arguments: nil)
+      }
+
+      if resumeAmbient {
+        self.scheduleAmbientRestartOnQueue(after: 0.5, expectedGen: self.speechSessionGeneration)
+      }
+    }
+  }
+
+  // MARK: - 2. Hands-Free Ambient Speech Engine
+
+  private func startIosAmbientEngineAsync(localeId: String?) {
+    ambientSpeechDesired = true
+    if let loc = localeId, !loc.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      speechLocaleId = loc
+    }
+
+    // If modal VoiceSearchSheet is currently open, wait until modal search finishes
+    if modalVoiceSearchActive { return }
+
+    requestSpeechAndMicPermissionsIfNeeded { [weak self] granted in
+      guard let self = self else { return }
+      if !granted {
+        self.ambientSpeechDesired = false
+        DispatchQueue.main.async {
+          self.speechAudioChannel?.invokeMethod("onIosSpeechPermissionDenied", arguments: nil)
+        }
+        return
+      }
+
+      self.speechWorkQueue.async { [weak self] in
+        self?.startOrRotateAmbientSessionOnQueue()
+      }
+    }
+  }
+
   private func startOrRotateAmbientSessionOnQueue() {
+    if modalVoiceSearchActive { return }
     guard ambientSpeechDesired, !isAppInBackground, !isInterruptedByExternalAudio, !isCarPlayConnected() else {
       teardownAmbientEngineOnQueue(keepVoiceSession: false)
       return
@@ -218,29 +408,26 @@ import Speech
 
     ambientRotationWorkItem?.cancel()
     ambientRestartWorkItem?.cancel()
+    teardownSpeechEngineOnlyOnQueue()
 
-    // Tear down any previous recognition task/tap WITHOUT deactivating AVAudioSession
-    teardownAmbientEngineOnQueue(keepVoiceSession: true)
-
-    ambientSpeechGeneration += 1
-    let gen = ambientSpeechGeneration
+    speechSessionGeneration += 1
+    let gen = speechSessionGeneration
     lastDispatchedTranscript = ""
 
     configureAudioSession(voiceActive: true, forceReactivate: false)
 
-    let targetLocale: Locale
-    if let locStr = ambientSpeechLocaleId, !locStr.isEmpty {
-      targetLocale = Locale(identifier: locStr)
-    } else {
-      targetLocale = Locale.current
-    }
+    let targetLocale: Locale = (speechLocaleId != nil && !speechLocaleId!.isEmpty)
+      ? Locale(identifier: speechLocaleId!)
+      : Locale.current
 
-    let recognizer = SFSpeechRecognizer(locale: targetLocale) ?? SFSpeechRecognizer(locale: Locale(identifier: "en-GB")) ?? SFSpeechRecognizer()
+    let recognizer = SFSpeechRecognizer(locale: targetLocale)
+      ?? SFSpeechRecognizer(locale: Locale(identifier: "en-GB"))
+      ?? SFSpeechRecognizer()
     guard let activeRecognizer = recognizer, activeRecognizer.isAvailable else {
       scheduleAmbientRestartOnQueue(after: 1.5, expectedGen: gen)
       return
     }
-    ambientSpeechRecognizer = activeRecognizer
+    speechRecognizer = activeRecognizer
 
     let engine = AVAudioEngine()
     let inputNode = engine.inputNode
@@ -258,7 +445,6 @@ import Speech
     }
 
     inputNode.removeTap(onBus: 0)
-    // Pass `format: nil` so AVAudioEngine automatically uses the hardware bus native format (never crashes on Bluetooth route transitions)
     inputNode.installTap(onBus: 0, bufferSize: 2048, format: nil) { buffer, _ in
       request.append(buffer)
     }
@@ -272,17 +458,17 @@ import Speech
       return
     }
 
-    ambientAudioEngine = engine
-    ambientRecognitionRequest = request
+    speechAudioEngine = engine
+    speechRecognitionRequest = request
 
     DispatchQueue.main.async { [weak self] in
       self?.speechAudioChannel?.invokeMethod("onIosSpeechStatus", arguments: "listening")
     }
 
-    ambientRecognitionTask = activeRecognizer.recognitionTask(with: request) { [weak self] result, error in
+    speechRecognitionTask = activeRecognizer.recognitionTask(with: request) { [weak self] result, error in
       guard let self = self else { return }
       self.speechWorkQueue.async { [weak self] in
-        guard let self = self, self.ambientSpeechGeneration == gen, self.ambientSpeechDesired else { return }
+        guard let self = self, self.speechSessionGeneration == gen, self.ambientSpeechDesired, !self.modalVoiceSearchActive else { return }
 
         if let res = result {
           let words = res.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -308,9 +494,8 @@ import Speech
       }
     }
 
-    // Apple caps single SFSpeechRecognitionTask sessions at ~60s; rotate seamlessly at 52s without touching AVAudioSession
     let rotateItem = DispatchWorkItem { [weak self] in
-      guard let self = self, self.ambientSpeechGeneration == gen, self.ambientSpeechDesired else { return }
+      guard let self = self, self.speechSessionGeneration == gen, self.ambientSpeechDesired, !self.modalVoiceSearchActive else { return }
       self.startOrRotateAmbientSessionOnQueue()
     }
     ambientRotationWorkItem = rotateItem
@@ -321,12 +506,28 @@ import Speech
     ambientRestartWorkItem?.cancel()
     let item = DispatchWorkItem { [weak self] in
       guard let self = self else { return }
-      guard self.ambientSpeechDesired && !self.isAppInBackground && !self.isInterruptedByExternalAudio else { return }
-      guard self.ambientSpeechGeneration == expectedGen else { return }
+      guard self.ambientSpeechDesired && !self.modalVoiceSearchActive && !self.isAppInBackground && !self.isInterruptedByExternalAudio else { return }
+      guard self.speechSessionGeneration == expectedGen else { return }
       self.startOrRotateAmbientSessionOnQueue()
     }
     ambientRestartWorkItem = item
     speechWorkQueue.asyncAfter(deadline: .now() + delaySec, execute: item)
+  }
+
+  private func teardownSpeechEngineOnlyOnQueue() {
+    if let engine = speechAudioEngine {
+      if engine.isRunning {
+        engine.stop()
+      }
+      engine.inputNode.removeTap(onBus: 0)
+    }
+    speechAudioEngine = nil
+
+    speechRecognitionRequest?.endAudio()
+    speechRecognitionRequest = nil
+
+    speechRecognitionTask?.cancel()
+    speechRecognitionTask = nil
   }
 
   private func teardownAmbientEngineOnQueue(keepVoiceSession: Bool) {
@@ -335,24 +536,13 @@ import Speech
     ambientRestartWorkItem?.cancel()
     ambientRestartWorkItem = nil
 
-    if let engine = ambientAudioEngine {
-      if engine.isRunning {
-        engine.stop()
-      }
-      engine.inputNode.removeTap(onBus: 0)
+    if !modalVoiceSearchActive {
+      teardownSpeechEngineOnlyOnQueue()
     }
-    ambientAudioEngine = nil
 
-    ambientRecognitionRequest?.endAudio()
-    ambientRecognitionRequest = nil
-
-    ambientRecognitionTask?.cancel()
-    ambientRecognitionTask = nil
-
-    if !keepVoiceSession {
-      isVoiceListeningRequested = false
+    if !keepVoiceSession && !modalVoiceSearchActive {
       if !isInterruptedByExternalAudio {
-        configureAudioSession(voiceActive: false, forceReactivate: false)
+        configureAudioSession(voiceActive: false, forceReactivate: true)
       }
       DispatchQueue.main.async { [weak self] in
         self?.speechAudioChannel?.invokeMethod("onIosSpeechStatus", arguments: "notListening")
@@ -362,12 +552,11 @@ import Speech
 
   private func stopIosAmbientEngineAsync(keepVoiceSession: Bool) {
     ambientSpeechDesired = false
-    if !keepVoiceSession {
-      isVoiceListeningRequested = false
-    }
     speechWorkQueue.async { [weak self] in
       guard let self = self else { return }
-      self.ambientSpeechGeneration += 1
+      if !self.modalVoiceSearchActive {
+        self.speechSessionGeneration += 1
+      }
       self.teardownAmbientEngineOnQueue(keepVoiceSession: keepVoiceSession)
     }
   }
@@ -446,6 +635,16 @@ import Speech
         let connected = self.isEarPodOrHeadsetConnected()
         self.lastReportedEarPodConnected = connected
         result(connected)
+      case "startIosModalVoiceSearch":
+        var localeId: String? = nil
+        if let args = call.arguments as? [String: Any] {
+          localeId = args["localeId"] as? String
+        }
+        self.startIosModalVoiceSearchAsync(localeId: localeId)
+        result(true)
+      case "stopIosModalVoiceSearch":
+        self.stopIosModalVoiceSearchAsync()
+        result(true)
       case "startIosAmbientListening":
         var localeId: String? = nil
         if let args = call.arguments as? [String: Any] {
@@ -461,21 +660,16 @@ import Speech
         self.stopIosAmbientEngineAsync(keepVoiceSession: keepVoiceSession)
         result(true)
       case "muteBeep":
-        self.isVoiceListeningRequested = true
-        self.configureAudioSession(voiceActive: !self.isAppInBackground && !self.isCarPlayConnected())
+        self.configureAudioSession(voiceActive: self.isAnyVoiceActive, forceReactivate: true)
         result(true)
       case "unmuteBeep":
-        self.isVoiceListeningRequested = false
-        if !self.ambientSpeechDesired {
+        if !self.isAnyVoiceActive {
           self.enforceAudioSessionWithRetries(voiceActive: false, notifyFlutter: true)
         }
         result(true)
       case "ensureAudioSession":
         var userInitiatedPlay = false
         if let args = call.arguments as? [String: Any] {
-          if let voiceActive = args["voiceActive"] as? Bool {
-            self.isVoiceListeningRequested = voiceActive || self.ambientSpeechDesired
-          }
           if let inBackground = args["inBackground"] as? Bool {
             self.isAppInBackground = inBackground
           }
@@ -485,20 +679,16 @@ import Speech
         }
         if userInitiatedPlay {
           self.isInterruptedByExternalAudio = false
-          if !self.ambientSpeechDesired {
-            let session = AVAudioSession.sharedInstance()
-            try? session.setCategory(.playback, mode: .default, options: [])
-            try? session.setActive(true)
-          }
         }
-        let effectiveVoice = (self.isVoiceListeningRequested || self.ambientSpeechDesired) && !self.isAppInBackground && !self.isCarPlayConnected()
+        let effectiveVoice = self.isAnyVoiceActive
         self.enforceAudioSessionWithRetries(
           voiceActive: effectiveVoice,
-          notifyFlutter: !effectiveVoice
+          notifyFlutter: !effectiveVoice || userInitiatedPlay
         )
         result(true)
       case "onAppBackgrounded":
         self.isAppInBackground = true
+        self.stopIosModalVoiceSearchAsync()
         self.stopIosAmbientEngineAsync(keepVoiceSession: false)
         self.beginTemporaryBackgroundTask()
         self.enforceAudioSessionWithRetries(voiceActive: false, notifyFlutter: true)
@@ -506,8 +696,7 @@ import Speech
       case "onAppForegrounded":
         self.isAppInBackground = false
         self.endTemporaryBackgroundTask()
-        let effectiveVoice = (self.isVoiceListeningRequested || self.ambientSpeechDesired) && !self.isCarPlayConnected()
-        self.configureAudioSession(voiceActive: effectiveVoice)
+        self.configureAudioSession(voiceActive: self.isAnyVoiceActive, forceReactivate: true)
         result(true)
       default:
         result(FlutterMethodNotImplemented)
@@ -576,8 +765,6 @@ import Speech
   }
 
   @objc private func handleAudioRouteChange(_ notification: Notification) {
-    // CRITICAL: Ignore synthetic `.categoryChange` / `.override` / `.routeConfigurationChange` notifications
-    // caused by our own `setCategory` calls — reacting to them creates an infinite main-thread loop!
     if isConfiguringAudioSession { return }
     var isHardwarePlugOrUnplug = false
     if let reasonRaw = notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
@@ -600,9 +787,8 @@ import Speech
         self.speechAudioChannel?.invokeMethod("onEarPodStateChanged", arguments: connected)
       }
       guard !self.isInterruptedByExternalAudio else { return }
-      let effectiveVoice = (self.isVoiceListeningRequested || self.ambientSpeechDesired) && !self.isAppInBackground && !self.isCarPlayConnected()
-      self.configureAudioSession(voiceActive: effectiveVoice)
-      if self.ambientSpeechDesired && !self.isAppInBackground {
+      self.configureAudioSession(voiceActive: self.isAnyVoiceActive, forceReactivate: true)
+      if self.ambientSpeechDesired && !self.modalVoiceSearchActive && !self.isAppInBackground {
         self.speechWorkQueue.async { [weak self] in
           self?.startOrRotateAmbientSessionOnQueue()
         }
@@ -617,9 +803,8 @@ import Speech
 
       if notification.name == AVAudioSession.mediaServicesWereResetNotification {
         if !self.isInterruptedByExternalAudio {
-          let effectiveVoice = (self.isVoiceListeningRequested || self.ambientSpeechDesired) && !self.isAppInBackground && !self.isCarPlayConnected()
-          self.configureAudioSession(voiceActive: effectiveVoice, forceReactivate: true)
-          if self.ambientSpeechDesired && !self.isAppInBackground {
+          self.configureAudioSession(voiceActive: self.isAnyVoiceActive, forceReactivate: true)
+          if self.ambientSpeechDesired && !self.modalVoiceSearchActive && !self.isAppInBackground {
             self.speechWorkQueue.async { [weak self] in
               self?.startOrRotateAmbientSessionOnQueue()
             }
@@ -644,6 +829,7 @@ import Speech
         }
         self.isInterruptedByExternalAudio = true
         self.audioSessionRetryGeneration += 1
+        self.stopIosModalVoiceSearchAsync()
         self.stopIosAmbientEngineAsync(keepVoiceSession: false)
         self.speechAudioChannel?.invokeMethod("onExternalAudioInterruptionBegan", arguments: nil)
 
@@ -655,8 +841,7 @@ import Speech
         }
         if shouldResume {
           self.isInterruptedByExternalAudio = false
-          let effectiveVoice = (self.isVoiceListeningRequested || self.ambientSpeechDesired) && !self.isAppInBackground && !self.isCarPlayConnected()
-          self.configureAudioSession(voiceActive: effectiveVoice, forceReactivate: true)
+          self.configureAudioSession(voiceActive: self.isAnyVoiceActive, forceReactivate: true)
         }
         self.speechAudioChannel?.invokeMethod(
           "onExternalAudioInterruptionEnded",
@@ -673,7 +858,7 @@ import Speech
     DispatchQueue.main.async { [weak self] in
       guard let self = self else { return }
       guard !self.isInterruptedByExternalAudio else { return }
-      if !self.ambientSpeechDesired {
+      if !self.isAnyVoiceActive {
         self.configureAudioSession(voiceActive: false)
       }
     }
@@ -683,6 +868,7 @@ import Speech
     DispatchQueue.main.async { [weak self] in
       guard let self = self else { return }
       self.isAppInBackground = true
+      self.stopIosModalVoiceSearchAsync()
       self.stopIosAmbientEngineAsync(keepVoiceSession: false)
       guard !self.isInterruptedByExternalAudio else { return }
       self.beginTemporaryBackgroundTask()
@@ -700,8 +886,7 @@ import Speech
       self.endTemporaryBackgroundTask()
       self.ensureFlutterChannels()
       guard !self.isInterruptedByExternalAudio else { return }
-      let effectiveVoice = (self.isVoiceListeningRequested || self.ambientSpeechDesired) && !self.isCarPlayConnected()
-      self.configureAudioSession(voiceActive: effectiveVoice)
+      self.configureAudioSession(voiceActive: self.isAnyVoiceActive, forceReactivate: true)
     }
   }
 
@@ -711,8 +896,6 @@ import Speech
   ) -> Bool {
     AppDelegate.shared = self
 
-    // Start in pure `.playback` (NO `.mixWithOthers`) so Lock Screen, Control Center, and CarPlay
-    // immediately recognize Aruvi as a Now Playing audio app.
     configureAudioSession(voiceActive: false, forceReactivate: true)
     UIApplication.shared.beginReceivingRemoteControlEvents()
 

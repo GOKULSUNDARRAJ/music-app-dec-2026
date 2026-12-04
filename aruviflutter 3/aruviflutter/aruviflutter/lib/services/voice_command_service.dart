@@ -110,6 +110,32 @@ class VoiceCommandService extends ChangeNotifier {
   VoidCallback? onHomeRequested;
   VoidCallback? onLibraryRequested;
 
+  // Modal VoiceSearchSheet callbacks on iOS (so VoiceSearchSheet uses AppDelegate's native engine without setActive(false))
+  void Function(String words, bool isFinal)? onIosModalResult;
+  void Function(String status)? onIosModalStatus;
+  void Function(String error)? onIosModalError;
+
+  Future<void> startIosModalVoiceSearch({String? localeId}) async {
+    if (!Platform.isIOS) return;
+    try {
+      await _speechAudioChannel.invokeMethod('startIosModalVoiceSearch', {
+        if (localeId != null && localeId.isNotEmpty) 'localeId': localeId,
+      });
+    } catch (e) {
+      debugPrint('[ARUVI_VOICE] startIosModalVoiceSearch error: $e');
+      onIosModalError?.call('Failed to start voice search: $e');
+    }
+  }
+
+  Future<void> stopIosModalVoiceSearch() async {
+    if (!Platform.isIOS) return;
+    try {
+      await _speechAudioChannel.invokeMethod('stopIosModalVoiceSearch');
+    } catch (e) {
+      debugPrint('[ARUVI_VOICE] stopIosModalVoiceSearch error: $e');
+    }
+  }
+
   Future<void> _muteBeep() async {
     try {
       await _speechAudioChannel.invokeMethod('muteBeep');
@@ -156,6 +182,19 @@ class VoiceCommandService extends ChangeNotifier {
       if (call.method == 'onEarPodStateChanged') {
         final connected = call.arguments == true;
         _handleEarPodStateChanged(connected);
+      } else if (call.method == 'onIosModalVoiceStatus') {
+        final status = (call.arguments ?? '').toString();
+        onIosModalStatus?.call(status);
+      } else if (call.method == 'onIosModalVoiceResult') {
+        if (call.arguments is Map) {
+          final map = call.arguments as Map;
+          final words = (map['words'] ?? '').toString();
+          final isFinal = map['isFinal'] == true;
+          onIosModalResult?.call(words, isFinal);
+        }
+      } else if (call.method == 'onIosModalVoiceError') {
+        final msg = (call.arguments ?? 'Voice search unavailable').toString();
+        onIosModalError?.call(msg);
       } else if (call.method == 'onIosSpeechStatus') {
         final status = (call.arguments ?? '').toString();
         final listeningNow = status == 'listening';

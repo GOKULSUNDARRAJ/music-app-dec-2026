@@ -1408,6 +1408,10 @@ class AudioService extends ChangeNotifier with WidgetsBindingObserver {
       }
       
       if (!isAdPlaying && autoPlay) {
+        _preDuckVolume = null;
+        if (_player.volume < 0.95) {
+          await _player.setVolume(1.0);
+        }
         await _acquireAudioFocus();
         if (Platform.isIOS) {
           await ensureIosPlaybackActive(forceKickRate: false, userInitiatedPlay: true);
@@ -1515,6 +1519,10 @@ class AudioService extends ChangeNotifier with WidgetsBindingObserver {
           debugPrint('[ARUVI_AUDIO] play() initializing player with playlist at index $index');
           await playSongs(_playlist, initialIndex: index);
           return;
+        }
+        _preDuckVolume = null;
+        if (_player.volume < 0.95) {
+          await _player.setVolume(1.0);
         }
         await _acquireAudioFocus();
         if (Platform.isIOS) {
@@ -1810,8 +1818,6 @@ class AudioService extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  int _lastRecoverIosMs = 0;
-
   /// Restores full volume, switches iOS AVAudioSession out of `.playAndRecord` back to `.playback`
   /// (unless hands-free ambient voice is actively listening), and rebinds `AVQueuePlayer` output
   /// so closing the modal mic sheet never leaves playback silent on iOS.
@@ -1819,22 +1825,18 @@ class AudioService extends ChangeNotifier with WidgetsBindingObserver {
     final restore = _preDuckVolume ?? 1.0;
     _preDuckVolume = null;
     try {
-      await _player.setVolume(restore <= 0.05 ? 1.0 : restore);
+      await _player.setVolume(restore <= 0.35 ? 1.0 : restore);
     } catch (_) {}
 
     if (!Platform.isIOS) return;
     if (lostFocusToExternalApp) return;
 
-    final nowMs = DateTime.now().millisecondsSinceEpoch;
-    if (nowMs - _lastRecoverIosMs < 350) return;
-    _lastRecoverIosMs = nowMs;
-
     await ensureIosPlaybackActive(
-      forceKickRate: false,
+      forceKickRate: true,
       voiceActive: voiceStillActive && _isAppInForeground,
       inBackground: !_isAppInForeground,
+      userInitiatedPlay: !voiceStillActive,
     );
-    await kickIosPlayerRateIfPlaying(hardRebind: !voiceStillActive);
   }
 
   void _scheduleIosPlaybackKick() {
@@ -1887,7 +1889,9 @@ class AudioService extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> duckVolume() async {
     try {
-      _preDuckVolume = _player.volume;
+      if (_preDuckVolume == null || _player.volume > 0.35) {
+        _preDuckVolume = _player.volume;
+      }
       await _player.setVolume(0.25);
       debugPrint('[ARUVI_AUDIO] duckVolume: lowered player volume to 0.25');
     } catch (e) {
