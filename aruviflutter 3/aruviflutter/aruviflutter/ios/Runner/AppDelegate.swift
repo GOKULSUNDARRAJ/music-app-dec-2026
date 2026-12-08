@@ -10,11 +10,40 @@ import CallKit
 @objc class AppDelegate: FlutterAppDelegate, CXCallObserverDelegate {
   static weak var shared: AppDelegate?
 
+  /// Shared headless-capable FlutterEngine so launching Aruvi directly from a CarPlay display
+  /// (when no iPhone UIWindowScene / FlutterViewController exists yet) boots Dart & all plugins
+  /// cleanly without crashing in `FlutterAppDelegate.registrar(forPlugin:)`.
+  lazy var sharedFlutterEngine = FlutterEngine(
+    name: "com.aruvi.sharedFlutterEngine",
+    project: nil,
+    allowHeadlessExecution: true
+  )
+  private var isSharedEngineRunning: Bool = false
+  weak var primaryFlutterViewController: FlutterViewController?
+
   var carplayChannel: FlutterMethodChannel?
   var speechAudioChannel: FlutterMethodChannel?
   var volumeChannel: FlutterMethodChannel?
+  var deepLinkChannel: FlutterMethodChannel?
+  var pendingInitialDeepLink: String? = nil
 
   private weak var boundMessenger: FlutterBinaryMessenger?
+
+  func ensureSharedFlutterEngineRunning() {
+    if !isSharedEngineRunning {
+      isSharedEngineRunning = true
+      _ = sharedFlutterEngine.run()
+      GeneratedPluginRegistrant.register(with: sharedFlutterEngine)
+    }
+  }
+
+  func dispatchIncomingDeepLink(_ url: URL) {
+    let urlString = url.absoluteString.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !urlString.isEmpty else { return }
+    pendingInitialDeepLink = urlString
+    ensureFlutterChannels()
+    deepLinkChannel?.invokeMethod("onDeepLink", arguments: urlString)
+  }
   private let callObserver = CXCallObserver()
   private var isPhoneCallActive: Bool = false
   private var wasInterruptedDuringPhoneCall: Bool = false
@@ -715,6 +744,9 @@ import CallKit
   }
 
   func findSceneFlutterViewController() -> FlutterViewController? {
+    if let primary = primaryFlutterViewController {
+      return primary
+    }
     if let root = window?.rootViewController as? FlutterViewController {
       return root
     }
@@ -739,15 +771,14 @@ import CallKit
 
   @discardableResult
   func ensureFlutterChannels() -> FlutterBinaryMessenger? {
-    var messenger: FlutterBinaryMessenger? = findSceneFlutterViewController()?.binaryMessenger
-    if messenger == nil {
-      messenger = self.registrar(forPlugin: "AruviNativeBridge")?.messenger()
-    }
-    guard let resolvedMessenger = messenger else {
-      return nil
-    }
+    ensureSharedFlutterEngineRunning()
+    let resolvedMessenger: FlutterBinaryMessenger = sharedFlutterEngine.binaryMessenger
 
-    if boundMessenger === resolvedMessenger && speechAudioChannel != nil && carplayChannel != nil && volumeChannel != nil {
+    if boundMessenger === resolvedMessenger
+      && speechAudioChannel != nil
+      && carplayChannel != nil
+      && volumeChannel != nil
+      && deepLinkChannel != nil {
       return resolvedMessenger
     }
     boundMessenger = resolvedMessenger
@@ -757,6 +788,25 @@ import CallKit
       binaryMessenger: resolvedMessenger
     )
     carplayChannel = cpChannel
+
+    let dlChannel = FlutterMethodChannel(
+      name: "com.saalai.salaimusicapp/deeplink",
+      binaryMessenger: resolvedMessenger
+    )
+    deepLinkChannel = dlChannel
+    dlChannel.setMethodCallHandler { [weak self] call, result in
+      guard let self = self else {
+        result(nil)
+        return
+      }
+      if call.method == "getInitialLink" {
+        let initial = self.pendingInitialDeepLink
+        self.pendingInitialDeepLink = nil
+        result(initial)
+      } else {
+        result(FlutterMethodNotImplemented)
+      }
+    }
 
     let volChannel = FlutterMethodChannel(
       name: "com.saalai.salaimusicapp/volume",
@@ -1162,7 +1212,13 @@ import CallKit
     configureAudioSession(voiceActive: false, forceReactivate: true)
     UIApplication.shared.beginReceivingRemoteControlEvents()
 
-    GeneratedPluginRegistrant.register(with: self)
+    // Boot the shared headless-capable FlutterEngine and register all plugins against it
+    // (never `register(with: self)` on FlutterAppDelegate, which crashes when cold-launched directly from CarPlay!)
+    ensureSharedFlutterEngineRunning()
+
+    if let launchUrl = launchOptions?[.url] as? URL {
+      pendingInitialDeepLink = launchUrl.absoluteString
+    }
 
     let result = super.application(application, didFinishLaunchingWithOptions: launchOptions)
 
@@ -1170,5 +1226,140 @@ import CallKit
     ensureFlutterChannels()
 
     return result
+  }
+
+  override func application(
+    _ application: UIApplication,
+    configurationForConnecting connectingSceneSession: UISceneSession,
+    options: UIScene.ConnectionOptions
+  ) -> UISceneConfiguration {
+    if connectingSceneSession.role.rawValue == "CPTemplateApplicationSceneSessionRoleApplication" {
+      let config = UISceneConfiguration(name: "CarPlay", sessionRole: connectingSceneSession.role)
+      config.delegateClass = CarPlaySceneDelegate.self
+      return config
+    }
+    let config = UISceneConfiguration(name: "flutter", sessionRole: connectingSceneSession.role)
+    config.delegateClass = PhoneSceneDelegate.self
+    config.storyboard = nil
+    return config
+  }
+
+  override func application(
+    _ app: UIApplication,
+    open url: URL,
+    options: [UIApplication.OpenURLOptionsKey: Any] = [:]
+  ) -> Bool {
+    dispatchIncomingDeepLink(url)
+    return super.application(app, open: url, options: options)
+  }
+
+  override func application(
+    _ application: UIApplication,
+    continue userActivity: NSUserActivity,
+    restorationHandler: @escaping ([UIUserActivityRestoring]?) -> Void
+  ) -> Bool {
+    if userActivity.activityType == NSUserActivityTypeBrowsingWeb,
+       let webUrl = userActivity.webpageURL {
+      dispatchIncomingDeepLink(webUrl)
+    }
+    return super.application(application, continue: userActivity, restorationHandler: restorationHandler)
+  }
+}
+
+/// Custom UIWindowSceneDelegate for the iPhone screen that attaches a programmatic UIWindow
+/// to `AppDelegate.sharedFlutterEngine` instead of creating a conflicting second engine from `Main.storyboard`.
+@objc(PhoneSceneDelegate)
+final class PhoneSceneDelegate: UIResponder, UIWindowSceneDelegate {
+  var window: UIWindow?
+
+  func scene(
+    _ scene: UIScene,
+    willConnectTo session: UISceneSession,
+    options connectionOptions: UIScene.ConnectionOptions
+  ) {
+    guard let windowScene = scene as? UIWindowScene else { return }
+    guard let appDelegate = (UIApplication.shared.delegate as? AppDelegate) ?? AppDelegate.shared else { return }
+
+    appDelegate.ensureSharedFlutterEngineRunning()
+
+    if let existingVC = appDelegate.sharedFlutterEngine.viewController {
+      existingVC.view.removeFromSuperview()
+      appDelegate.sharedFlutterEngine.viewController = nil
+    }
+
+    let flutterVC = FlutterViewController(
+      engine: appDelegate.sharedFlutterEngine,
+      nibName: nil,
+      bundle: nil
+    )
+    appDelegate.primaryFlutterViewController = flutterVC
+
+    let win = UIWindow(windowScene: windowScene)
+    win.backgroundColor = .black
+    win.rootViewController = flutterVC
+    self.window = win
+    appDelegate.window = win
+    win.makeKeyAndVisible()
+
+    appDelegate.ensureFlutterChannels()
+
+    for urlContext in connectionOptions.urlContexts {
+      _ = appDelegate.application(
+        UIApplication.shared,
+        open: urlContext.url,
+        options: [:]
+      )
+    }
+    for userActivity in connectionOptions.userActivities {
+      _ = appDelegate.application(
+        UIApplication.shared,
+        continue: userActivity,
+        restorationHandler: { _ in }
+      )
+    }
+  }
+
+  func sceneDidBecomeActive(_ scene: UIScene) {
+    if let appDelegate = (UIApplication.shared.delegate as? AppDelegate) ?? AppDelegate.shared {
+      if let win = self.window {
+        appDelegate.window = win
+      }
+      appDelegate.ensureFlutterChannels()
+    }
+    window?.rootViewController?.view.setNeedsLayout()
+  }
+
+  func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
+    guard let appDelegate = (UIApplication.shared.delegate as? AppDelegate) ?? AppDelegate.shared else { return }
+    for ctx in URLContexts {
+      _ = appDelegate.application(
+        UIApplication.shared,
+        open: ctx.url,
+        options: [:]
+      )
+    }
+  }
+
+  func scene(_ scene: UIScene, continue userActivity: NSUserActivity) {
+    guard let appDelegate = (UIApplication.shared.delegate as? AppDelegate) ?? AppDelegate.shared else { return }
+    _ = appDelegate.application(
+      UIApplication.shared,
+      continue: userActivity,
+      restorationHandler: { _ in }
+    )
+  }
+
+  func sceneDidDisconnect(_ scene: UIScene) {
+    if let appDelegate = (UIApplication.shared.delegate as? AppDelegate) ?? AppDelegate.shared {
+      if window?.rootViewController === appDelegate.primaryFlutterViewController {
+        window?.rootViewController = nil
+        appDelegate.sharedFlutterEngine.viewController = nil
+        appDelegate.primaryFlutterViewController = nil
+      }
+      if appDelegate.window === window {
+        appDelegate.window = nil
+      }
+    }
+    window = nil
   }
 }

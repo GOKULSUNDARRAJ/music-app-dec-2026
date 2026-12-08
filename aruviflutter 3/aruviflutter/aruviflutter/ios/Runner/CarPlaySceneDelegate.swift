@@ -85,7 +85,8 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     private func ensureMethodChannel() -> FlutterMethodChannel? {
         var resolved: FlutterMethodChannel?
 
-        if let appDelegate = UIApplication.shared.delegate as? AppDelegate {
+        if let appDelegate = (UIApplication.shared.delegate as? AppDelegate) ?? AppDelegate.shared {
+            appDelegate.ensureSharedFlutterEngineRunning()
             appDelegate.ensureFlutterChannels()
             resolved = appDelegate.carplayChannel
         }
@@ -94,7 +95,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
                 name: "com.saalai.salaimusicapp/carplay",
                 binaryMessenger: controller.binaryMessenger
             )
-            if let appDelegate = UIApplication.shared.delegate as? AppDelegate {
+            if let appDelegate = (UIApplication.shared.delegate as? AppDelegate) ?? AppDelegate.shared {
                 appDelegate.carplayChannel = channel
             }
             resolved = channel
@@ -111,7 +112,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     private func invokeFlutter(
         method: String,
         arguments: Any? = nil,
-        retriesLeft: Int = 5,
+        retriesLeft: Int = 15,
         completion: @escaping (Any?) -> Void
     ) {
         guard let channel = ensureMethodChannel() else {
@@ -373,7 +374,10 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         self.interfaceController = interfaceController
         imageCache.countLimit = 300
 
-        (UIApplication.shared.delegate as? AppDelegate)?.activatePlaybackAudioSessionForCarPlay()
+        if let appDelegate = (UIApplication.shared.delegate as? AppDelegate) ?? AppDelegate.shared {
+            appDelegate.ensureSharedFlutterEngineRunning()
+            appDelegate.activatePlaybackAudioSessionForCarPlay()
+        }
         configureRemoteCommandCenter()
 
         let home = CPListTemplate(title: "Home", sections: [])
