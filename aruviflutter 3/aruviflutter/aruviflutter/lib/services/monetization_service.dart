@@ -15,7 +15,8 @@ class MonetizationService extends ChangeNotifier {
     _loadCachedState();
   }
 
-  static const String _baseUrl = 'http://aruvi.thirai.net';
+  static const String _baseUrl = 'https://aruvi.thirai.net';
+  static const String _defaultIosRevenueCatKey = 'appl_akFRjCxzGPymJXgeoQZkiFgPUGa';
 
   String _activeMode = 'ADVERTISEMENT'; // 'ADVERTISEMENT' | 'SUBSCRIPTION'
   bool _advertisementsEnabled = true;
@@ -31,8 +32,8 @@ class MonetizationService extends ChangeNotifier {
   String _stripeCurrency = 'GBP';
 
   bool _revenuecatEnabled = true;
-  bool _revenuecatConfigured = false;
-  String _revenuecatIosApiKey = '';
+  bool _revenuecatConfigured = true;
+  String _revenuecatIosApiKey = _defaultIosRevenueCatKey;
   String _revenuecatAndroidApiKey = '';
   String _revenuecatStripePublicKey = '';
   String _revenuecatEntitlementId = 'premium';
@@ -335,7 +336,8 @@ class MonetizationService extends ChangeNotifier {
     _revenuecatEnabled = data['revenuecat_enabled'] != false && data['revenuecat_enabled'] != 'false';
     _revenuecatConfigured = data['revenuecat_configured'] == true || data['revenuecat_configured'] == 'true';
     if (data['revenuecat_ios_api_key'] != null) {
-      _revenuecatIosApiKey = data['revenuecat_ios_api_key'].toString().trim();
+      final incomingIosKey = data['revenuecat_ios_api_key'].toString().trim();
+      _revenuecatIosApiKey = incomingIosKey.isNotEmpty ? incomingIosKey : _defaultIosRevenueCatKey;
     }
     if (data['revenuecat_android_api_key'] != null) {
       _revenuecatAndroidApiKey = data['revenuecat_android_api_key'].toString().trim();

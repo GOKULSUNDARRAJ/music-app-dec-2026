@@ -178,8 +178,23 @@ class RevenueCatService {
           PurchaseParams.package(targetPackage),
         );
       } else {
+        final candidateIds = <String>{
+          targetProductId,
+          if (isYearly) ...[
+            'aruvi_uk_yearly',
+            'yearly',
+            'aruvi_yearly',
+            'com.Aruvi.iOS.yearly',
+          ] else ...[
+            'aruvi_uk_monthly',
+            'monthly',
+            'aruvi_monthly',
+            'com.Aruvi.iOS.monthly',
+          ],
+        }.where((id) => id.trim().isNotEmpty).toList();
+
         final List<StoreProduct> products = await Purchases.getProducts(
-          [targetProductId],
+          candidateIds,
         );
         if (products.isEmpty) {
           final String activeKey = Platform.isIOS
