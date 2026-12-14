@@ -18,9 +18,20 @@ exports.getMonetizationConfig = async (req, res, next) => {
       countryCode,
       currency
     });
+    const rcSecrets = await monetizationService.getRevenueCatSecrets();
+    const hasLiveGooglePlayKey = Boolean(rcSecrets.androidApiKey && rcSecrets.androidApiKey.startsWith('goog_'));
+    // When Stripe + RevenueCat sync (`strp_...`) is configured without App Store / Play Store live IAP products,
+    // route mobile 1-tap Subscribe directly to Stripe Checkout (£2/month Apple Pay / Google Pay / Card)
+    // while syncing every `sub_...` receipt into RevenueCat on the backend!
+    const effectiveRouting =
+      (rcSecrets.stripePublicKey && !hasLiveGooglePlayKey)
+        ? 'stripe'
+        : evaluation.payment_routing_mode;
+
     return res.status(200).json({
       status: true,
-      ...evaluation
+      ...evaluation,
+      payment_routing_mode: effectiveRouting
     });
   } catch (error) {
     return next(error);
@@ -447,7 +458,7 @@ exports.cancelMySubscription = async (req, res, next) => {
     }
 
     for (const sub of activeSubs) {
-      if (sub.paymentProvider === 'stripe' && sub.purchaseToken && String(sub.purchaseToken).startsWith('sub_')) {
+      if (['stripe', 'revenuecat_stripe'].includes(sub.paymentProvider) && sub.purchaseToken && String(sub.purchaseToken).startsWith('sub_')) {
         try {
           const stripeSecrets = await monetizationService.getStripeSecrets();
           if (stripeSecrets.isLiveKey) {
@@ -1235,16 +1246,27 @@ async function activateStripeSubscriptionRecord(sessionId, stripePaymentIntentId
     }
   );
 
+  const rcSecretsForTag = await monetizationService.getRevenueCatSecrets();
+  const rcAuthKey = rcSecretsForTag.stripePublicKey || rcSecretsForTag.secretApiKey;
+  const shouldSyncToRc = Boolean(
+    rcSecretsForTag.revenuecatEnabled &&
+    rcAuthKey &&
+    stripePaymentIntentId &&
+    String(stripePaymentIntentId).startsWith('sub_')
+  );
+
   sub.status = 'active';
   sub.verificationStatus = 'verified';
-  sub.paymentProvider = 'stripe';
+  sub.paymentProvider = shouldSyncToRc ? 'revenuecat_stripe' : 'stripe';
   sub.startDate = now;
   sub.expiryDate = expiryDate;
   sub.autoRenew = true;
   if (stripePaymentIntentId) {
     sub.purchaseToken = stripePaymentIntentId;
   }
-  sub.notes = `Recurring subscription via Stripe + RevenueCat (${sessionId})`;
+  sub.notes = shouldSyncToRc
+    ? `One-Tap subscription via RevenueCat + Stripe (${stripePaymentIntentId})`
+    : `Recurring subscription via Stripe (${sessionId})`;
   await sub.save();
 
   await User.update(
@@ -1257,25 +1279,21 @@ async function activateStripeSubscriptionRecord(sessionId, stripePaymentIntentId
   );
 
   // Sync Stripe recurring subscription (sub_...) into RevenueCat when RevenueCat Stripe/Secret key is configured
-  if (stripePaymentIntentId && String(stripePaymentIntentId).startsWith('sub_')) {
+  if (shouldSyncToRc) {
     try {
-      const rcSecrets = await monetizationService.getRevenueCatSecrets();
-      const rcAuthKey = rcSecrets.stripePublicKey || rcSecrets.secretApiKey;
-      if (rcSecrets.revenuecatEnabled && rcAuthKey) {
-        await fetch('https://api.revenuecat.com/v1/receipts', {
-          method: 'POST',
-          headers: {
-            'Authorization': `Bearer ${rcAuthKey}`,
-            'X-Platform': 'stripe',
-            'Content-Type': 'application/json',
-            'Accept': 'application/json'
-          },
-          body: JSON.stringify({
-            app_user_id: String(sub.userId),
-            fetch_token: String(stripePaymentIntentId)
-          })
-        });
-      }
+      await fetch('https://api.revenuecat.com/v1/receipts', {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${rcAuthKey}`,
+          'X-Platform': 'stripe',
+          'Content-Type': 'application/json',
+          'Accept': 'application/json'
+        },
+        body: JSON.stringify({
+          app_user_id: String(sub.userId),
+          fetch_token: String(stripePaymentIntentId)
+        })
+      });
     } catch (rcSyncErr) {
       console.error('[RevenueCat+Stripe] Receipt sync warning:', rcSyncErr.message);
     }
@@ -1283,6 +1301,723 @@ async function activateStripeSubscriptionRecord(sessionId, stripePaymentIntentId
 
   return sub;
 }
+
+async function resolveCanonicalStripeProductAndPrice(secretKey, cycle) {
+  const recurringInterval = cycle === 'yearly' ? 'year' : 'month';
+  const targetProdName = cycle === 'yearly' ? 'Aruvi Premium Yearly' : 'Aruvi Premium Monthly';
+
+  if (!global.__aruviStripeProdCache) global.__aruviStripeProdCache = {};
+  const cacheKey = `${secretKey.slice(-10)}_${cycle}`;
+  let cachedEntry = global.__aruviStripeProdCache[cacheKey] || null;
+  if (cachedEntry && cachedEntry.productId) {
+    return cachedEntry;
+  }
+
+  try {
+    const listRes = await fetch('https://api.stripe.com/v1/products?active=true&limit=25', {
+      headers: {
+        'Authorization': `Bearer ${secretKey}`,
+        'Stripe-Version': '2024-06-20'
+      }
+    });
+    if (listRes.ok) {
+      const listData = await listRes.json();
+      const matched = (listData.data || []).find(p =>
+        String(p.name || '').toLowerCase() === targetProdName.toLowerCase() ||
+        (cycle !== 'yearly' && /aruvi.*monthly/i.test(String(p.name || ''))) ||
+        (cycle === 'yearly' && /aruvi.*yearly/i.test(String(p.name || '')))
+      );
+      if (matched && matched.id) {
+        cachedEntry = {
+          productId: matched.id,
+          defaultPriceId: typeof matched.default_price === 'string' ? matched.default_price : ''
+        };
+      } else {
+        const createParams = new URLSearchParams({
+          name: targetProdName,
+          description: cycle === 'yearly'
+            ? 'Unlock full access to Aruvi Music. Automatically renews yearly. Cancel anytime.'
+            : 'Unlock full access to Aruvi Music. Automatically renews monthly. Cancel anytime.',
+          'default_price_data[currency]': 'gbp',
+          'default_price_data[unit_amount]': cycle === 'yearly' ? '1000' : '200',
+          'default_price_data[recurring][interval]': recurringInterval
+        });
+        const createRes = await fetch('https://api.stripe.com/v1/products', {
+          method: 'POST',
+          headers: {
+            'Authorization': `Bearer ${secretKey}`,
+            'Stripe-Version': '2024-06-20',
+            'Content-Type': 'application/x-www-form-urlencoded'
+          },
+          body: createParams.toString()
+        });
+        if (createRes.ok) {
+          const created = await createRes.json();
+          if (created && created.id) {
+            cachedEntry = {
+              productId: created.id,
+              defaultPriceId: typeof created.default_price === 'string' ? created.default_price : ''
+            };
+          }
+        }
+      }
+      if (cachedEntry) {
+        global.__aruviStripeProdCache[cacheKey] = cachedEntry;
+      }
+    }
+  } catch (_) {}
+
+  return cachedEntry || { productId: '', defaultPriceId: '' };
+}
+
+exports.createStripePaymentSheet = async (req, res, next) => {
+  try {
+    const userId = req.userId;
+    if (!userId) {
+      return res.status(401).json({
+        status: false,
+        message: 'Please log in to subscribe.'
+      });
+    }
+
+    const {
+      planId,
+      planCode,
+      billingCycle = 'monthly',
+      currency: requestedCurrency,
+      countryCode: requestedCountry
+    } = req.body || {};
+
+    const settings = await monetizationService.getMonetizationSettings();
+    const stripeSecrets = await monetizationService.getStripeSecrets();
+
+    if (settings.active_monetization_mode === 'FREE') {
+      return res.status(403).json({
+        status: false,
+        code: 'FREE_MODE_PURCHASES_DISABLED',
+        message: 'All Free Mode is currently active — all songs and offline downloads are already free.'
+      });
+    }
+
+    if (settings.active_monetization_mode !== 'SUBSCRIPTION' && !stripeSecrets.stripeEnabled) {
+      return res.status(403).json({
+        status: false,
+        message: 'Subscription payments are currently disabled by the administrator.'
+      });
+    }
+
+    if (!stripeSecrets.isLiveKey || !stripeSecrets.publishableKey) {
+      return res.status(400).json({
+        status: false,
+        fallbackToCheckout: true,
+        message: 'Stripe publishable or secret key is not configured yet.'
+      });
+    }
+
+    const currentSubState = await monetizationService.getUserSubscriptionState(userId);
+    if (currentSubState.isActiveSubscriber && !currentSubState.isFreeTrial) {
+      return res.status(400).json({
+        status: false,
+        message: 'You already have an active subscription.'
+      });
+    }
+
+    const user = await User.findByPk(userId);
+    let plan = null;
+    if (planId) plan = await SubscriptionPlan.findByPk(planId);
+    if (!plan && planCode) plan = await SubscriptionPlan.findOne({ where: { planCode } });
+    if (!plan) {
+      plan = await SubscriptionPlan.findOne({
+        where: { billingCycle: String(billingCycle).toLowerCase() === 'yearly' ? 'yearly' : 'monthly' }
+      });
+    }
+
+    const cycle = plan?.billingCycle || (String(billingCycle).toLowerCase() === 'yearly' ? 'yearly' : 'monthly');
+    const durationDays = Number(plan?.durationDays || (cycle === 'yearly' ? 365 : 30));
+    const recurringInterval = cycle === 'yearly' ? 'year' : 'month';
+
+    const configuredGatewayCurrency = String(stripeSecrets.currency || 'GBP').trim().toUpperCase();
+    const headerCountry = configuredGatewayCurrency === 'GBP'
+      ? 'GB'
+      : String(
+          user?.userCountryId ||
+          user?.userCountryCode ||
+          user?.userCountry ||
+          (user?.userMobile && String(user.userMobile).startsWith('+') ? user.userMobile : '') ||
+          requestedCurrency ||
+          requestedCountry ||
+          req.headers['cf-ipcountry'] ||
+          req.headers['x-country-code'] ||
+          configuredGatewayCurrency ||
+          'GBP'
+        ).trim().toUpperCase();
+    const countryPricing = monetizationService.getCountryPricingFor(headerCountry, settings.country_package_prices);
+    const currency = countryPricing.currency;
+    const price = cycle === 'yearly' ? countryPricing.yearlyPrice : countryPricing.monthlyPrice;
+    const unitAmount = countryPricing.zeroDecimal ? Math.round(price) : Math.round(price * 100);
+    const planName = plan?.name || (cycle === 'yearly' ? 'Premium Yearly' : 'Premium Monthly');
+    const resolvedPlanCode = plan?.planCode || `aruvi_premium_${cycle}`;
+
+    const stripeGetHeaders = {
+      'Authorization': `Bearer ${stripeSecrets.secretKey}`,
+      'Stripe-Version': '2024-06-20'
+    };
+    const stripePostHeaders = {
+      ...stripeGetHeaders,
+      'Content-Type': 'application/x-www-form-urlencoded'
+    };
+
+    // 1. Find or create Stripe Customer for this Aruvi userId
+    let customerId = '';
+    try {
+      const searchQuery = encodeURIComponent(`metadata['userId']:'${userId}'`);
+      const searchRes = await fetch(`https://api.stripe.com/v1/customers/search?query=${searchQuery}&limit=1`, {
+        headers: stripeGetHeaders
+      });
+      if (searchRes.ok) {
+        const searchData = await searchRes.json();
+        const foundCust = (searchData.data || []).find(c => c && c.id && !c.deleted);
+        if (foundCust) customerId = foundCust.id;
+      }
+    } catch (_) {}
+
+    if (!customerId) {
+      const custParams = new URLSearchParams();
+      if (user?.userName) custParams.append('name', String(user.userName).trim());
+      if (user?.userMobile) custParams.append('phone', String(user.userMobile).trim());
+      const realEmail =
+        user?.userEmail &&
+        user.userEmail.includes('@') &&
+        !user.userEmail.trim().toLowerCase().endsWith('@aruvi.thirai.net')
+          ? user.userEmail.trim()
+          : '';
+      if (realEmail) custParams.append('email', realEmail);
+      custParams.append('metadata[userId]', String(userId));
+
+      const createCustRes = await fetch('https://api.stripe.com/v1/customers', {
+        method: 'POST',
+        headers: stripePostHeaders,
+        body: custParams.toString()
+      });
+      const createdCust = await createCustRes.json();
+      if (!createCustRes.ok || !createdCust.id) {
+        return res.status(400).json({
+          status: false,
+          fallbackToCheckout: true,
+          message: createdCust?.error?.message || 'Unable to initialize Stripe customer.'
+        });
+      }
+      customerId = createdCust.id;
+    }
+
+    // 2. In Stripe TEST mode (sk_test_...), pre-attach Visa 4242 if customer has 0 saved cards
+    // so the in-app native PaymentSheet opens ready for an instant 1-tap purchase (just like Android Test Store).
+    if (stripeSecrets.secretKey.startsWith('sk_test_')) {
+      try {
+        const pmListRes = await fetch(
+          `https://api.stripe.com/v1/customers/${encodeURIComponent(customerId)}/payment_methods?type=card&limit=1`,
+          { headers: stripeGetHeaders }
+        );
+        if (pmListRes.ok) {
+          const pmList = await pmListRes.json();
+          if (!pmList.data || pmList.data.length === 0) {
+            const attachParams = new URLSearchParams({ customer: customerId });
+            const attachRes = await fetch('https://api.stripe.com/v1/payment_methods/pm_card_visa/attach', {
+              method: 'POST',
+              headers: stripePostHeaders,
+              body: attachParams.toString()
+            });
+            if (attachRes.ok) {
+              const attachedPm = await attachRes.json();
+              if (attachedPm && attachedPm.id) {
+                const defParams = new URLSearchParams({
+                  'invoice_settings[default_payment_method]': attachedPm.id
+                });
+                await fetch(`https://api.stripe.com/v1/customers/${encodeURIComponent(customerId)}`, {
+                  method: 'POST',
+                  headers: stripePostHeaders,
+                  body: defParams.toString()
+                });
+              }
+            }
+          }
+        }
+      } catch (_) {}
+    }
+
+    // 3. Create Ephemeral Key for mobile PaymentSheet saved-card session
+    const ekParams = new URLSearchParams({ customer: customerId });
+    const ekRes = await fetch('https://api.stripe.com/v1/ephemeral_keys', {
+      method: 'POST',
+      headers: stripePostHeaders,
+      body: ekParams.toString()
+    });
+    const ekData = await ekRes.json();
+    if (!ekRes.ok || !ekData.secret) {
+      return res.status(400).json({
+        status: false,
+        fallbackToCheckout: true,
+        message: ekData?.error?.message || 'Failed to create Stripe ephemeral key.'
+      });
+    }
+
+    // 4. Resolve canonical Stripe Product & Price (mapped to RevenueCat braintree_info_tech_pro)
+    const canonical = await resolveCanonicalStripeProductAndPrice(stripeSecrets.secretKey, cycle);
+    const canonicalStripeProductId = canonical.productId;
+    const canonicalDefaultPriceId = canonical.defaultPriceId;
+    const useExactDefaultGbpPrice =
+      Boolean(canonicalDefaultPriceId) &&
+      currency.toUpperCase() === 'GBP' &&
+      unitAmount === (cycle === 'yearly' ? 1000 : 200);
+
+    // 5. Create incomplete recurring Subscription so PaymentSheet confirms its first invoice in 1 tap
+    const subParams = new URLSearchParams();
+    subParams.append('customer', customerId);
+    if (useExactDefaultGbpPrice) {
+      subParams.append('items[0][price]', canonicalDefaultPriceId);
+    } else {
+      subParams.append('items[0][price_data][currency]', currency.toLowerCase());
+      subParams.append('items[0][price_data][unit_amount]', String(unitAmount));
+      subParams.append('items[0][price_data][recurring][interval]', recurringInterval);
+      subParams.append('items[0][price_data][product]', canonicalStripeProductId);
+    }
+    subParams.append('payment_behavior', 'default_incomplete');
+    subParams.append('payment_settings[save_default_payment_method]', 'on_subscription');
+    subParams.append('expand[0]', 'latest_invoice.payment_intent');
+    subParams.append('expand[1]', 'pending_setup_intent');
+    subParams.append('metadata[userId]', String(userId));
+    subParams.append('metadata[planId]', plan ? String(plan.id) : '');
+    subParams.append('metadata[planCode]', resolvedPlanCode);
+    subParams.append('metadata[billingCycle]', cycle);
+    subParams.append('metadata[durationDays]', String(durationDays));
+
+    const subRes = await fetch('https://api.stripe.com/v1/subscriptions', {
+      method: 'POST',
+      headers: stripePostHeaders,
+      body: subParams.toString()
+    });
+    const subData = await subRes.json();
+    const paymentIntentClientSecret =
+      subData?.latest_invoice?.payment_intent?.client_secret ||
+      subData?.latest_invoice?.confirmation_secret?.client_secret ||
+      null;
+    const setupIntentClientSecret = subData?.pending_setup_intent?.client_secret || null;
+
+    if (!subRes.ok || !subData.id || (!paymentIntentClientSecret && !setupIntentClientSecret)) {
+      return res.status(400).json({
+        status: false,
+        fallbackToCheckout: true,
+        message: subData?.error?.message || 'Failed to initialize in-app Stripe Subscription sheet.'
+      });
+    }
+
+    const now = new Date();
+    const expectedExpiry = new Date(now.getTime() + durationDays * 24 * 60 * 60 * 1000);
+    const rcSecrets = await monetizationService.getRevenueCatSecrets();
+    const providerTag =
+      rcSecrets.revenuecatEnabled && (rcSecrets.stripePublicKey || rcSecrets.secretApiKey)
+        ? 'revenuecat_stripe'
+        : 'stripe';
+
+    // Reuse any uncompleted pending gateway row for this user to avoid duplicate PENDING rows in Admin Portal
+    const existingPending = await UserSubscription.findOne({
+      where: {
+        userId,
+        status: 'pending',
+        paymentProvider: { [Op.in]: ['stripe', 'revenuecat_stripe'] }
+      },
+      order: [['id', 'DESC']]
+    });
+
+    if (existingPending) {
+      existingPending.planId = plan ? plan.id : null;
+      existingPending.planCode = resolvedPlanCode;
+      existingPending.planName = planName;
+      existingPending.billingCycle = cycle;
+      existingPending.price = price;
+      existingPending.currency = currency;
+      existingPending.startDate = now;
+      existingPending.expiryDate = expectedExpiry;
+      existingPending.autoRenew = true;
+      existingPending.paymentProvider = providerTag;
+      existingPending.productId = canonicalDefaultPriceId || resolvedPlanCode;
+      existingPending.purchaseToken = subData.id;
+      existingPending.orderId = subData.id;
+      existingPending.verificationStatus = 'pending';
+      existingPending.notes = 'Awaiting 1-Tap In-App PaymentSheet confirmation';
+      await existingPending.save();
+    } else {
+      await UserSubscription.create({
+        userId,
+        planId: plan ? plan.id : null,
+        planCode: resolvedPlanCode,
+        planName,
+        billingCycle: cycle,
+        price,
+        currency,
+        status: 'pending',
+        startDate: now,
+        expiryDate: expectedExpiry,
+        autoRenew: true,
+        paymentProvider: providerTag,
+        productId: canonicalDefaultPriceId || resolvedPlanCode,
+        purchaseToken: subData.id,
+        orderId: subData.id,
+        verificationStatus: 'pending',
+        notes: 'Awaiting 1-Tap In-App PaymentSheet confirmation'
+      });
+    }
+
+    return res.status(200).json({
+      status: true,
+      subscriptionId: subData.id,
+      sessionId: subData.id,
+      publishableKey: stripeSecrets.publishableKey,
+      customerId,
+      ephemeralKeySecret: ekData.secret,
+      paymentIntentClientSecret,
+      setupIntentClientSecret,
+      merchantDisplayName: 'Aruvi Music',
+      countryCode: countryPricing.countryCode || 'GB',
+      currency,
+      price,
+      planName,
+      stripeMode: stripeSecrets.secretKey.startsWith('sk_live_') ? 'live' : 'test'
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+exports.oneTapStripeSubscribe = async (req, res, next) => {
+  try {
+    const userId = req.userId;
+    if (!userId) {
+      return res.status(401).json({
+        status: false,
+        message: 'Please log in to subscribe.'
+      });
+    }
+
+    const {
+      planId,
+      planCode,
+      billingCycle = 'monthly',
+      currency: requestedCurrency,
+      countryCode: requestedCountry
+    } = req.body || {};
+
+    const settings = await monetizationService.getMonetizationSettings();
+    const stripeSecrets = await monetizationService.getStripeSecrets();
+
+    if (settings.active_monetization_mode === 'FREE') {
+      return res.status(403).json({
+        status: false,
+        code: 'FREE_MODE_PURCHASES_DISABLED',
+        message: 'All Free Mode is currently active — all songs and offline downloads are already free.'
+      });
+    }
+
+    if (settings.active_monetization_mode !== 'SUBSCRIPTION' && !stripeSecrets.stripeEnabled) {
+      return res.status(403).json({
+        status: false,
+        message: 'Subscription payments are currently disabled by the administrator.'
+      });
+    }
+
+    const currentSubState = await monetizationService.getUserSubscriptionState(userId);
+    if (currentSubState.isActiveSubscriber && !currentSubState.isFreeTrial) {
+      return res.status(400).json({
+        status: false,
+        message: 'You already have an active subscription.'
+      });
+    }
+
+    const user = await User.findByPk(userId);
+    let plan = null;
+    if (planId) plan = await SubscriptionPlan.findByPk(planId);
+    if (!plan && planCode) plan = await SubscriptionPlan.findOne({ where: { planCode } });
+    if (!plan) {
+      plan = await SubscriptionPlan.findOne({
+        where: { billingCycle: String(billingCycle).toLowerCase() === 'yearly' ? 'yearly' : 'monthly' }
+      });
+    }
+
+    const cycle = plan?.billingCycle || (String(billingCycle).toLowerCase() === 'yearly' ? 'yearly' : 'monthly');
+    const durationDays = Number(plan?.durationDays || (cycle === 'yearly' ? 365 : 30));
+    const recurringInterval = cycle === 'yearly' ? 'year' : 'month';
+
+    const configuredGatewayCurrency = String(stripeSecrets.currency || 'GBP').trim().toUpperCase();
+    const headerCountry = configuredGatewayCurrency === 'GBP'
+      ? 'GB'
+      : String(
+          user?.userCountryId ||
+          user?.userCountryCode ||
+          user?.userCountry ||
+          (user?.userMobile && String(user.userMobile).startsWith('+') ? user.userMobile : '') ||
+          requestedCurrency ||
+          requestedCountry ||
+          req.headers['cf-ipcountry'] ||
+          req.headers['x-country-code'] ||
+          configuredGatewayCurrency ||
+          'GBP'
+        ).trim().toUpperCase();
+    const countryPricing = monetizationService.getCountryPricingFor(headerCountry, settings.country_package_prices);
+    const currency = countryPricing.currency;
+    const price = cycle === 'yearly' ? countryPricing.yearlyPrice : countryPricing.monthlyPrice;
+    const unitAmount = countryPricing.zeroDecimal ? Math.round(price) : Math.round(price * 100);
+    const planName = plan?.name || (cycle === 'yearly' ? 'Premium Yearly' : 'Premium Monthly');
+    const resolvedPlanCode = plan?.planCode || `aruvi_premium_${cycle}`;
+
+    if (!stripeSecrets.isLiveKey) {
+      const now = new Date();
+      const expectedExpiry = new Date(now.getTime() + durationDays * 24 * 60 * 60 * 1000);
+      const sandboxId = `sub_sandbox_${Date.now()}_${userId}`;
+      await UserSubscription.create({
+        userId,
+        planId: plan ? plan.id : null,
+        planCode: resolvedPlanCode,
+        planName,
+        billingCycle: cycle,
+        price,
+        currency,
+        status: 'pending',
+        startDate: now,
+        expiryDate: expectedExpiry,
+        autoRenew: true,
+        paymentProvider: 'stripe',
+        productId: resolvedPlanCode,
+        purchaseToken: sandboxId,
+        orderId: sandboxId,
+        verificationStatus: 'pending',
+        notes: 'One-Tap Sandbox Subscription'
+      });
+      const activatedSub = await activateStripeSubscriptionRecord(sandboxId, sandboxId);
+      const evaluation = await monetizationService.evaluateUserPermissions(userId);
+      return res.status(200).json({
+        status: true,
+        verified: true,
+        subscriptionId: sandboxId,
+        message: `${planName} activated!`,
+        subscription: activatedSub,
+        ...evaluation
+      });
+    }
+
+    const isTestSecret = stripeSecrets.secretKey.startsWith('sk_test_');
+    const stripeGetHeaders = {
+      'Authorization': `Bearer ${stripeSecrets.secretKey}`,
+      'Stripe-Version': '2024-06-20'
+    };
+    const stripePostHeaders = {
+      ...stripeGetHeaders,
+      'Content-Type': 'application/x-www-form-urlencoded'
+    };
+
+    // 1. Find or create Stripe Customer
+    let customerId = '';
+    try {
+      const searchQuery = encodeURIComponent(`metadata['userId']:'${userId}'`);
+      const searchRes = await fetch(`https://api.stripe.com/v1/customers/search?query=${searchQuery}&limit=1`, {
+        headers: stripeGetHeaders
+      });
+      if (searchRes.ok) {
+        const searchData = await searchRes.json();
+        const foundCust = (searchData.data || []).find(c => c && c.id && !c.deleted);
+        if (foundCust) customerId = foundCust.id;
+      }
+    } catch (_) {}
+
+    if (!customerId) {
+      const custParams = new URLSearchParams();
+      if (user?.userName) custParams.append('name', String(user.userName).trim());
+      if (user?.userMobile) custParams.append('phone', String(user.userMobile).trim());
+      const realEmail =
+        user?.userEmail &&
+        user.userEmail.includes('@') &&
+        !user.userEmail.trim().toLowerCase().endsWith('@aruvi.thirai.net')
+          ? user.userEmail.trim()
+          : '';
+      if (realEmail) custParams.append('email', realEmail);
+      custParams.append('metadata[userId]', String(userId));
+
+      const createCustRes = await fetch('https://api.stripe.com/v1/customers', {
+        method: 'POST',
+        headers: stripePostHeaders,
+        body: custParams.toString()
+      });
+      const createdCust = await createCustRes.json();
+      if (!createCustRes.ok || !createdCust.id) {
+        return res.status(400).json({
+          status: false,
+          message: createdCust?.error?.message || 'Unable to initialize Stripe customer.'
+        });
+      }
+      customerId = createdCust.id;
+    }
+
+    // 2. Resolve saved payment method (or attach official Visa 4242 test card in sk_test_ mode)
+    let defaultPaymentMethodId = '';
+    const pmListRes = await fetch(
+      `https://api.stripe.com/v1/customers/${encodeURIComponent(customerId)}/payment_methods?type=card&limit=1`,
+      { headers: stripeGetHeaders }
+    );
+    if (pmListRes.ok) {
+      const pmList = await pmListRes.json();
+      if (pmList.data && pmList.data.length > 0 && pmList.data[0].id) {
+        defaultPaymentMethodId = pmList.data[0].id;
+      }
+    }
+
+    if (!defaultPaymentMethodId && isTestSecret) {
+      const attachParams = new URLSearchParams({ customer: customerId });
+      const attachRes = await fetch('https://api.stripe.com/v1/payment_methods/pm_card_visa/attach', {
+        method: 'POST',
+        headers: stripePostHeaders,
+        body: attachParams.toString()
+      });
+      const attachedPm = await attachRes.json();
+      if (attachRes.ok && attachedPm && attachedPm.id) {
+        defaultPaymentMethodId = attachedPm.id;
+        const defParams = new URLSearchParams({
+          'invoice_settings[default_payment_method]': defaultPaymentMethodId
+        });
+        await fetch(`https://api.stripe.com/v1/customers/${encodeURIComponent(customerId)}`, {
+          method: 'POST',
+          headers: stripePostHeaders,
+          body: defParams.toString()
+        });
+      }
+    }
+
+    if (!defaultPaymentMethodId) {
+      return res.status(400).json({
+        status: false,
+        requiresPaymentSheet: true,
+        message: 'No saved payment method on file yet. Opening card sheet.'
+      });
+    }
+
+    // 3. Create & immediately pay recurring Stripe Subscription (sub_...)
+    const canonical = await resolveCanonicalStripeProductAndPrice(stripeSecrets.secretKey, cycle);
+    const canonicalStripeProductId = canonical.productId;
+    const canonicalDefaultPriceId = canonical.defaultPriceId;
+    const useExactDefaultGbpPrice =
+      Boolean(canonicalDefaultPriceId) &&
+      currency.toUpperCase() === 'GBP' &&
+      unitAmount === (cycle === 'yearly' ? 1000 : 200);
+
+    const subParams = new URLSearchParams();
+    subParams.append('customer', customerId);
+    subParams.append('default_payment_method', defaultPaymentMethodId);
+    if (useExactDefaultGbpPrice) {
+      subParams.append('items[0][price]', canonicalDefaultPriceId);
+    } else {
+      subParams.append('items[0][price_data][currency]', currency.toLowerCase());
+      subParams.append('items[0][price_data][unit_amount]', String(unitAmount));
+      subParams.append('items[0][price_data][recurring][interval]', recurringInterval);
+      subParams.append('items[0][price_data][product]', canonicalStripeProductId);
+    }
+    subParams.append('expand[0]', 'latest_invoice.payment_intent');
+    subParams.append('metadata[userId]', String(userId));
+    subParams.append('metadata[planId]', plan ? String(plan.id) : '');
+    subParams.append('metadata[planCode]', resolvedPlanCode);
+    subParams.append('metadata[billingCycle]', cycle);
+    subParams.append('metadata[durationDays]', String(durationDays));
+
+    const subRes = await fetch('https://api.stripe.com/v1/subscriptions', {
+      method: 'POST',
+      headers: stripePostHeaders,
+      body: subParams.toString()
+    });
+    const subData = await subRes.json();
+
+    const piStatus = subData?.latest_invoice?.payment_intent?.status || '';
+    const invStatus = subData?.latest_invoice?.status || '';
+    const isPaid =
+      subRes.ok &&
+      subData.id &&
+      (['active', 'trialing'].includes(subData.status) || invStatus === 'paid' || piStatus === 'succeeded');
+
+    if (!isPaid) {
+      return res.status(400).json({
+        status: false,
+        requiresPaymentSheet: true,
+        message: subData?.error?.message || 'Unable to complete 1-tap Stripe charge.'
+      });
+    }
+
+    const now = new Date();
+    const expectedExpiry = new Date(now.getTime() + durationDays * 24 * 60 * 60 * 1000);
+    const rcSecrets = await monetizationService.getRevenueCatSecrets();
+    const providerTag =
+      rcSecrets.revenuecatEnabled && (rcSecrets.stripePublicKey || rcSecrets.secretApiKey)
+        ? 'revenuecat_stripe'
+        : 'stripe';
+
+    // Reuse any uncompleted pending row for this user so Recent Subscriptions doesn't leave stale PENDING rows
+    const existingPending = await UserSubscription.findOne({
+      where: {
+        userId,
+        status: 'pending',
+        paymentProvider: { [Op.in]: ['stripe', 'revenuecat_stripe'] }
+      },
+      order: [['id', 'DESC']]
+    });
+
+    if (existingPending) {
+      existingPending.planId = plan ? plan.id : null;
+      existingPending.planCode = resolvedPlanCode;
+      existingPending.planName = planName;
+      existingPending.billingCycle = cycle;
+      existingPending.price = price;
+      existingPending.currency = currency;
+      existingPending.startDate = now;
+      existingPending.expiryDate = expectedExpiry;
+      existingPending.autoRenew = true;
+      existingPending.paymentProvider = providerTag;
+      existingPending.productId = canonicalDefaultPriceId || resolvedPlanCode;
+      existingPending.purchaseToken = subData.id;
+      existingPending.orderId = subData.id;
+      existingPending.verificationStatus = 'pending';
+      await existingPending.save();
+    } else {
+      await UserSubscription.create({
+        userId,
+        planId: plan ? plan.id : null,
+        planCode: resolvedPlanCode,
+        planName,
+        billingCycle: cycle,
+        price,
+        currency,
+        status: 'pending',
+        startDate: now,
+        expiryDate: expectedExpiry,
+        autoRenew: true,
+        paymentProvider: providerTag,
+        productId: canonicalDefaultPriceId || resolvedPlanCode,
+        purchaseToken: subData.id,
+        orderId: subData.id,
+        verificationStatus: 'pending',
+        notes: 'One-Tap In-App Subscription'
+      });
+    }
+
+    const activatedSub = await activateStripeSubscriptionRecord(subData.id, subData.id);
+    const evaluation = await monetizationService.evaluateUserPermissions(userId);
+
+    return res.status(200).json({
+      status: true,
+      verified: true,
+      subscriptionId: subData.id,
+      message: `${planName} activated!`,
+      subscription: activatedSub,
+      ...evaluation
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
 
 exports.createStripeCheckoutSession = async (req, res, next) => {
   try {
@@ -1366,21 +2101,95 @@ exports.createStripeCheckoutSession = async (req, res, next) => {
     // Real Stripe Recurring Subscription Session (Apple Pay / Google Pay Express Checkout, auto-renews monthly/yearly, no Pay By Bank App)
     if (stripeSecrets.isLiveKey) {
       const recurringInterval = cycle === 'yearly' ? 'year' : 'month';
+      const targetProdName = cycle === 'yearly' ? 'Aruvi Premium Yearly' : 'Aruvi Premium Monthly';
+
+      // Reuse (or auto-create once) a single canonical Stripe Product ID (prod_...) so every Stripe subscription
+      // maps cleanly to the `premium` Entitlement inside RevenueCat Product Catalog!
+      if (!global.__aruviStripeProdCache) global.__aruviStripeProdCache = {};
+      const cacheKey = `${stripeSecrets.secretKey.slice(-10)}_${cycle}`;
+      let cachedEntry = global.__aruviStripeProdCache[cacheKey] || null;
+      if (!cachedEntry) {
+        try {
+          const listRes = await fetch('https://api.stripe.com/v1/products?active=true&limit=25', {
+            headers: { 'Authorization': `Bearer ${stripeSecrets.secretKey}` }
+          });
+          if (listRes.ok) {
+            const listData = await listRes.json();
+            const matched = (listData.data || []).find(p =>
+              String(p.name || '').toLowerCase() === targetProdName.toLowerCase() ||
+              (cycle !== 'yearly' && /aruvi.*monthly/i.test(String(p.name || ''))) ||
+              (cycle === 'yearly' && /aruvi.*yearly/i.test(String(p.name || '')))
+            );
+            if (matched && matched.id) {
+              cachedEntry = {
+                productId: matched.id,
+                defaultPriceId: typeof matched.default_price === 'string' ? matched.default_price : ''
+              };
+            } else {
+              const createParams = new URLSearchParams({
+                name: targetProdName,
+                description: cycle === 'yearly'
+                  ? 'Unlock full access to Aruvi Music. Automatically renews yearly. Cancel anytime.'
+                  : 'Unlock full access to Aruvi Music. Automatically renews monthly. Cancel anytime.',
+                'default_price_data[currency]': 'gbp',
+                'default_price_data[unit_amount]': cycle === 'yearly' ? '1000' : '200',
+                'default_price_data[recurring][interval]': recurringInterval
+              });
+              const createRes = await fetch('https://api.stripe.com/v1/products', {
+                method: 'POST',
+                headers: {
+                  'Authorization': `Bearer ${stripeSecrets.secretKey}`,
+                  'Content-Type': 'application/x-www-form-urlencoded'
+                },
+                body: createParams.toString()
+              });
+              if (createRes.ok) {
+                const created = await createRes.json();
+                if (created && created.id) {
+                  cachedEntry = {
+                    productId: created.id,
+                    defaultPriceId: typeof created.default_price === 'string' ? created.default_price : ''
+                  };
+                }
+              }
+            }
+            if (cachedEntry) {
+              global.__aruviStripeProdCache[cacheKey] = cachedEntry;
+            }
+          }
+        } catch (_) {}
+      }
+
+      const canonicalStripeProductId = cachedEntry?.productId || '';
+      const canonicalDefaultPriceId = cachedEntry?.defaultPriceId || '';
+      const useExactDefaultGbpPrice =
+        Boolean(canonicalDefaultPriceId) &&
+        currency.toUpperCase() === 'GBP' &&
+        unitAmount === (cycle === 'yearly' ? 1000 : 200);
+
       const params = new URLSearchParams();
       params.append('mode', 'subscription');
-      params.append('line_items[0][price_data][currency]', currency.toLowerCase());
-      params.append('line_items[0][price_data][unit_amount]', String(unitAmount));
-      params.append('line_items[0][price_data][recurring][interval]', recurringInterval);
-      params.append(
-        'line_items[0][price_data][product_data][name]',
-        cycle === 'yearly' ? 'Premium Membership (Yearly)' : 'Premium Membership'
-      );
-      params.append(
-        'line_items[0][price_data][product_data][description]',
-        cycle === 'yearly'
-          ? 'Unlock full access to the platform. Automatically renews yearly. Cancel anytime.'
-          : 'Unlock full access to the platform. Automatically renews monthly. Cancel anytime.'
-      );
+      if (useExactDefaultGbpPrice) {
+        params.append('line_items[0][price]', canonicalDefaultPriceId);
+      } else {
+        params.append('line_items[0][price_data][currency]', currency.toLowerCase());
+        params.append('line_items[0][price_data][unit_amount]', String(unitAmount));
+        params.append('line_items[0][price_data][recurring][interval]', recurringInterval);
+        if (canonicalStripeProductId) {
+          params.append('line_items[0][price_data][product]', canonicalStripeProductId);
+        } else {
+          params.append(
+            'line_items[0][price_data][product_data][name]',
+            cycle === 'yearly' ? 'Premium Membership (Yearly)' : 'Premium Membership'
+          );
+          params.append(
+            'line_items[0][price_data][product_data][description]',
+            cycle === 'yearly'
+              ? 'Unlock full access to the platform. Automatically renews yearly. Cancel anytime.'
+              : 'Unlock full access to the platform. Automatically renews monthly. Cancel anytime.'
+          );
+        }
+      }
       params.append('line_items[0][quantity]', '1');
       params.append('client_reference_id', String(userId));
       const realEmail =
@@ -1700,16 +2509,41 @@ exports.handleStripeCheckoutReturn = async (req, res) => {
 exports.verifyStripeSession = async (req, res, next) => {
   try {
     const userId = req.userId;
-    const { sessionId } = req.body || {};
-    if (!sessionId) {
-      return res.status(400).json({ status: false, message: 'Missing Stripe sessionId.' });
+    const { sessionId, subscriptionId } = req.body || {};
+    const targetId = String(subscriptionId || sessionId || '').trim();
+    if (!targetId) {
+      return res.status(400).json({ status: false, message: 'Missing Stripe sessionId or subscriptionId.' });
     }
 
     const stripeSecrets = await monetizationService.getStripeSecrets();
     let paymentIntentId = null;
 
-    if (!String(sessionId).startsWith('cs_sandbox_') && stripeSecrets.isLiveKey) {
-      const verifyRes = await fetch(`https://api.stripe.com/v1/checkout/sessions/${encodeURIComponent(sessionId)}`, {
+    if (targetId.startsWith('sub_') && stripeSecrets.isLiveKey) {
+      const verifyRes = await fetch(
+        `https://api.stripe.com/v1/subscriptions/${encodeURIComponent(targetId)}?expand[]=latest_invoice.payment_intent`,
+        {
+          headers: {
+            'Authorization': `Bearer ${stripeSecrets.secretKey}`,
+            'Stripe-Version': '2024-06-20'
+          }
+        }
+      );
+      const subObj = await verifyRes.json();
+      const piStatus = subObj?.latest_invoice?.payment_intent?.status || '';
+      const invStatus = subObj?.latest_invoice?.status || '';
+      const isActive =
+        verifyRes.ok &&
+        (['active', 'trialing'].includes(subObj.status) || invStatus === 'paid' || piStatus === 'succeeded');
+      if (!isActive) {
+        return res.status(400).json({
+          status: false,
+          verified: false,
+          message: 'Subscription payment has not been completed yet.'
+        });
+      }
+      paymentIntentId = subObj.id;
+    } else if (!targetId.startsWith('cs_sandbox_') && stripeSecrets.isLiveKey) {
+      const verifyRes = await fetch(`https://api.stripe.com/v1/checkout/sessions/${encodeURIComponent(targetId)}`, {
         headers: { 'Authorization': `Bearer ${stripeSecrets.secretKey}` }
       });
       const sessionObj = await verifyRes.json();
@@ -1723,7 +2557,7 @@ exports.verifyStripeSession = async (req, res, next) => {
       paymentIntentId = sessionObj.subscription || sessionObj.payment_intent || sessionObj.id;
     }
 
-    const activatedSub = await activateStripeSubscriptionRecord(sessionId, paymentIntentId);
+    const activatedSub = await activateStripeSubscriptionRecord(targetId, paymentIntentId);
     const evaluation = await monetizationService.evaluateUserPermissions(userId || activatedSub?.userId || null);
 
     return res.status(200).json({
@@ -2210,11 +3044,19 @@ exports.adminGetPaymentGatewaySettings = async (req, res, next) => {
       stripe_publishable_key: settings.stripe_publishable_key || '',
       stripe_secret_key: settings.stripe_secret_key || '',
       stripe_webhook_secret: settings.stripe_webhook_secret || '',
-      stripe_test_publishable_key: settings.stripe_test_publishable_key || '',
-      stripe_test_secret_key: settings.stripe_test_secret_key || '',
+      stripe_test_publishable_key:
+        settings.stripe_test_publishable_key ||
+        ((settings.stripe_publishable_key || '').startsWith('pk_test_') ? settings.stripe_publishable_key : ''),
+      stripe_test_secret_key:
+        settings.stripe_test_secret_key ||
+        ((settings.stripe_secret_key || '').startsWith('sk_test_') ? settings.stripe_secret_key : ''),
       stripe_test_webhook_secret: settings.stripe_test_webhook_secret || '',
-      stripe_live_publishable_key: settings.stripe_live_publishable_key || '',
-      stripe_live_secret_key: settings.stripe_live_secret_key || '',
+      stripe_live_publishable_key:
+        settings.stripe_live_publishable_key ||
+        ((settings.stripe_publishable_key || '').startsWith('pk_live_') ? settings.stripe_publishable_key : ''),
+      stripe_live_secret_key:
+        settings.stripe_live_secret_key ||
+        ((settings.stripe_secret_key || '').startsWith('sk_live_') ? settings.stripe_secret_key : ''),
       stripe_live_webhook_secret: settings.stripe_live_webhook_secret || '',
       revenuecat_enabled: settings.revenuecat_enabled,
       revenuecat_configured: settings.revenuecat_configured,
@@ -2386,11 +3228,13 @@ exports.adminTestRevenueCatConnection = async (req, res) => {
 
     const keyType = keyToTest.startsWith('sk_')
       ? 'SECRET REST KEY (sk_)'
-      : keyToTest.startsWith('appl_')
-        ? 'APPLE APP STORE SDK KEY (appl_)'
-        : keyToTest.startsWith('goog_')
-          ? 'GOOGLE PLAY SDK KEY (goog_)'
-          : 'REVENUECAT API KEY';
+      : keyToTest.startsWith('strp_') || keyToTest.startsWith('rcb_')
+        ? 'STRIPE + REVENUECAT SYNC KEY (strp_)'
+        : keyToTest.startsWith('appl_')
+          ? 'APPLE APP STORE SDK KEY (appl_)'
+          : keyToTest.startsWith('goog_')
+            ? 'GOOGLE PLAY SDK KEY (goog_)'
+            : 'REVENUECAT API KEY';
 
     return res.status(200).json({
       status: true,
@@ -2418,11 +3262,16 @@ exports.adminTestStripeConnection = async (req, res) => {
 
     let keyToTest = bodySecretKey !== undefined ? String(bodySecretKey).trim() : '';
     if (!keyToTest) {
+      const stripeSecrets = await monetizationService.getStripeSecrets();
       const targetEnv = String(environment || saved.stripe_environment || 'test').toLowerCase();
       if (targetEnv === 'live') {
-        keyToTest = saved.stripe_live_secret_key || '';
+        keyToTest =
+          saved.stripe_live_secret_key ||
+          ((stripeSecrets.secretKey || '').startsWith('sk_live_') ? stripeSecrets.secretKey : '');
       } else if (targetEnv === 'test') {
-        keyToTest = saved.stripe_test_secret_key || '';
+        keyToTest =
+          saved.stripe_test_secret_key ||
+          ((stripeSecrets.secretKey || '').startsWith('sk_test_') ? stripeSecrets.secretKey : '');
       } else {
         return res.status(200).json({
           status: true,

@@ -21,6 +21,8 @@ router.post('/cancel-subscription', requireUserAuth, monetizationController.canc
 router.post('/renew-subscription', requireUserAuth, monetizationController.renewMySubscription);
 
 // Stripe Payment Gateway Routes
+router.post('/stripe/one-tap-subscribe', requireUserAuth, monetizationController.oneTapStripeSubscribe);
+router.post('/stripe/payment-sheet', requireUserAuth, monetizationController.createStripePaymentSheet);
 router.post('/stripe/create-checkout-session', requireUserAuth, monetizationController.createStripeCheckoutSession);
 router.get('/stripe/sandbox-checkout', monetizationController.renderStripeSandboxCheckout);
 router.get('/stripe/checkout-return', monetizationController.handleStripeCheckoutReturn);

@@ -517,6 +517,57 @@ class MonetizationService extends ChangeNotifier {
     return canDownload;
   }
 
+  /// Completes a 1-tap in-app recurring subscription via Stripe + RevenueCat sync
+  /// without redirecting out to an external checkout.stripe.com browser page.
+  Future<Map<String, dynamic>> oneTapStripeSubscribe({
+    required String billingCycle,
+    int? planId,
+    String? planCode,
+  }) async {
+    final authHeader = await _getAuthHeader();
+    if (authHeader.isEmpty) {
+      return {
+        'status': false,
+        'message': 'Please log in to subscribe.',
+      };
+    }
+
+    try {
+      final response = await http
+          .post(
+            Uri.parse('$_baseUrl/api/monetization/stripe/one-tap-subscribe'),
+            headers: {
+              'Authorization': authHeader,
+              'Content-Type': 'application/json',
+            },
+            body: jsonEncode({
+              'billingCycle': billingCycle,
+              'currency': _detectedCurrency,
+              'countryCode': _detectedCountryCode,
+              if (planId != null) 'planId': planId,
+              if (planCode != null) 'planCode': planCode,
+            }),
+          )
+          .timeout(const Duration(seconds: 15));
+
+      final data = jsonDecode(response.body);
+      if (data is Map<String, dynamic>) {
+        if (data['status'] == true) {
+          _applyConfigMap(data, notify: true);
+          final prefs = await SharedPreferences.getInstance();
+          await prefs.setString('monetization_config_cache', jsonEncode(data));
+        }
+        return data;
+      }
+    } catch (e) {
+      return {
+        'status': false,
+        'message': 'Network error while completing 1-tap subscription: $e',
+      };
+    }
+    return {'status': false, 'message': 'Unable to complete 1-tap subscription.'};
+  }
+
   /// Creates a Stripe Checkout Session for the selected plan and returns { status, sessionId, checkoutUrl }.
   Future<Map<String, dynamic>> createStripeCheckoutSession({
     required String billingCycle,

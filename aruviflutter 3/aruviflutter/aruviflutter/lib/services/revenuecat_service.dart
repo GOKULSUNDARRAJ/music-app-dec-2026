@@ -14,6 +14,7 @@ class RevenueCatService {
   String _configuredApiKey = '';
   String _configuredAppUserId = '';
   bool _listenerAttached = false;
+  DateTime? _noNativeStoreProductsUntil;
 
   bool get isSupportedPlatform => !kIsWeb && (Platform.isIOS || Platform.isAndroid);
 
@@ -126,6 +127,20 @@ class RevenueCatService {
       );
     }
 
+    final String activePlatformKey = Platform.isIOS
+        ? monetization.revenuecatIosApiKey.trim()
+        : monetization.revenuecatAndroidApiKey.trim();
+    if (!activePlatformKey.startsWith('test_') &&
+        _noNativeStoreProductsUntil != null &&
+        DateTime.now().isBefore(_noNativeStoreProductsUntil!)) {
+      return (
+        success: false,
+        cancelled: false,
+        fallbackToStripe: true,
+        message: 'Opening in-app 1-tap Stripe + RevenueCat sheet.',
+      );
+    }
+
     final userId = await resolveBackendUserId();
     final configured = await ensureConfigured(
       iosApiKey: monetization.revenuecatIosApiKey,
@@ -201,6 +216,9 @@ class RevenueCatService {
               ? monetization.revenuecatIosApiKey.trim()
               : monetization.revenuecatAndroidApiKey.trim();
           final bool isTestKey = activeKey.startsWith('test_');
+          if (!isTestKey) {
+            _noNativeStoreProductsUntil = DateTime.now().add(const Duration(minutes: 5));
+          }
           return (
             success: false,
             cancelled: false,

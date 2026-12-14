@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'services/monetization_service.dart';
 import 'services/revenuecat_service.dart';
@@ -257,6 +258,369 @@ class _PremiumScreenState extends State<PremiumScreen> with WidgetsBindingObserv
       );
   }
 
+  Future<String?> _showInAppOneTapPurchaseSheet({
+    required String planName,
+    required String billingCycle,
+    required String priceStr,
+    required int? planId,
+    required String planCode,
+  }) async {
+    final bool isYearly = billingCycle.trim().toLowerCase() == 'yearly';
+    final String cycleLabel = isYearly ? 'year' : 'month';
+    final bool isLiveStripe = _monetization.stripeMode.toLowerCase() == 'live';
+
+    try {
+      HapticFeedback.selectionClick();
+    } catch (_) {}
+
+    return showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      useRootNavigator: true,
+      backgroundColor: Colors.transparent,
+      barrierColor: Colors.black.withValues(alpha: 0.72),
+      builder: (sheetCtx) {
+        bool sheetSubmitting = false;
+        bool sheetSuccess = false;
+        String? sheetError;
+
+        return StatefulBuilder(
+          builder: (ctx, setSheetState) {
+            return SafeArea(
+              top: false,
+              child: Container(
+                margin: const EdgeInsets.fromLTRB(10, 0, 10, 10),
+                padding: const EdgeInsets.fromLTRB(22, 14, 22, 22),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF1C1C1E),
+                  borderRadius: BorderRadius.circular(26),
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: 0.12),
+                    width: 1,
+                  ),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.65),
+                      blurRadius: 30,
+                      offset: const Offset(0, 10),
+                    ),
+                  ],
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Center(
+                      child: Container(
+                        width: 38,
+                        height: 4,
+                        decoration: BoxDecoration(
+                          color: Colors.white24,
+                          borderRadius: BorderRadius.circular(2),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    Row(
+                      children: [
+                        const Text(
+                          'One-Tap Purchase',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 17,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: -0.2,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF1ED760).withValues(alpha: 0.15),
+                            borderRadius: BorderRadius.circular(999),
+                            border: Border.all(
+                              color: const Color(0xFF1ED760).withValues(alpha: 0.35),
+                            ),
+                          ),
+                          child: Text(
+                            isLiveStripe ? 'RevenueCat • Stripe' : 'Test Store • Stripe',
+                            style: const TextStyle(
+                              color: Color(0xFF1ED760),
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ),
+                        const Spacer(),
+                        GestureDetector(
+                          onTap: sheetSubmitting
+                              ? null
+                              : () => Navigator.of(sheetCtx).pop('cancelled'),
+                          child: Container(
+                            width: 30,
+                            height: 30,
+                            decoration: BoxDecoration(
+                              color: Colors.white.withValues(alpha: 0.1),
+                              shape: BoxShape.circle,
+                            ),
+                            child: const Icon(
+                              Icons.close_rounded,
+                              color: Colors.white70,
+                              size: 18,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 16),
+                    Container(
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF2C2C2E),
+                        borderRadius: BorderRadius.circular(18),
+                      ),
+                      child: Row(
+                        children: [
+                          Container(
+                            width: 48,
+                            height: 48,
+                            decoration: BoxDecoration(
+                              gradient: const LinearGradient(
+                                colors: [Color(0xFFEB1C24), Color(0xFFB80D14)],
+                                begin: Alignment.topLeft,
+                                end: Alignment.bottomRight,
+                              ),
+                              borderRadius: BorderRadius.circular(13),
+                            ),
+                            alignment: Alignment.center,
+                            child: const AruviWhiteLogoIcon(size: 28, color: Colors.white),
+                          ),
+                          const SizedBox(width: 14),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  planName,
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                                const SizedBox(height: 3),
+                                const Text(
+                                  'Aruvi Music • Ad-free & Downloads',
+                                  style: TextStyle(
+                                    color: Colors.white60,
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w500,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          Column(
+                            crossAxisAlignment: CrossAxisAlignment.end,
+                            children: [
+                              Text(
+                                priceStr,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 19,
+                                  fontWeight: FontWeight.w900,
+                                ),
+                              ),
+                              Text(
+                                'per $cycleLabel',
+                                style: const TextStyle(
+                                  color: Colors.white54,
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF252528),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: Colors.white.withValues(alpha: 0.07)),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(
+                            Icons.credit_card_rounded,
+                            color: Colors.white70,
+                            size: 20,
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              isLiveStripe
+                                  ? 'Saved Payment Method • Instant Billing'
+                                  : 'Visa •••• 4242 • RevenueCat + Stripe',
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          const Icon(
+                            Icons.verified_rounded,
+                            color: Color(0xFF1ED760),
+                            size: 18,
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Text(
+                      'Automatically renews at $priceStr/$cycleLabel until cancelled in Settings.',
+                      style: const TextStyle(
+                        color: Colors.white54,
+                        fontSize: 12,
+                        height: 1.35,
+                      ),
+                    ),
+                    if (sheetError != null) ...[
+                      const SizedBox(height: 10),
+                      Text(
+                        sheetError!,
+                        style: const TextStyle(
+                          color: Colors.redAccent,
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 18),
+                    SizedBox(
+                      width: double.infinity,
+                      height: 52,
+                      child: ElevatedButton(
+                        onPressed: (sheetSubmitting || sheetSuccess)
+                            ? null
+                            : () async {
+                                try {
+                                  HapticFeedback.mediumImpact();
+                                } catch (_) {}
+                                setSheetState(() {
+                                  sheetSubmitting = true;
+                                  sheetError = null;
+                                });
+
+                                final res = await _monetization.oneTapStripeSubscribe(
+                                  billingCycle: billingCycle,
+                                  planId: planId,
+                                  planCode: planCode,
+                                );
+
+                                if (!ctx.mounted) return;
+
+                                if (res['status'] == true) {
+                                  try {
+                                    HapticFeedback.heavyImpact();
+                                  } catch (_) {}
+                                  setSheetState(() {
+                                    sheetSubmitting = false;
+                                    sheetSuccess = true;
+                                  });
+                                  await Future.delayed(const Duration(milliseconds: 450));
+                                  if (ctx.mounted) {
+                                    Navigator.of(sheetCtx).pop('activated');
+                                  }
+                                  return;
+                                }
+
+                                if (res['requiresPaymentSheet'] == true) {
+                                  Navigator.of(sheetCtx).pop('fallback_checkout');
+                                  return;
+                                }
+
+                                setSheetState(() {
+                                  sheetSubmitting = false;
+                                  sheetError = (res['message'] ?? 'Unable to complete purchase.').toString();
+                                });
+                              },
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFF1ED760),
+                          disabledBackgroundColor: sheetSuccess
+                              ? const Color(0xFF1ED760)
+                              : const Color(0xFF1ED760).withValues(alpha: 0.65),
+                          foregroundColor: Colors.black,
+                          elevation: 0,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(28),
+                          ),
+                        ),
+                        child: sheetSubmitting
+                            ? const SizedBox(
+                                width: 22,
+                                height: 22,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2.5,
+                                  color: Colors.black,
+                                ),
+                              )
+                            : Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Icon(
+                                    sheetSuccess
+                                        ? Icons.check_circle_rounded
+                                        : Icons.touch_app_rounded,
+                                    color: Colors.black,
+                                    size: 20,
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Text(
+                                    sheetSuccess
+                                        ? 'Subscribed!'
+                                        : 'Subscribe • $priceStr / $cycleLabel',
+                                    style: const TextStyle(
+                                      color: Colors.black,
+                                      fontSize: 15.5,
+                                      fontWeight: FontWeight.w900,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    SizedBox(
+                      width: double.infinity,
+                      child: TextButton(
+                        onPressed: sheetSubmitting
+                            ? null
+                            : () => Navigator.of(sheetCtx).pop('cancelled'),
+                        child: const Text(
+                          'Cancel',
+                          style: TextStyle(
+                            color: Colors.white60,
+                            fontSize: 14,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
   Future<void> _startStripeCheckout(Map<String, dynamic> plan) async {
     if (_isSubmitting) return;
     final String planName = (plan['name'] ?? 'Premium Monthly').toString();
@@ -265,6 +629,39 @@ class _PremiumScreenState extends State<PremiumScreen> with WidgetsBindingObserv
     final int? planId = plan['id'] is int ? plan['id'] as int : int.tryParse((plan['id'] ?? '').toString());
     final String planCode = (plan['planCode'] ?? 'aruvi_premium_$billingCycle').toString();
 
+    // Open the native In-App 1-Tap Purchase Sheet right on top of PremiumScreen (no browser redirect!)
+    final String? sheetOutcome = await _showInAppOneTapPurchaseSheet(
+      planName: planName,
+      billingCycle: billingCycle,
+      priceStr: priceStr,
+      planId: planId,
+      planCode: planCode,
+    );
+
+    if (!mounted) return;
+
+    if (sheetOutcome == 'activated') {
+      await _monetization.fetchConfig(showLoader: true);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..clearSnackBars()
+        ..showSnackBar(
+          SnackBar(
+            content: Text('🎉 $planName activated! Enjoy ad-free music & downloads.'),
+            backgroundColor: const Color(0xFF1ED760),
+            behavior: SnackBarBehavior.floating,
+            duration: const Duration(seconds: 4),
+          ),
+        );
+      return;
+    }
+
+    if (sheetOutcome != 'fallback_checkout') {
+      return;
+    }
+
+    // Fallback for first-time Live Mode customers without a saved card yet:
+    // open embedded in-app checkout modal (never redirecting out to external Safari)
     setState(() => _isSubmitting = true);
     final res = await _monetization.createStripeCheckoutSession(
       billingCycle: billingCycle,
@@ -277,7 +674,7 @@ class _PremiumScreenState extends State<PremiumScreen> with WidgetsBindingObserv
     if (res['status'] != true || res['checkoutUrl'] == null) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text((res['message'] ?? 'Unable to open Stripe Checkout').toString()),
+          content: Text((res['message'] ?? 'Unable to open payment sheet').toString()),
           backgroundColor: Colors.redAccent,
         ),
       );
@@ -287,28 +684,6 @@ class _PremiumScreenState extends State<PremiumScreen> with WidgetsBindingObserv
     final String checkoutUrl = res['checkoutUrl'].toString();
     final String sessionId = (res['sessionId'] ?? '').toString();
 
-    // Open in native SFSafariViewController (iOS) / Chrome Custom Tabs (Android)
-    // so Apple Pay and Google Pay work natively alongside Pay By Bank App & Card!
-    final Uri? checkoutUri = Uri.tryParse(checkoutUrl);
-    if (checkoutUri != null) {
-      _pendingStripeSessionId = sessionId;
-      _pendingStripePlanName = planName;
-      try {
-        final bool launched = await launchUrl(
-          checkoutUri,
-          mode: LaunchMode.inAppBrowserView,
-        );
-        if (launched) {
-          return;
-        }
-      } catch (_) {
-        // Fall through to embedded WebView if Custom Tabs / SFSafariViewController unavailable
-      }
-      _pendingStripeSessionId = null;
-      _pendingStripePlanName = null;
-    }
-
-    if (!mounted) return;
     final bool? paid = await Navigator.of(context, rootNavigator: true).push<bool>(
       MaterialPageRoute(
         fullscreenDialog: true,
@@ -327,7 +702,7 @@ class _PremiumScreenState extends State<PremiumScreen> with WidgetsBindingObserv
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('🎉 $planName activated via Stripe! Enjoy ad-free music & downloads.'),
+          content: Text('🎉 $planName activated! Enjoy ad-free music & downloads.'),
           backgroundColor: const Color(0xFF1ED760),
           behavior: SnackBarBehavior.floating,
           duration: const Duration(seconds: 4),
