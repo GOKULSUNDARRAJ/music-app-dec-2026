@@ -669,6 +669,21 @@ async function getMonetizationSettings({ includeInactivePlans = false, forceRefr
   const revenuecatYearlyProductId = (await getSettingValue('revenuecat_yearly_product_id', 'aruvi_uk_yearly')).trim() || 'aruvi_uk_yearly';
   const revenuecatConfigured = Boolean(revenuecatIosApiKey || revenuecatAndroidApiKey || revenuecatSecretApiKey);
 
+  // 1st Release vs 2nd Release Payment Gateway & App Store / Play Store Update Controls
+  const rawPaymentGatewayEnabled = await getSettingValue('payment_gateway_enabled', 'false');
+  const paymentGatewayEnabled = (
+    rawPaymentGatewayEnabled === 'true' ||
+    rawPaymentGatewayEnabled === true ||
+    rawPaymentGatewayEnabled === '1' ||
+    rawPaymentGatewayEnabled === 1
+  );
+  const latestAndroidVersion = (await getSettingValue('latest_android_version', '1.0.0')).trim() || '1.0.0';
+  const latestAndroidBuildNumber = Number(await getSettingValue('latest_android_build_number', '37')) || 37;
+  const latestIosVersion = (await getSettingValue('latest_ios_version', '1.0.0')).trim() || '1.0.0';
+  const latestIosBuildNumber = Number(await getSettingValue('latest_ios_build_number', '37')) || 37;
+  const playStoreUrl = (await getSettingValue('play_store_url', '')).trim();
+  const appStoreUrl = (await getSettingValue('app_store_url', '')).trim();
+
   const whereClause = includeInactivePlans ? {} : { isActive: true };
   const plans = await SubscriptionPlan.findAll({
     where: whereClause,
@@ -703,6 +718,20 @@ async function getMonetizationSettings({ includeInactivePlans = false, forceRefr
     freeTrialEnabled,
     free_trial_days: freeTrialDays,
     freeTrialDays,
+    payment_gateway_enabled: paymentGatewayEnabled,
+    paymentGatewayEnabled,
+    latest_android_version: latestAndroidVersion,
+    latestAndroidVersion,
+    latest_android_build_number: latestAndroidBuildNumber,
+    latestAndroidBuildNumber,
+    latest_ios_version: latestIosVersion,
+    latestIosVersion,
+    latest_ios_build_number: latestIosBuildNumber,
+    latestIosBuildNumber,
+    play_store_url: playStoreUrl,
+    playStoreUrl,
+    app_store_url: appStoreUrl,
+    appStoreUrl,
     payment_routing_mode: paymentRoutingMode,
     paymentRoutingMode,
     stripe_enabled: stripeEnabled,
@@ -877,7 +906,14 @@ async function updateMonetizationSettings({
   support_phone,
   support_email,
   support_whatsapp,
-  support_message
+  support_message,
+  payment_gateway_enabled,
+  latest_android_version,
+  latest_android_build_number,
+  latest_ios_version,
+  latest_ios_build_number,
+  play_store_url,
+  app_store_url
 }) {
   if (active_monetization_mode !== undefined) {
     const normalized = String(active_monetization_mode).toUpperCase().trim();
@@ -895,10 +931,37 @@ async function updateMonetizationSettings({
       if (subscription_enabled === undefined) {
         await setSettingValue('subscription_enabled', 'true');
       }
-      if (stripe_enabled === undefined) {
-        await setSettingValue('stripe_enabled', 'true');
-      }
+      // Note: Do NOT auto-enable payment_gateway_enabled on mode switch —
+      // 1st Release keeps payment_gateway_enabled=false until Admin enables it in 2nd Release.
     }
+  }
+
+  if (payment_gateway_enabled !== undefined) {
+    const boolPg = (
+      payment_gateway_enabled === true ||
+      payment_gateway_enabled === 'true' ||
+      payment_gateway_enabled === 1 ||
+      payment_gateway_enabled === '1'
+    );
+    await setSettingValue('payment_gateway_enabled', String(boolPg));
+  }
+  if (latest_android_version !== undefined && String(latest_android_version).trim()) {
+    await setSettingValue('latest_android_version', String(latest_android_version).trim());
+  }
+  if (latest_android_build_number !== undefined && !Number.isNaN(Number(latest_android_build_number)) && Number(latest_android_build_number) > 0) {
+    await setSettingValue('latest_android_build_number', String(Math.floor(Number(latest_android_build_number))));
+  }
+  if (latest_ios_version !== undefined && String(latest_ios_version).trim()) {
+    await setSettingValue('latest_ios_version', String(latest_ios_version).trim());
+  }
+  if (latest_ios_build_number !== undefined && !Number.isNaN(Number(latest_ios_build_number)) && Number(latest_ios_build_number) > 0) {
+    await setSettingValue('latest_ios_build_number', String(Math.floor(Number(latest_ios_build_number))));
+  }
+  if (play_store_url !== undefined) {
+    await setSettingValue('play_store_url', String(play_store_url).trim());
+  }
+  if (app_store_url !== undefined) {
+    await setSettingValue('app_store_url', String(app_store_url).trim());
   }
 
   if (advertisements_enabled !== undefined) {
@@ -1527,6 +1590,13 @@ async function evaluateUserPermissions(userId, options = {}) {
     country_package_prices: settings.country_package_prices,
     free_trial_enabled: settings.free_trial_enabled,
     free_trial_days: settings.free_trial_days,
+    payment_gateway_enabled: mode === MODE_FREE ? false : Boolean(settings.payment_gateway_enabled),
+    latest_android_version: settings.latest_android_version || '1.0.0',
+    latest_android_build_number: settings.latest_android_build_number || 37,
+    latest_ios_version: settings.latest_ios_version || '1.0.0',
+    latest_ios_build_number: settings.latest_ios_build_number || 37,
+    play_store_url: settings.play_store_url || '',
+    app_store_url: settings.app_store_url || '',
     payment_routing_mode: settings.payment_routing_mode,
     stripe_enabled: mode === MODE_FREE ? false : Boolean(settings.stripe_enabled),
     stripe_publishable_key: settings.stripe_publishable_key,

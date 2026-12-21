@@ -4,10 +4,15 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'revenuecat_service.dart';
 
 class MonetizationService extends ChangeNotifier {
+  /// 1st Release Flag: set to `false` so 1st Release builds publish without any payment gateway.
+  /// Flip to `true` in 2nd Release once Payment Gateway is integrated and enabled in Admin.
+  static const bool kPaymentGatewayIntegratedInBuild = false;
+
   static final MonetizationService _instance = MonetizationService._internal();
   factory MonetizationService() => _instance;
 
@@ -26,6 +31,13 @@ class MonetizationService extends ChangeNotifier {
   double _basePriceGbp = 2.0;
   double _baseYearlyPriceGbp = 10.0;
   String _paymentRoutingMode = 'hybrid'; // 'hybrid' | 'revenuecat' | 'stripe'
+  bool _paymentGatewayEnabled = false;
+  String _latestAndroidVersion = '1.0.0';
+  int _latestAndroidBuildNumber = 37;
+  String _latestIosVersion = '1.0.0';
+  int _latestIosBuildNumber = 37;
+  String _playStoreUrl = '';
+  String _appStoreUrl = '';
   bool _stripeEnabled = true;
   String _stripePublishableKey = '';
   String _stripeMode = 'test';
@@ -97,6 +109,13 @@ class MonetizationService extends ChangeNotifier {
   double get basePriceGbp => _basePriceGbp;
   double get baseYearlyPriceGbp => _baseYearlyPriceGbp;
   String get paymentRoutingMode => _paymentRoutingMode;
+  bool get paymentGatewayEnabled => !isFreeMode && _paymentGatewayEnabled;
+  String get latestAndroidVersion => _latestAndroidVersion;
+  int get latestAndroidBuildNumber => _latestAndroidBuildNumber;
+  String get latestIosVersion => _latestIosVersion;
+  int get latestIosBuildNumber => _latestIosBuildNumber;
+  String get playStoreUrl => _playStoreUrl;
+  String get appStoreUrl => _appStoreUrl;
   bool get stripeEnabled => !isFreeMode && _stripeEnabled;
   String get stripePublishableKey => _stripePublishableKey;
   String get stripeMode => _stripeMode;
@@ -323,6 +342,35 @@ class MonetizationService extends ChangeNotifier {
         _paymentRoutingMode = rm;
       }
     }
+    if (data['payment_gateway_enabled'] != null) {
+      _paymentGatewayEnabled =
+          data['payment_gateway_enabled'] == true ||
+          data['payment_gateway_enabled'] == 'true' ||
+          data['payment_gateway_enabled'] == 1 ||
+          data['payment_gateway_enabled'] == '1';
+    }
+    if (data['latest_android_version'] != null &&
+        data['latest_android_version'].toString().trim().isNotEmpty) {
+      _latestAndroidVersion = data['latest_android_version'].toString().trim();
+    }
+    if (data['latest_android_build_number'] != null) {
+      _latestAndroidBuildNumber =
+          int.tryParse(data['latest_android_build_number'].toString()) ?? _latestAndroidBuildNumber;
+    }
+    if (data['latest_ios_version'] != null &&
+        data['latest_ios_version'].toString().trim().isNotEmpty) {
+      _latestIosVersion = data['latest_ios_version'].toString().trim();
+    }
+    if (data['latest_ios_build_number'] != null) {
+      _latestIosBuildNumber =
+          int.tryParse(data['latest_ios_build_number'].toString()) ?? _latestIosBuildNumber;
+    }
+    if (data['play_store_url'] != null) {
+      _playStoreUrl = data['play_store_url'].toString().trim();
+    }
+    if (data['app_store_url'] != null) {
+      _appStoreUrl = data['app_store_url'].toString().trim();
+    }
     _stripeEnabled = data['stripe_enabled'] != false && data['stripe_enabled'] != 'false';
     if (data['stripe_publishable_key'] != null) {
       _stripePublishableKey = data['stripe_publishable_key'].toString();
@@ -515,6 +563,132 @@ class MonetizationService extends ChangeNotifier {
       debugPrint('[MonetizationService] verifyDownloadPermission fallback to local: $e');
     }
     return canDownload;
+  }
+
+  bool _isSemanticVersionNewer(String candidate, String installed) {
+    final cParts = candidate
+        .split('+')[0]
+        .split('-')
+        .first
+        .split('.')
+        .map((e) => int.tryParse(e.trim()) ?? 0)
+        .toList();
+    final iParts = installed
+        .split('+')[0]
+        .split('-')
+        .first
+        .split('.')
+        .map((e) => int.tryParse(e.trim()) ?? 0)
+        .toList();
+    final maxLen = cParts.length > iParts.length ? cParts.length : iParts.length;
+    for (int i = 0; i < maxLen; i++) {
+      final cv = i < cParts.length ? cParts[i] : 0;
+      final iv = i < iParts.length ? iParts[i] : 0;
+      if (cv > iv) return true;
+      if (cv < iv) return false;
+    }
+    return false;
+  }
+
+  /// Checks whether a newer app update (2nd Release with Payment Gateway) is available
+  /// via real-time Admin release metadata, Payment Option enablement, or live App Store / Play Store lookup.
+  Future<({bool updateAvailable, String storeUrl, String latestVersionLabel})>
+      checkUpdateAvailabilityForPayment() async {
+    await fetchConfig();
+
+    String installedVersion = '1.0.0';
+    int installedBuild = 37;
+    String pkgName = !kIsWeb && Platform.isIOS ? 'com.Aruvi.iOS' : 'com.example.aruviflutter';
+
+    try {
+      final info = await PackageInfo.fromPlatform();
+      if (info.version.trim().isNotEmpty) {
+        installedVersion = info.version.trim();
+      }
+      installedBuild = int.tryParse(info.buildNumber.trim()) ?? installedBuild;
+      if (info.packageName.trim().isNotEmpty) {
+        pkgName = info.packageName.trim();
+      }
+    } catch (_) {}
+
+    final bool isIos = !kIsWeb && Platform.isIOS;
+    final int serverLatestBuild = isIos ? _latestIosBuildNumber : _latestAndroidBuildNumber;
+    final String serverLatestVer = isIos ? _latestIosVersion : _latestAndroidVersion;
+    String resolvedStoreUrl = isIos ? _appStoreUrl : _playStoreUrl;
+    String latestLabel = serverLatestVer;
+    bool updateAvailable = false;
+
+    if (serverLatestBuild > installedBuild ||
+        _isSemanticVersionNewer(serverLatestVer, installedVersion)) {
+      updateAvailable = true;
+    }
+
+    // If Admin enabled the 2nd-Release Payment Gateway while user is still on a 1st-Release non-payment binary
+    if (_paymentGatewayEnabled && !kPaymentGatewayIntegratedInBuild) {
+      updateAvailable = true;
+    }
+
+    // Also query live App Store / Play Store metadata if not already flagged
+    if (!updateAvailable && !kIsWeb) {
+      if (Platform.isIOS) {
+        try {
+          final lookupUri = Uri.parse(
+            'https://itunes.apple.com/lookup?bundleId=${Uri.encodeComponent(pkgName)}',
+          );
+          final res = await http.get(lookupUri).timeout(const Duration(seconds: 3));
+          if (res.statusCode == 200) {
+            final decoded = jsonDecode(res.body);
+            if (decoded is Map &&
+                decoded['results'] is List &&
+                (decoded['results'] as List).isNotEmpty) {
+              final first = (decoded['results'] as List).first;
+              if (first is Map) {
+                final storeVer = (first['version'] ?? '').toString().trim();
+                final trackUrl = (first['trackViewUrl'] ?? '').toString().trim();
+                if (trackUrl.isNotEmpty && resolvedStoreUrl.isEmpty) {
+                  resolvedStoreUrl = trackUrl;
+                }
+                if (storeVer.isNotEmpty &&
+                    _isSemanticVersionNewer(storeVer, installedVersion)) {
+                  updateAvailable = true;
+                  latestLabel = storeVer;
+                }
+              }
+            }
+          }
+        } catch (_) {}
+      } else if (Platform.isAndroid) {
+        try {
+          final playUri = Uri.parse(
+            'https://play.google.com/store/apps/details?id=${Uri.encodeComponent(pkgName)}&hl=en',
+          );
+          final res = await http.get(playUri).timeout(const Duration(seconds: 3));
+          if (res.statusCode == 200) {
+            final match = RegExp(r'\[\[\["(\d+\.\d+(?:\.\d+)?)"\]\]').firstMatch(res.body);
+            final storeVer = match?.group(1)?.trim() ?? '';
+            if (storeVer.isNotEmpty &&
+                _isSemanticVersionNewer(storeVer, installedVersion)) {
+              updateAvailable = true;
+              latestLabel = storeVer;
+            }
+          }
+        } catch (_) {}
+      }
+    }
+
+    if (resolvedStoreUrl.isEmpty && !kIsWeb) {
+      if (Platform.isAndroid) {
+        resolvedStoreUrl = 'https://play.google.com/store/apps/details?id=$pkgName';
+      } else if (Platform.isIOS) {
+        resolvedStoreUrl = 'itms-beta://';
+      }
+    }
+
+    return (
+      updateAvailable: updateAvailable,
+      storeUrl: resolvedStoreUrl,
+      latestVersionLabel: latestLabel,
+    );
   }
 
   /// Completes a 1-tap in-app recurring subscription via Stripe + RevenueCat sync

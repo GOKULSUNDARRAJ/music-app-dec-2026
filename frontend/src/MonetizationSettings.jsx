@@ -22,6 +22,13 @@ export default function MonetizationSettings({ onDataChange, onOpenPaymentGatewa
     stripe_secret_key: '',
     stripe_webhook_secret: '',
     stripe_currency: 'GBP',
+    payment_gateway_enabled: false,
+    latest_android_version: '1.0.0',
+    latest_android_build_number: 37,
+    latest_ios_version: '1.0.0',
+    latest_ios_build_number: 37,
+    play_store_url: '',
+    app_store_url: '',
     support_phone: '+91 98765 43210',
     support_whatsapp: '+919876543210',
     support_email: 'support@aruvi.thirai.net',
@@ -86,6 +93,13 @@ export default function MonetizationSettings({ onDataChange, onOpenPaymentGatewa
           stripe_secret_key: res.data.stripe_secret_key || '',
           stripe_webhook_secret: res.data.stripe_webhook_secret || '',
           stripe_currency: res.data.stripe_currency || 'GBP',
+          payment_gateway_enabled: Boolean(res.data.payment_gateway_enabled),
+          latest_android_version: res.data.latest_android_version || '1.0.0',
+          latest_android_build_number: res.data.latest_android_build_number ?? 37,
+          latest_ios_version: res.data.latest_ios_version || '1.0.0',
+          latest_ios_build_number: res.data.latest_ios_build_number ?? 37,
+          play_store_url: res.data.play_store_url || '',
+          app_store_url: res.data.app_store_url || '',
           support_phone: res.data.support_phone || '+91 98765 43210',
           support_whatsapp: res.data.support_whatsapp || '+919876543210',
           support_email: res.data.support_email || 'support@aruvi.thirai.net',
@@ -874,6 +888,142 @@ export default function MonetizationSettings({ onDataChange, onOpenPaymentGatewa
                   }}
                 >
                   {isFreeMode ? 'DISABLED (FREE MODE)' : ((data?.stripe_enabled !== false) ? 'STRIPE ENABLED' : 'DISABLED')}
+                </button>
+              </div>
+            </div>
+
+            {/* 1st Release vs 2nd Release Payment Gateway & App Update Prompt Control */}
+            <div style={{
+              padding: '14px 16px',
+              background: data?.payment_gateway_enabled ? '#ecfdf5' : '#fffbeb',
+              borderRadius: '10px',
+              border: data?.payment_gateway_enabled ? '1px solid #6ee7b7' : '1px solid #fde68a'
+            }}>
+              <div style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: '12px',
+                flexWrap: 'wrap'
+              }}>
+                <div>
+                  <div style={{ fontWeight: 800, fontSize: '14px', color: data?.payment_gateway_enabled ? '#065f46' : '#92400e' }}>
+                    In-App Payment Gateway Option ({data?.payment_gateway_enabled ? '2ND RELEASE • PAYMENT LIVE' : '1ST RELEASE • NO PAYMENT GATEWAY'})
+                  </div>
+                  <div style={{ fontSize: '12px', color: data?.payment_gateway_enabled ? '#047857' : '#b45309', marginTop: '2px' }}>
+                    {data?.payment_gateway_enabled
+                      ? 'Enabled: 2nd-release apps open real Payment Gateway; older 1st-release apps prompt user to Update App.'
+                      : 'Disabled for 1st Release: Subscribe buttons stay visible in Ad/Sub Mode; clicking prompts Update (if newer build set) or "Payment is not integrated yet".'}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={isSaving}
+                  onClick={() => handleToggleSetting('payment_gateway_enabled', !data?.payment_gateway_enabled)}
+                  style={{
+                    padding: '8px 16px',
+                    borderRadius: '999px',
+                    border: 'none',
+                    fontWeight: 800,
+                    fontSize: '12px',
+                    cursor: 'pointer',
+                    background: data?.payment_gateway_enabled ? '#10b981' : '#d97706',
+                    color: '#fff'
+                  }}
+                >
+                  {data?.payment_gateway_enabled ? 'PAYMENT OPTION: ENABLED' : 'PAYMENT OPTION: DISABLED (1ST RELEASE)'}
+                </button>
+              </div>
+
+              <div style={{
+                marginTop: '12px',
+                paddingTop: '12px',
+                borderTop: '1px dashed rgba(0,0,0,0.12)',
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
+                gap: '8px',
+                alignItems: 'end'
+              }}>
+                <div>
+                  <label style={{ display: 'block', fontSize: '11px', fontWeight: 700, color: '#475569', marginBottom: '3px' }}>
+                    Latest Android Build #
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    value={settingsForm.latest_android_build_number}
+                    onChange={e => setSettingsForm(prev => ({ ...prev, latest_android_build_number: e.target.value }))}
+                    style={{ width: '100%', padding: '7px 10px', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '12.5px' }}
+                  />
+                </div>
+                <div>
+                  <label style={{ display: 'block', fontSize: '11px', fontWeight: 700, color: '#475569', marginBottom: '3px' }}>
+                    Latest iOS Build #
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    value={settingsForm.latest_ios_build_number}
+                    onChange={e => setSettingsForm(prev => ({ ...prev, latest_ios_build_number: e.target.value }))}
+                    style={{ width: '100%', padding: '7px 10px', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '12.5px' }}
+                  />
+                </div>
+                <div>
+                  <label style={{ display: 'block', fontSize: '11px', fontWeight: 700, color: '#475569', marginBottom: '3px' }}>
+                    Play Store URL (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="https://play.google.com/store/apps/..."
+                    value={settingsForm.play_store_url}
+                    onChange={e => setSettingsForm(prev => ({ ...prev, play_store_url: e.target.value }))}
+                    style={{ width: '100%', padding: '7px 10px', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '12.5px' }}
+                  />
+                </div>
+                <div>
+                  <label style={{ display: 'block', fontSize: '11px', fontWeight: 700, color: '#475569', marginBottom: '3px' }}>
+                    App Store URL (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="https://apps.apple.com/app/..."
+                    value={settingsForm.app_store_url}
+                    onChange={e => setSettingsForm(prev => ({ ...prev, app_store_url: e.target.value }))}
+                    style={{ width: '100%', padding: '7px 10px', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '12.5px' }}
+                  />
+                </div>
+                <button
+                  type="button"
+                  disabled={isSaving}
+                  onClick={async () => {
+                    setIsSaving(true);
+                    try {
+                      await api.put('/admin/monetization/mode', {
+                        latest_android_build_number: Number(settingsForm.latest_android_build_number) || 37,
+                        latest_ios_build_number: Number(settingsForm.latest_ios_build_number) || 37,
+                        play_store_url: settingsForm.play_store_url,
+                        app_store_url: settingsForm.app_store_url
+                      });
+                      showToast('Store build numbers & update links saved!');
+                      await fetchOverview();
+                    } catch (err) {
+                      showToast(err.response?.data?.message || 'Failed to save update settings', true);
+                    } finally {
+                      setIsSaving(false);
+                    }
+                  }}
+                  style={{
+                    padding: '8px 14px',
+                    borderRadius: '8px',
+                    border: 'none',
+                    fontWeight: 800,
+                    fontSize: '12px',
+                    cursor: 'pointer',
+                    background: '#0f172a',
+                    color: '#fff'
+                  }}
+                >
+                  Save Release Info
                 </button>
               </div>
             </div>

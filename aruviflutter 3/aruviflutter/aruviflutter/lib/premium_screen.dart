@@ -131,8 +131,174 @@ class _PremiumScreenState extends State<PremiumScreen> with WidgetsBindingObserv
   ///   or Google Play Billing sheet directly.
   /// - Otherwise (or when store offerings aren't live yet): opens Express Subscription Checkout
   ///   (Apple Pay / Google Pay / Link) in SFSafariViewController / Chrome Custom Tabs with automatic monthly renewal.
+  Future<void> _showUpdateOrPaymentNotIntegratedDialog({
+    required bool updateAvailable,
+    required String storeUrl,
+    required String latestVersionLabel,
+  }) async {
+    if (!mounted) return;
+    try {
+      HapticFeedback.selectionClick();
+    } catch (_) {}
+
+    await showDialog<void>(
+      context: context,
+      builder: (dlgCtx) {
+        return AlertDialog(
+          backgroundColor: const Color(0xFF1E1E1E),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(22),
+            side: BorderSide(color: Colors.white.withValues(alpha: 0.12)),
+          ),
+          titlePadding: const EdgeInsets.fromLTRB(22, 22, 22, 10),
+          contentPadding: const EdgeInsets.fromLTRB(22, 0, 22, 18),
+          actionsPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+          title: Row(
+            children: [
+              Container(
+                width: 42,
+                height: 42,
+                decoration: BoxDecoration(
+                  color: updateAvailable
+                      ? const Color(0xFF1ED760).withValues(alpha: 0.16)
+                      : const Color(0xFFF59E0B).withValues(alpha: 0.16),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Icon(
+                  updateAvailable
+                      ? Icons.system_update_rounded
+                      : Icons.payments_outlined,
+                  color: updateAvailable
+                      ? const Color(0xFF1ED760)
+                      : const Color(0xFFFBBF24),
+                  size: 24,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  updateAvailable
+                      ? 'Update Available'
+                      : 'Payment Not Integrated Yet',
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 17.5,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          content: Text(
+            updateAvailable
+                ? 'A newer version of Aruvi is available with Premium subscription payments. Please update the app to subscribe.'
+                : 'Online subscription payment is not integrated yet in this version. Payment gateway support will be enabled in an upcoming update.',
+            style: const TextStyle(
+              color: Colors.white70,
+              fontSize: 13.8,
+              height: 1.45,
+            ),
+          ),
+          actions: updateAvailable
+              ? [
+                  TextButton(
+                    onPressed: () => Navigator.of(dlgCtx).pop(),
+                    child: const Text(
+                      'Later',
+                      style: TextStyle(
+                        color: Colors.white60,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  ElevatedButton.icon(
+                    onPressed: () async {
+                      Navigator.of(dlgCtx).pop();
+                      final String trimmed = storeUrl.trim();
+                      if (trimmed.isNotEmpty) {
+                        final Uri? uri = Uri.tryParse(trimmed);
+                        if (uri != null) {
+                          try {
+                            final bool opened = await launchUrl(
+                              uri,
+                              mode: LaunchMode.externalApplication,
+                            );
+                            if (opened) return;
+                          } catch (_) {}
+                        }
+                      }
+                      if (!mounted) return;
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text('Please open the Play Store or App Store to update Aruvi.'),
+                          behavior: SnackBarBehavior.floating,
+                        ),
+                      );
+                    },
+                    icon: const Icon(Icons.open_in_new_rounded, color: Colors.black, size: 17),
+                    label: const Text(
+                      'Update Now',
+                      style: TextStyle(
+                        color: Colors.black,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFF1ED760),
+                      foregroundColor: Colors.black,
+                      elevation: 0,
+                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(24),
+                      ),
+                    ),
+                  ),
+                ]
+              : [
+                  SizedBox(
+                    width: double.infinity,
+                    child: ElevatedButton(
+                      onPressed: () => Navigator.of(dlgCtx).pop(),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: Colors.white,
+                        foregroundColor: Colors.black,
+                        elevation: 0,
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(24),
+                        ),
+                      ),
+                      child: const Text(
+                        'OK',
+                        style: TextStyle(
+                          color: Colors.black,
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+        );
+      },
+    );
+  }
+
   Future<void> _startHybridPurchase(Map<String, dynamic> plan) async {
     if (_isSubmitting || _isRestoring) return;
+
+    if (!MonetizationService.kPaymentGatewayIntegratedInBuild || !_monetization.paymentGatewayEnabled) {
+      setState(() => _isSubmitting = true);
+      final check = await _monetization.checkUpdateAvailabilityForPayment();
+      if (!mounted) return;
+      setState(() => _isSubmitting = false);
+      await _showUpdateOrPaymentNotIntegratedDialog(
+        updateAvailable: check.updateAvailable,
+        storeUrl: check.storeUrl,
+        latestVersionLabel: check.latestVersionLabel,
+      );
+      return;
+    }
 
     if (_monetization.shouldTryRevenueCatFirst) {
       await _runRevenueCatPurchase(plan);
@@ -242,6 +408,30 @@ class _PremiumScreenState extends State<PremiumScreen> with WidgetsBindingObserv
 
   Future<void> _handleRestorePurchases() async {
     if (_isSubmitting || _isRestoring) return;
+    if (!MonetizationService.kPaymentGatewayIntegratedInBuild || !_monetization.paymentGatewayEnabled) {
+      setState(() => _isRestoring = true);
+      final check = await _monetization.checkUpdateAvailabilityForPayment();
+      if (!mounted) return;
+      setState(() => _isRestoring = false);
+      if (_monetization.isActivePaidSubscriber) {
+        ScaffoldMessenger.of(context)
+          ..clearSnackBars()
+          ..showSnackBar(
+            const SnackBar(
+              content: Text('Your Aruvi Premium subscription is active!'),
+              backgroundColor: Color(0xFF1ED760),
+              behavior: SnackBarBehavior.floating,
+            ),
+          );
+        return;
+      }
+      await _showUpdateOrPaymentNotIntegratedDialog(
+        updateAvailable: check.updateAvailable,
+        storeUrl: check.storeUrl,
+        latestVersionLabel: check.latestVersionLabel,
+      );
+      return;
+    }
     setState(() => _isRestoring = true);
     final res = await RevenueCatService().restorePurchases(_monetization);
     if (!mounted) return;

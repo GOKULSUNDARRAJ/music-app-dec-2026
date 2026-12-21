@@ -769,6 +769,13 @@ exports.adminUpdateMonetizationMode = async (req, res, next) => {
       stripe_live_secret_key,
       stripe_live_webhook_secret,
       stripe_currency,
+      payment_gateway_enabled,
+      latest_android_version,
+      latest_android_build_number,
+      latest_ios_version,
+      latest_ios_build_number,
+      play_store_url,
+      app_store_url,
       support_phone,
       support_email,
       support_whatsapp,
@@ -796,6 +803,13 @@ exports.adminUpdateMonetizationMode = async (req, res, next) => {
       stripe_live_secret_key,
       stripe_live_webhook_secret,
       stripe_currency,
+      payment_gateway_enabled,
+      latest_android_version,
+      latest_android_build_number,
+      latest_ios_version,
+      latest_ios_build_number,
+      play_store_url,
+      app_store_url,
       support_phone,
       support_email,
       support_whatsapp,
@@ -1399,6 +1413,14 @@ exports.createStripePaymentSheet = async (req, res, next) => {
       });
     }
 
+    if (!settings.payment_gateway_enabled) {
+      return res.status(403).json({
+        status: false,
+        code: 'PAYMENT_NOT_ENABLED_YET',
+        message: 'Online payment gateway is not enabled yet.'
+      });
+    }
+
     if (settings.active_monetization_mode !== 'SUBSCRIPTION' && !stripeSecrets.stripeEnabled) {
       return res.status(403).json({
         status: false,
@@ -1715,6 +1737,14 @@ exports.oneTapStripeSubscribe = async (req, res, next) => {
         status: false,
         code: 'FREE_MODE_PURCHASES_DISABLED',
         message: 'All Free Mode is currently active — all songs and offline downloads are already free.'
+      });
+    }
+
+    if (!settings.payment_gateway_enabled) {
+      return res.status(403).json({
+        status: false,
+        code: 'PAYMENT_NOT_ENABLED_YET',
+        message: 'Online payment gateway is not enabled yet.'
       });
     }
 
@@ -2039,6 +2069,14 @@ exports.createStripeCheckoutSession = async (req, res, next) => {
         status: false,
         code: 'FREE_MODE_PURCHASES_DISABLED',
         message: 'All Free Mode is currently active — all songs and offline downloads are already free for every user. Plan purchases are disabled.'
+      });
+    }
+
+    if (!settings.payment_gateway_enabled) {
+      return res.status(403).json({
+        status: false,
+        code: 'PAYMENT_NOT_ENABLED_YET',
+        message: 'Online payment gateway is not enabled yet.'
       });
     }
 
@@ -3035,6 +3073,13 @@ exports.adminGetPaymentGatewaySettings = async (req, res, next) => {
     return res.status(200).json({
       status: true,
       active_monetization_mode: settings.active_monetization_mode,
+      payment_gateway_enabled: Boolean(settings.payment_gateway_enabled),
+      latest_android_version: settings.latest_android_version || '1.0.0',
+      latest_android_build_number: settings.latest_android_build_number || 37,
+      latest_ios_version: settings.latest_ios_version || '1.0.0',
+      latest_ios_build_number: settings.latest_ios_build_number || 37,
+      play_store_url: settings.play_store_url || '',
+      app_store_url: settings.app_store_url || '',
       payment_routing_mode: settings.payment_routing_mode || 'hybrid',
       stripe_enabled: settings.stripe_enabled,
       stripe_environment: settings.stripe_environment,
@@ -3110,7 +3155,14 @@ exports.adminUpdatePaymentGatewaySettings = async (req, res) => {
       revenuecat_entitlement_id,
       revenuecat_offering_id,
       revenuecat_monthly_product_id,
-      revenuecat_yearly_product_id
+      revenuecat_yearly_product_id,
+      payment_gateway_enabled,
+      latest_android_version,
+      latest_android_build_number,
+      latest_ios_version,
+      latest_ios_build_number,
+      play_store_url,
+      app_store_url
     } = req.body || {};
 
     const checkNotPublishableInSecret = (val, label) => {
@@ -3170,7 +3222,14 @@ exports.adminUpdatePaymentGatewaySettings = async (req, res) => {
       revenuecat_entitlement_id,
       revenuecat_offering_id,
       revenuecat_monthly_product_id,
-      revenuecat_yearly_product_id
+      revenuecat_yearly_product_id,
+      payment_gateway_enabled,
+      latest_android_version,
+      latest_android_build_number,
+      latest_ios_version,
+      latest_ios_build_number,
+      play_store_url,
+      app_store_url
     });
 
     const routeLabel =
