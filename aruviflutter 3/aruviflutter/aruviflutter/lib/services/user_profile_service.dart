@@ -9,7 +9,34 @@ class UserProfileService extends ChangeNotifier {
   factory UserProfileService() => _instance;
   UserProfileService._internal();
 
-  static const String _baseUrl = 'http://aruvi.thirai.net';
+  static const String _baseUrl = 'https://aruvi.thirai.net';
+
+  /// Strips accidentally duplicated leading dial codes (e.g. `+4444447700900123` -> `+447700900123`).
+  static String normalizePhoneDisplay(String rawPhone, {String? dialCodeHint}) {
+    final trimmed = rawPhone.trim();
+    if (trimmed.isEmpty) return '';
+    if (!trimmed.startsWith('+')) return trimmed;
+
+    String dialDigits = (dialCodeHint ?? '').replaceAll(RegExp(r'[^0-9]'), '');
+    if (dialDigits.isEmpty) {
+      for (final candidate in const ['971', '966', '974', '94', '91', '44', '65', '60', '61', '64', '49', '41', '27', '81', '1']) {
+        if (trimmed.substring(1).startsWith(candidate)) {
+          dialDigits = candidate;
+          break;
+        }
+      }
+    }
+    if (dialDigits.isEmpty) return trimmed;
+
+    String digits = trimmed.replaceAll(RegExp(r'[^0-9]'), '');
+    bool firstPass = true;
+    while (digits.startsWith(dialDigits) &&
+        (digits.length > 10 || (firstPass && (digits.length - dialDigits.length) >= 7))) {
+      digits = digits.substring(dialDigits.length);
+      firstPass = false;
+    }
+    return digits.isNotEmpty ? '+$dialDigits$digits' : trimmed;
+  }
 
   String _userName = 'User';
   String _userMobile = '';
@@ -24,11 +51,18 @@ class UserProfileService extends ChangeNotifier {
   Future<void> loadFromPrefs() async {
     final prefs = await SharedPreferences.getInstance();
     final savedName = (prefs.getString('userName') ?? '').trim();
-    final savedMobile = (prefs.getString('userMobile') ?? '').trim();
+    final savedDial = (prefs.getString('userCountryCode') ?? '').trim();
+    final savedMobile = normalizePhoneDisplay(
+      prefs.getString('userMobile') ?? '',
+      dialCodeHint: savedDial,
+    );
     final savedImage = (prefs.getString('userImage') ?? '').trim();
 
     _userName = savedName.isNotEmpty ? savedName : 'User';
     _userMobile = savedMobile;
+    if (savedMobile.isNotEmpty && savedMobile != (prefs.getString('userMobile') ?? '')) {
+      await prefs.setString('userMobile', savedMobile);
+    }
     _userImage = savedImage;
     _loaded = true;
     notifyListeners();
@@ -129,7 +163,11 @@ class UserProfileService extends ChangeNotifier {
     Map<String, dynamic> resp,
   ) async {
     final nextName = (resp['userName'] ?? '').toString().trim();
-    final nextMobile = (resp['userMobile'] ?? '').toString().trim();
+    final dialHint = (resp['userCountryCode'] ?? prefs.getString('userCountryCode') ?? '').toString().trim();
+    final nextMobile = normalizePhoneDisplay(
+      (resp['userMobile'] ?? '').toString(),
+      dialCodeHint: dialHint,
+    );
     final nextImage = (resp['userImage'] ?? '').toString().trim();
 
     if (nextName.isNotEmpty) {

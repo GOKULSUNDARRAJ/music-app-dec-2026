@@ -108,9 +108,23 @@ class _SignUpScreenState extends State<SignUpScreen> {
     }
   }
 
+  String _extractLocalSubscriberDigits(String rawInput) {
+    final trimmed = rawInput.trim();
+    final dialDigits = _selectedCountry.dialCode.replaceAll(RegExp(r'[^0-9]'), '');
+    String digits = trimmed.replaceAll(RegExp(r'[^0-9]'), '');
+    bool hadPlus = trimmed.startsWith('+');
+    while (dialDigits.isNotEmpty &&
+        digits.startsWith(dialDigits) &&
+        (digits.length > 10 || (hadPlus && (digits.length - dialDigits.length) >= 7))) {
+      digits = digits.substring(dialDigits.length);
+      hadPlus = false;
+    }
+    return digits;
+  }
+
   /// LOGIN FLOW (Shown First): Country Code + Phone Number + Password ONLY (No OTP on Login)
   Future<void> _submitPhonePasswordLogin() async {
-    final String phoneDigits = _phoneController.text.replaceAll(RegExp(r'[^0-9]'), '');
+    final String phoneDigits = _extractLocalSubscriberDigits(_phoneController.text);
     final String password = _passwordController.text;
 
     if (phoneDigits.length < 6) {
@@ -168,7 +182,7 @@ class _SignUpScreenState extends State<SignUpScreen> {
   /// REGISTER / SIGN UP FLOW: Name + Country Code + Phone Number + Password -> Verify OTP
   Future<void> _submitRegisterWithOtp() async {
     final String name = _nameController.text.trim();
-    final String phoneDigits = _phoneController.text.replaceAll(RegExp(r'[^0-9]'), '');
+    final String phoneDigits = _extractLocalSubscriberDigits(_phoneController.text);
     final String password = _passwordController.text;
 
     if (name.isEmpty) {

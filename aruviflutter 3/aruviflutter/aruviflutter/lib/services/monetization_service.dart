@@ -33,9 +33,9 @@ class MonetizationService extends ChangeNotifier {
   String _paymentRoutingMode = 'hybrid'; // 'hybrid' | 'revenuecat' | 'stripe'
   bool _paymentGatewayEnabled = false;
   String _latestAndroidVersion = '1.0.0';
-  int _latestAndroidBuildNumber = 37;
+  int _latestAndroidBuildNumber = 38;
   String _latestIosVersion = '1.0.0';
-  int _latestIosBuildNumber = 37;
+  int _latestIosBuildNumber = 38;
   String _playStoreUrl = '';
   String _appStoreUrl = '';
   bool _stripeEnabled = true;

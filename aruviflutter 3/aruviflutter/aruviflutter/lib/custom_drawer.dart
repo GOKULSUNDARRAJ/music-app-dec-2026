@@ -7,7 +7,9 @@ import 'edit_profile_screen.dart';
 import 'recently_played_playlists_screen.dart';
 import 'settings_screen.dart';
 import 'privacy_policy_screen.dart';
+import 'your_updates_screen.dart';
 import 'services/audio_service.dart';
+import 'services/monetization_service.dart';
 import 'services/user_profile_service.dart';
 
 class CustomDrawer extends StatefulWidget {
@@ -19,12 +21,23 @@ class CustomDrawer extends StatefulWidget {
 
 class _CustomDrawerState extends State<CustomDrawer> {
   final UserProfileService _profileService = UserProfileService();
+  bool _hasAppUpdate = false;
 
   @override
   void initState() {
     super.initState();
     _profileService.addListener(_onProfileChanged);
     _loadUserData();
+    _checkUpdateBadge();
+  }
+
+  Future<void> _checkUpdateBadge() async {
+    try {
+      final check = await MonetizationService().checkUpdateAvailabilityForPayment();
+      if (mounted && _hasAppUpdate != check.updateAvailable) {
+        setState(() => _hasAppUpdate = check.updateAvailable);
+      }
+    } catch (_) {}
   }
 
   void _onProfileChanged() {
@@ -176,7 +189,16 @@ class _CustomDrawerState extends State<CustomDrawer> {
             _buildDrawerItem(
               icon: Icons.campaign_outlined,
               title: 'Your Updates',
-              onTap: () {},
+              badgeText: _hasAppUpdate ? 'UPDATE' : null,
+              onTap: () {
+                final navigator = Navigator.of(context);
+                navigator.pop();
+                navigator.push(
+                  MaterialPageRoute(
+                    builder: (_) => const YourUpdatesScreen(),
+                  ),
+                );
+              },
             ),
             _buildDrawerItem(
               icon: Icons.settings_outlined,
@@ -221,6 +243,7 @@ class _CustomDrawerState extends State<CustomDrawer> {
     required VoidCallback onTap,
     Color iconColor = Colors.white,
     Color textColor = Colors.white,
+    String? badgeText,
   }) {
     return InkWell(
       onTap: onTap,
@@ -240,6 +263,22 @@ class _CustomDrawerState extends State<CustomDrawer> {
                 ),
               ),
             ),
+            if (badgeText != null && badgeText.isNotEmpty)
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF1ED760),
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Text(
+                  badgeText,
+                  style: const TextStyle(
+                    color: Colors.black,
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w900,
+                  ),
+                ),
+              ),
           ],
         ),
       ),

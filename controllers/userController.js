@@ -632,21 +632,45 @@ exports.register = async (req, res, next) => {
   }
 };
 
+// ─── Helper: normalize phone number without duplicating dial code (+444444...) ─
+function normalizePhoneWithDialCode(rawPhoneInput, rawCountryCode = '+44') {
+  const dialDigits = String(rawCountryCode || '').replace(/[^0-9]/g, '') || '44';
+  const cleanDialCode = `+${dialDigits}`;
+  const trimmedInput = String(rawPhoneInput || '').trim();
+  let hadPlus = trimmedInput.startsWith('+');
+  let digits = trimmedInput.replace(/[^0-9]/g, '');
+
+  while (
+    dialDigits &&
+    digits.startsWith(dialDigits) &&
+    (digits.length > 10 || (hadPlus && (digits.length - dialDigits.length) >= 7))
+  ) {
+    digits = digits.slice(dialDigits.length);
+    hadPlus = false;
+  }
+
+  return {
+    cleanDialCode,
+    localDigits: digits,
+    fullPhone: digits ? `${cleanDialCode}${digits}` : ''
+  };
+}
+
 // ─── Login (Phone Number + Password, No OTP Needed on Login) ─────────────────
 exports.login = async (req, res, next) => {
   try {
-    const rawPhone = req.body?.userMobile || req.body?.phoneNumber || req.body?.mobile || '';
+    // Prefer phoneNumber (local subscriber digits) before userMobile to prevent double dial-code prefixing
+    const rawPhone = req.body?.phoneNumber || req.body?.userMobile || req.body?.mobile || '';
+    const rawUserMobile = req.body?.userMobile || '';
     const rawCountryCode = req.body?.countryCode || '+44';
     const rawCountryIso = req.body?.countryIso || '';
     const rawCountryName = req.body?.countryName || '';
     const rawEmail = req.body?.userEmail || req.body?.email || '';
     const rawPassword = req.body?.userPassword || req.body?.password || '';
 
-    const cleanPhoneDigits = String(rawPhone).replace(/[^0-9]/g, '');
-    const cleanDialCode = String(rawCountryCode).trim().startsWith('+')
-      ? String(rawCountryCode).trim()
-      : `+${String(rawCountryCode).replace(/[^0-9]/g, '')}`;
-    const fullPhone = cleanPhoneDigits ? `${cleanDialCode}${cleanPhoneDigits}` : '';
+    const { cleanDialCode, localDigits: cleanPhoneDigits, fullPhone } =
+      normalizePhoneWithDialCode(rawPhone, rawCountryCode);
+    const rawMobileDigits = String(rawUserMobile || rawPhone).replace(/[^0-9]/g, '');
     const cleanEmail = String(rawEmail).trim().toLowerCase();
 
     if ((!cleanPhoneDigits && !cleanEmail) || !rawPassword) {
@@ -659,11 +683,25 @@ exports.login = async (req, res, next) => {
 
     let user = null;
     if (cleanPhoneDigits) {
+      const candidatePhones = Array.from(
+        new Set(
+          [
+            fullPhone,
+            cleanPhoneDigits,
+            `+${cleanPhoneDigits}`,
+            rawMobileDigits,
+            rawMobileDigits ? `+${rawMobileDigits}` : ''
+          ].filter(Boolean)
+        )
+      );
       user = await User.findOne({
         where: {
-          userMobile: {
-            [Op.in]: [fullPhone, cleanPhoneDigits, `+${cleanPhoneDigits}`]
-          }
+          [Op.or]: [
+            { userMobile: { [Op.in]: candidatePhones } },
+            ...(cleanPhoneDigits.length >= 7
+              ? [{ userMobile: { [Op.like]: `%${cleanPhoneDigits}` } }]
+              : [])
+          ]
         }
       });
     }
@@ -706,7 +744,15 @@ exports.login = async (req, res, next) => {
       if (rawCountryIso && !user.userCountryId) updates.userCountryId = String(rawCountryIso).trim().toUpperCase();
       if (cleanDialCode && !user.userCountryCode) updates.userCountryCode = cleanDialCode;
       if (rawCountryName && !user.userCountry) updates.userCountry = String(rawCountryName).trim();
-      if (fullPhone && user.userMobile !== fullPhone) updates.userMobile = fullPhone;
+      if (fullPhone && user.userMobile !== fullPhone) {
+        const conflict = await User.findOne({
+          where: { userMobile: fullPhone, id: { [Op.ne]: user.id } },
+          attributes: ['id']
+        });
+        if (!conflict) {
+          updates.userMobile = fullPhone;
+        }
+      }
       if (Object.keys(updates).length > 0) {
         await user.update(updates);
       }
@@ -716,18 +762,22 @@ exports.login = async (req, res, next) => {
     await monetizationService.ensureUserLoginFreeTrial(user.id);
 
     const { access_token, refresh_token } = generateTokens(user.id);
+    const displayMobile = normalizePhoneWithDialCode(
+      user.userMobile || fullPhone,
+      user.userCountryCode || cleanDialCode
+    ).fullPhone || user.userMobile || '';
 
     return res.status(200).json({
       response: {
         userId: user.id,
         userName: user.userName,
         userEmail: user.userEmail || '',
-        userMobile: user.userMobile || '',
+        userMobile: displayMobile,
         userImage: user.userImage || '',
         userCountry: user.userCountry || '',
         userCountryId: user.userCountryId || '',
         userCreatedDate: formatDate(user.userCreatedDate),
-        userCountryCode: user.userCountryCode || '',
+        userCountryCode: user.userCountryCode || cleanDialCode || '',
         token_type: 'Bearer',
         expires_in: JWT_EXPIRES_IN,
         access_token,
@@ -758,12 +808,32 @@ exports.getProfile = async (req, res, next) => {
       });
     }
 
+    let cleanedMobile = user.userMobile || '';
+    if (cleanedMobile) {
+      const norm = normalizePhoneWithDialCode(
+        cleanedMobile,
+        user.userCountryCode || (cleanedMobile.startsWith('+91') ? '+91' : '+44')
+      );
+      if (norm.fullPhone) {
+        cleanedMobile = norm.fullPhone;
+        if (cleanedMobile !== user.userMobile) {
+          const conflict = await User.findOne({
+            where: { userMobile: cleanedMobile, id: { [Op.ne]: user.id } },
+            attributes: ['id']
+          });
+          if (!conflict) {
+            await user.update({ userMobile: cleanedMobile });
+          }
+        }
+      }
+    }
+
     return res.status(200).json({
       response: {
         userId: user.id,
         userName: user.userName,
         userEmail: user.userEmail || '',
-        userMobile: user.userMobile || '',
+        userMobile: cleanedMobile,
         userImage: user.userImage || '',
         userCountry: user.userCountry || '',
         userCountryId: user.userCountryId || '',
